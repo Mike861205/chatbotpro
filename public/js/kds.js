@@ -5,7 +5,13 @@
   const endpoint = `/api/kds/public/${encodeURIComponent(slug)}/${encodeURIComponent(token)}`;
   const ACTIVE_FALLBACK_MS = 60 * 1000;
   const IDLE_FALLBACK_MS = 30 * 60 * 1000;
+  // Both fallbacks above only run while the socket is down: with a healthy socket the
+  // server pushes `kds_update` after every committed change, so nothing is polled.
+  const SCHEDULED_LEAD_MS = 30 * 60 * 1000; // the server reveals scheduled orders 30 min ahead
+  const SCHEDULED_SLACK_MS = 5 * 1000;
   const SOUND_KEY = `cbp:kds:sound:${slug}`;
+  let clockSkewMs = 0;
+  let payloadDay = '';
   let payload = null;
   let loading = false;
   let refreshAgain = false;
@@ -206,6 +212,9 @@
         throw new Error(data.error || 'No se pudo actualizar la pantalla');
       }
       payload = data;
+      const serverClock = Date.parse(data.serverTime);
+      clockSkewMs = Number.isFinite(serverClock) ? serverClock - Date.now() : 0;
+      payloadDay = localDay();
       const pending = new Set(data.tickets.filter((ticket) => ticket.status === 'pending').map((ticket) => String(ticket.id)));
       if (bootstrapped) {
         const newCount = [...pending].filter((id) => !knownPending.has(id)).length;
@@ -234,15 +243,29 @@
     }
   }
 
+  function localDay(date = new Date()) {
+    try { return new Intl.DateTimeFormat('en-CA', { timeZone: payload?.tenant?.timezone || undefined }).format(date); }
+    catch { return date.toDateString(); }
+  }
+
+  function socketLive() {
+    return Boolean(socket && socket.connected);
+  }
+
   function scheduleRefresh() {
     if (refreshTimer) clearTimeout(refreshTimer);
     refreshTimer = null;
     if (document.hidden || !navigator.onLine) return;
-    const hasActiveTickets = Boolean(payload?.tickets?.length);
-    refreshTimer = setTimeout(
-      () => refresh(),
-      hasActiveTickets ? ACTIVE_FALLBACK_MS : IDLE_FALLBACK_MS
-    );
+    const delays = [];
+    // Polling is only a fallback for a dropped (or unavailable) socket.
+    if (!socketLive()) delays.push(payload?.tickets?.length ? ACTIVE_FALLBACK_MS : IDLE_FALLBACK_MS);
+    // A scheduled order appears 30 minutes before its time without any write: look again exactly then.
+    const nextScheduled = Date.parse(payload?.nextScheduledAt || '');
+    if (Number.isFinite(nextScheduled)) {
+      delays.push(Math.max(1000, nextScheduled - SCHEDULED_LEAD_MS - (Date.now() + clockSkewMs) + SCHEDULED_SLACK_MS));
+    }
+    if (!delays.length) return;
+    refreshTimer = setTimeout(() => refresh(), Math.min(...delays));
   }
 
   function connectSocket() {
@@ -261,7 +284,10 @@
     socket.on('kds_update', () => {
       if (!document.hidden) refresh();
     });
-    socket.on('disconnect', () => setConnection('offline', 'Reconectando'));
+    socket.on('disconnect', () => {
+      setConnection('offline', 'Reconectando');
+      scheduleRefresh(); // start the polling fallback while the socket is down
+    });
   }
 
   async function updateTicket(orderId, status, button) {
@@ -328,7 +354,12 @@
     refresh();
   });
   setInterval(() => { $('#clock').textContent = timeLabel(new Date()); }, 1000);
-  setInterval(() => { if (payload) render(); }, 30000);
+  setInterval(() => {
+    if (!payload) return;
+    // The board only lists today's orders: a screen left on overnight must reload at midnight.
+    if (payloadDay && localDay() !== payloadDay && !document.hidden && navigator.onLine) refresh();
+    else render();
+  }, 30000);
   syncSoundButton();
   $('#clock').textContent = timeLabel(new Date());
   connectSocket();

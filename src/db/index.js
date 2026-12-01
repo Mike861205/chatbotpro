@@ -9,6 +9,7 @@ const { decrypt, lookupHash } = require('../utils/crypto');
 const { migrateTenantSchemas } = require('../utils/schemaMigrations');
 const { ensurePerformanceIndexes } = require('../utils/performanceIndexes');
 const { measuredQuery } = require('../utils/performanceMetrics');
+const { instrumentClient } = require('../utils/writeEvents');
 
 const pool = new Pool({
   connectionString: config.DATABASE_URL,
@@ -19,6 +20,27 @@ const pool = new Pool({
 });
 
 pool.on('error', (err) => console.error('[pg] error de pool:', err.message));
+
+// Committed-write notifications (see utils/writeEvents). They let caches and live
+// screens react to changes instead of polling Neon, which would keep it awake.
+const dataWriteListeners = new Set();
+function onDataWrite(listener) {
+  dataWriteListeners.add(listener);
+  return () => dataWriteListeners.delete(listener);
+}
+function emitDataWrite(change) {
+  for (const listener of dataWriteListeners) {
+    try { listener(change); } catch (err) { console.error('[db] listener de escritura falló:', err.message); }
+  }
+}
+// Every physical connection (q(), tx() and raw pool.connect() users alike) is instrumented once.
+pool.on('connect', (client) => instrumentClient(client, emitDataWrite));
+
+// Reverse lookup used to address socket rooms: schema "t_el_pollo_loco" -> slug "el-pollo-loco".
+const schemaSlugs = new Map();
+function slugForSchema(schema) {
+  return schemaSlugs.get(String(schema || '').toLowerCase()) || '';
+}
 
 // Reintenta la consulta hasta 3 veces con espera exponencial.
 // Necesario porque Neon (serverless) pausa la BD tras inactividad
@@ -55,6 +77,7 @@ function schemaName(slug) {
 // marcador del schema, que se sustituye por el identificador citado.
 function tdb(slug) {
   const s = schemaName(slug);
+  if (!schemaSlugs.has(s)) schemaSlugs.set(s, String(slug).toLowerCase());
   const fix = (sql) => sql.split('{s}').join(`"${s}"`);
   const tenantDb = {
     schema: s,
@@ -2306,6 +2329,8 @@ module.exports = {
   q,
   tdb,
   schemaName,
+  onDataWrite,
+  slugForSchema,
   initMaster,
   createTenantSchema,
   initTenantDefaults,

@@ -1,3 +1,5 @@
+const { salesRankingRead } = require('./salesRanking');
+
 const RESET_SCOPE = 'sales_purchases_inventory';
 
 const RESET_SEQUENCE_TABLES = Object.freeze([
@@ -113,7 +115,7 @@ async function resetSerialSequences(tx) {
 }
 
 async function resetTenantOperations(tenantDb, tenant, actor) {
-  return tenantDb.tx(async (tx) => {
+  const summary = await tenantDb.tx(async (tx) => {
     await tx.run('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');
     await tx.run('SELECT pg_advisory_xact_lock($1,$2)', [73421, Number(tenant.id)]);
     const lockedTenant = await tx.get(
@@ -161,6 +163,9 @@ async function resetTenantOperations(tenantDb, tenant, actor) {
     );
     return preview;
   });
+  // The cached "most sold" ranking describes orders that no longer exist.
+  salesRankingRead.invalidate(tenantDb.schema);
+  return summary;
 }
 
 module.exports = {

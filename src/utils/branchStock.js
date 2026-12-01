@@ -1,6 +1,18 @@
 const { preciseCost } = require('./costing');
+const { onDataWrite } = require('../db');
 
 const ensuredSchemas = new Set();
+// "Branch stock initialized" is written once and never reverted, yet it used to be
+// re-read on EVERY /api/pos and /api/orders request. Only `true` is remembered, only
+// when read outside a transaction (a transaction could still roll it back), and only
+// for a limited time as a safety net.
+const INITIALIZED_TTL_MS = 10 * 60 * 1000;
+const initializedSchemas = new Map();
+function forgetBranchStockInitialized(schema) {
+  if (schema) initializedSchemas.delete(schema);
+}
+// A dropped tenant schema must not report "initialized" to a re-created slug.
+onDataWrite((change) => { for (const schema of change.droppedSchemas || []) forgetBranchStockInitialized(schema); });
 
 function n(value) {
   const number = Number(value);
@@ -38,8 +50,12 @@ async function ensureBranchStockSchema(t) {
 }
 
 async function isBranchStockInitialized(t) {
+  const schema = t?.schema;
+  if (schema && (initializedSchemas.get(schema) || 0) > Date.now()) return true;
   const row = await t.get(`SELECT value FROM {s}.settings WHERE key='branch_inventory_initialized_at'`);
-  return Boolean(row?.value);
+  const initialized = Boolean(row?.value);
+  if (initialized && schema && !t.inTransaction) initializedSchemas.set(schema, Date.now() + INITIALIZED_TTL_MS);
+  return initialized;
 }
 
 async function calculateGlobalStocks(t) {
@@ -147,4 +163,4 @@ async function restoreBranchSaleStock(t, branchId, items) {
   return true;
 }
 
-module.exports = { ensureBranchStockSchema, initializeBranchStock, isBranchStockInitialized, applyBranchSaleStock, restoreBranchSaleStock, itemTotals, n, preciseCost };
+module.exports = { forgetBranchStockInitialized, ensureBranchStockSchema, initializeBranchStock, isBranchStockInitialized, applyBranchSaleStock, restoreBranchSaleStock, itemTotals, n, preciseCost };

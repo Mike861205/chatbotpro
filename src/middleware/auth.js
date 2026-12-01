@@ -1,9 +1,41 @@
 const jwt = require('jsonwebtoken');
 const config = require('../config');
-const { q, tdb } = require('../db');
+const { q, tdb, onDataWrite } = require('../db');
 const { normalizeTimeZone } = require('../utils/regional');
 const { normalizeModules, PAID_MODULES } = require('../utils/modules');
 const { trialState } = require('../utils/trialAccess');
+const { createTtlCache } = require('../utils/ttlCache');
+
+// requireAuth used to run 1-2 queries on EVERY request. The SPA fires bursts of
+// parallel requests, so the user/tenant context is shared for a few seconds. The
+// JWT is still verified on every request. Any committed write to users, tenants or
+// branches (suspension, deactivation, permissions, settings...) clears the cache at
+// once (see utils/writeEvents), so the TTL only bounds writes made by another process.
+const AUTH_CACHE_TTL_MS = 15 * 1000;
+const authCache = createTtlCache({ ttlMs: AUTH_CACHE_TTL_MS, maxEntries: 500 });
+onDataWrite((change) => {
+  if (change.auth || (change.droppedSchemas && change.droppedSchemas.length)) authCache.clear();
+});
+
+async function loadAuthContext(uid, tid) {
+  const authResult = await q(
+    `SELECT row_to_json(u) AS auth_user, row_to_json(t) AS tenant
+     FROM users u
+     LEFT JOIN tenants t ON t.id = u.tenant_id AND t.id = $2
+     WHERE u.id = $1
+     LIMIT 1`,
+    [uid, tid]
+  );
+  const authUser = authResult.rows[0]?.auth_user;
+  const tenant = authResult.rows[0]?.tenant;
+  let branchName = '';
+  const branchId = Number.isInteger(Number(authUser?.branch_id)) && Number(authUser.branch_id) > 0 ? Number(authUser.branch_id) : null;
+  if (authUser && tenant && branchId) {
+    const branchRow = await tdb(tenant.slug).get('SELECT id, name FROM {s}.branches WHERE id = $1 LIMIT 1', [branchId]);
+    branchName = branchRow?.name || '';
+  }
+  return { authUser, tenant, branchName };
+}
 
 const COOKIE_NAME = 'cbp_token';
 const OWNER_COOKIE_NAME = 'cbp_owner_token';
@@ -98,16 +130,12 @@ async function requireAuth(req, res, next) {
       audience: `cbp:${tokenScope}`,
     });
     if (payload.typ !== tokenScope) return res.status(401).json({ error: 'Sesión inválida o expirada' });
-    const authResult = await q(
-      `SELECT row_to_json(u) AS auth_user, row_to_json(t) AS tenant
-       FROM users u
-       LEFT JOIN tenants t ON t.id = u.tenant_id AND t.id = $2
-       WHERE u.id = $1
-       LIMIT 1`,
-      [payload.uid, payload.tid]
-    );
-    const authUser = authResult.rows[0]?.auth_user;
-    const tenant = authResult.rows[0]?.tenant;
+    // A private copy per request: routes may mutate req.tenant / req.user freely.
+    const { authUser, tenant, branchName } = structuredClone(await authCache.load(
+      `${payload.uid}:${payload.tid}`,
+      () => loadAuthContext(payload.uid, payload.tid),
+      (context) => Boolean(context.authUser && context.tenant)
+    ));
     if (!authUser || !Number(authUser.active)) {
       return res.status(401).json({ error: 'Usuario inactivo o no encontrado' });
     }
@@ -134,12 +162,7 @@ async function requireAuth(req, res, next) {
     req.tdb = tdb(tenant.slug); // schema aislado del tenant autenticado
     req.timezone = normalizeTimeZone(tenant.timezone);
     req.tdb.timezone = req.timezone;
-    let branchName = '';
     const branchId = Number.isInteger(Number(authUser.branch_id)) && Number(authUser.branch_id) > 0 ? Number(authUser.branch_id) : null;
-    if (branchId) {
-      const branchRow = await req.tdb.get('SELECT id, name FROM {s}.branches WHERE id = $1 LIMIT 1', [branchId]);
-      branchName = branchRow?.name || '';
-    }
     req.user = {
       uid: authUser.id,
       tid: tenant.id,
@@ -186,4 +209,4 @@ function requireModules(...moduleKeys) {
   };
 }
 
-module.exports = { signToken, setAuthCookie, clearAuthCookie, requireAuth, requireOwner, requireModules, COOKIE_NAME };
+module.exports = { signToken, setAuthCookie, clearAuthCookie, requireAuth, requireOwner, requireModules, COOKIE_NAME, authCache };

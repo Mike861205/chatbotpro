@@ -118,7 +118,7 @@ function orderIsDelivery(order) {
 
 async function buildKdsPayload(tenant, tenantDb, area) {
   const isDeliveryArea = area.area_type === 'delivery';
-  const [categoryAssignments, productAssignments, orderRows, tableRoundRows, settingsRows] = await Promise.all([
+  const [categoryAssignments, productAssignments, orderRows, tableRoundRows, settingsRows, scheduledRows] = await Promise.all([
     tenantDb.all('SELECT category_id FROM {s}.kds_area_categories WHERE area_id = $1', [area.id]),
     tenantDb.all('SELECT product_id FROM {s}.kds_area_products WHERE area_id = $1', [area.id]),
     tenantDb.all(
@@ -175,6 +175,19 @@ async function buildKdsPayload(tenant, tenantDb, area) {
       [area.id, area.branch_id || null, tenant.timezone]
     ),
     tenantDb.all("SELECT key, value FROM {s}.settings WHERE key IN ('business_name','currency','timezone')"),
+    // Scheduled orders stay hidden until 30 minutes before their time. No write happens
+    // at that moment, so the screen is told when to look again instead of polling.
+    tenantDb.all(
+      `SELECT MIN(o.scheduled_for) AS next_at
+       FROM {s}.orders o
+       WHERE o.status <> 'cancelado'
+         AND NOT (o.channel = 'kiosk' AND o.status = 'pendiente_cobro')
+         AND o.table_account_id IS NULL
+         AND o.scheduled_for IS NOT NULL
+         AND ${localDayRange('COALESCE(o.scheduled_for, o.created_at)', '$1::text')}
+         AND o.scheduled_for > now() + INTERVAL '30 minutes'`,
+      [tenant.timezone]
+    ),
   ]);
 
   const parsedOrders = [...orderRows, ...tableRoundRows].map((row) => ({ ...row, parsedItems: parseItems(row.items) }));
@@ -309,6 +322,7 @@ async function buildKdsPayload(tenant, tenantDb, area) {
       color: area.color || tenant.primary_color || '#ff6b35',
     },
     serverTime: new Date().toISOString(),
+    nextScheduledAt: scheduledRows?.[0]?.next_at ? new Date(scheduledRows[0].next_at).toISOString() : null,
     tickets,
   };
 }

@@ -19,8 +19,7 @@ const { parseCustomPaymentMethods, isCustomPaymentMethod } = require('../utils/p
 const { loadProductTaxConfig, effectiveProductPrice, productTaxLineSnapshot, applyProductTaxToCatalogProduct } = require('../utils/productTax');
 const { applyPromotionsToItems, getActivePromotions, decorateCatalogProducts } = require('../utils/promotions');
 const { isProductAvailableToday } = require('../utils/productAvailability');
-const { createVersionedRead } = require('../utils/versionedRead');
-const readSalesRanking = createVersionedRead();
+const { salesRankingRead: readSalesRanking } = require('../utils/salesRanking');
 
 const router = express.Router();
 const closeApprovalLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 12, message: 'Demasiados intentos. Espera unos minutos.' });

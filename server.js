@@ -5,9 +5,10 @@ const { Server: SocketIO } = require('socket.io');
 const cookieParser = require('cookie-parser');
 const multer = require('multer');
 const config = require('./src/config');
-const { initMaster, refreshTenantBillingStatuses, q, tdb, pool } = require('./src/db');
+const { initMaster, refreshTenantBillingStatuses, q, tdb, pool, onDataWrite, slugForSchema } = require('./src/db');
 const { measureRequest, startPerformanceLogging } = require('./src/utils/performanceMetrics');
-const { setIo } = require('./src/notifications');
+const { setIo, emitKdsUpdate } = require('./src/notifications');
+const { startKdsLiveUpdates } = require('./src/utils/kdsLiveUpdates');
 const { verifyNotificationMailer } = require('./src/utils/mailer');
 const jwt = require('jsonwebtoken');
 const {
@@ -310,6 +311,9 @@ initMaster({
     });
 
     setIo(io);
+    // KDS screens are event-driven: every committed change to orders, rounds, kitchen
+    // states or the catalog notifies that tenant's screens (see utils/kdsLiveUpdates).
+    startKdsLiveUpdates({ onDataWrite, slugForSchema, emit: emitKdsUpdate });
 
     console.log(`\n🤖 ChatBotPro listo en http://localhost:${config.PORT}`);
     console.log(`   Panel:    http://localhost:${config.PORT}/login`);

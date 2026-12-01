@@ -79,3 +79,59 @@ principal. La pasarela de WhatsApp conserva su proceso y sesiones.
 
 Evidencia local y del servidor: data/diagnostics/compute-*.json y los logs
 de pruebas/aplicacion. Los datos de medicion se mantienen fuera de Git.
+
+AJUSTE DE HORAS PICO - 01/12/2026
+
+Medicion (EXPLAIN ANALYZE de solo lectura en produccion)
+De 13 consultas calientes del POS/pedidos/dashboard/auth, 12 cuestan menos de
+15 ms. El ranking de "mas vendidos" del POS recorre TODOS los pedidos del tenant
+y cuesta 176 ms en golosinas-axel (9.2k pedidos), 37 ms en el-pollo-loco y 23 ms
+en asadero-la-joya; crece con el historial. Su cache anterior dependia de
+pg_current_snapshot(), que cambia con cualquier commit de la base completa, asi
+que se recalculaba justo despues de cada venta (el POS recarga /overview).
+
+Cambios
+- Ranking de mas vendidos (POS y chatbot): cache por tiempo de 5 min, con
+  stale-while-revalidate (hasta 30 min), un solo calculo en vuelo y sin cache
+  dentro de transacciones. Se invalida al reiniciar operacion y al eliminar un
+  tenant. Solo ordena el catalogo; no afecta dinero ni inventario.
+  (src/utils/cachedRead.js, src/utils/salesRanking.js)
+- Inventario por sucursal: "ya inicializado" se recuerda en memoria (solo el
+  valor true, solo fuera de transaccion, 10 min maximo). Antes era 1 consulta
+  en cada peticion a /api/pos y /api/orders. (src/utils/branchStock.js)
+- requireAuth: usuario, tenant y nombre de sucursal se comparten 15 s y las
+  peticiones paralelas del SPA se unen en una sola consulta. El JWT se verifica
+  siempre. Cada request recibe una copia. (src/middleware/auth.js, ttlCache.js)
+- Invalidacion automatica: la capa de BD envuelve cada conexion y avisa cuando
+  se CONFIRMA una escritura (COMMIT; nunca en ROLLBACK). Escribir users, tenants o
+  branches limpia el cache de auth al instante (suspender, desactivar, permisos,
+  ajustes); descartar un schema limpia ranking e inventario.
+  (src/utils/writeEvents.js, src/db/index.js)
+- KDS por eventos: las ventas del POS nunca emitian eventos de socket, por eso la
+  cocina dependia del polling de 60 s. Ahora cada commit que toca pedidos,
+  rondas, estados KDS o catalogo emite un kds_update por tenant (debounce 250 ms).
+  La comanda aparece al instante y la pantalla solo consulta por temporizador si
+  el socket esta caido (60 s con comandas, 30 min sin ellas). Ademas agenda un
+  unico refresco exacto para pedidos programados (se muestran 30 min antes, sin
+  escritura que avise) y recarga al cambiar de dia local. (public/js/kds.js,
+  src/routes/kds.js, src/utils/kdsLiveUpdates.js, server.js)
+
+Despliegue
+No se modifican createTenantSchema, ensureTenantDefaults,
+ensureTenantCourtesyStamps ni migrateExistingTenant, asi que el hash de version
+no cambia y el arranque NO re-migra los 103 schemas.
+Las tablets con KDS abierto siguen funcionando con el script anterior (consultan
+cada 60 s y tambien reaccionan a kds_update); reciben el nuevo al recargar.
+
+Ajuste en Neon (consola): maximo de autoescalado 1 CU; minimo 0.25 CU y escala a
+cero tras 5 min sin cambios.
+
+Verificar tras el despliegue
+  pm2 logs chatbotpro --lines 100 --nostream | grep -E "\[db\] Schemas|\[startup\]"
+  Esperado: "0 migrados, 103 sin cambios" y "Autenticacion y APIs habilitadas".
+Seguimiento: comparar en Neon (Monitoring, 24 h) el CU asignado y las rafagas de
+conexiones activas del pooler entre 1 y 8 PM contra el dia anterior.
+
+Pruebas: 504 en total, 499 pasan; los mismos 5 fallos de onboarding/UI que ya
+existian antes del cambio. test/peak-load-optimizations.test.js cubre cada pieza,
+incluido el KDS ejecutado en un navegador simulado y el gancho con el driver pg.
