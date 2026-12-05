@@ -248,6 +248,9 @@ function buildFacturamaItems(sale, productsById, profile, options = {}) {
   if (conceptMode === 'total' && operationalRates.length && !canUseOperationalTotal) {
     return buildFacturamaItems(sale, productsById, profile, { conceptMode: 'detailed' });
   }
+  const billableRawItems = rawItems.filter((line) =>
+    roundMoney(Number(line.price || 0) * Math.max(0, Number(line.qty || 1))) !== 0
+  );
   const items = conceptMode === 'total' ? [fiscalItem({
     description: 'Consumo',
     quantity: 1,
@@ -258,7 +261,7 @@ function buildFacturamaItems(sale, productsById, profile, options = {}) {
     taxObject: canUseOperationalTotal ? '02' : profile.default_tax_object,
     ivaRate: canUseOperationalTotal ? commonOperationalRate : Number(profile.default_iva_rate),
     isrRate: canUseOperationalTotal ? 0 : Number(profile.default_isr_rate || 0),
-  })] : rawItems.map((line) => {
+  })] : billableRawItems.map((line) => {
     const product = productsById.get(Number(line.id || line.productId || 0)) || {};
     const qty = Math.max(0, Number(line.qty || 1));
     const gross = roundMoney(Number(line.price || 0) * qty);

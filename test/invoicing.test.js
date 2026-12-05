@@ -115,6 +115,28 @@ test('convierte precios POS con IVA incluido a conceptos Facturama sin alterar e
   assert.equal(items.reduce((sum, item) => sum + item.Total, 0), 136);
 });
 
+test('omite complementos gratuitos al facturar un ticket con entrega', () => {
+  const profile = {
+    default_product_code: '50192703', default_unit_code: 'H87', default_unit_name: 'Pieza',
+    default_tax_object: '02', default_iva_rate: 0.16, default_isr_rate: 0,
+  };
+  const sale = {
+    items: [
+      { name: 'Hamburguesa', qty: 3, price: 174, taxEnabled: true, taxRate: 0.16 },
+      { name: 'Complemento gratis', qty: 3, price: 0, taxEnabled: true, taxRate: 0.16 },
+      { name: 'Refresco', qty: 1, price: 87, taxEnabled: true, taxRate: 0.16 },
+    ],
+    delivery_fee: 60,
+    total: 669,
+  };
+  for (const conceptMode of ['detailed', 'total']) {
+    const items = buildFacturamaItems(sale, new Map(), profile, { conceptMode });
+    assert.deepEqual(items.map((item) => item.Description), ['Hamburguesa', 'Refresco', 'Servicio de entrega']);
+    assert.equal(roundMoney(items.reduce((sum, item) => sum + item.Total, 0)), 669);
+    assert.ok(items.every((item) => item.Subtotal > 0.000001 && item.Taxes.every((tax) => tax.Base > 0.000001)));
+  }
+});
+
 test('IVA operativo congela la tasa cobrada para Facturama sin duplicar el impuesto', () => {
   const profile = {
     default_product_code: '01010101', default_unit_code: 'E48', default_unit_name: 'Unidad de servicio',
