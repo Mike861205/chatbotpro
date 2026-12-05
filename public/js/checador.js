@@ -17,7 +17,7 @@
     in: 'Entrada', out: 'Salida', break_start: 'Inicio de comida', break_end: 'Fin de comida',
   };
   const METHOD_LABELS = {
-    pin: 'NIP', qr: 'Credencial QR', biometric: 'Huella', device: 'Lector externo', manual: 'Manual', photo: 'Foto',
+    pin: 'NIP', qr: 'Credencial QR', biometric: 'Biometría/FIDO2', device: 'Lector externo', manual: 'Manual', photo: 'Foto',
   };
   const PAY_TYPE_LABELS = {
     monthly: 'Mensual', biweekly: 'Quincenal', weekly: 'Semanal', daily: 'Por día', hourly: 'Por hora',
@@ -52,6 +52,8 @@
   let BADGE_EMPLOYEE = null;
   let LINK_DEVICE = null;
   let OPEN_PERIOD = null;
+  let EMPLOYEE_PHOTO_DATA = '';
+  let EMPLOYEE_CAMERA_STREAM = null;
 
   /* ═══════════ Formato ═══════════ */
   const currency = (value) => new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(Number(value) || 0);
@@ -262,7 +264,7 @@
         const [label, tone] = STATUS_META[day.status] || [day.status, 'rest'];
         const live = day.open_shift;
         return `<article class="chk-today-card ${live ? 'live' : ''}">
-          <span class="chk-avatar" style="background:${esc(employee.avatar_color || '#6c47ff')}">${esc(initials(employee.name))}</span>
+          <span class="chk-avatar" style="background:${esc(employee.avatar_color || '#6c47ff')}">${employee.photo_url ? `<img src="${esc(employee.photo_url)}" alt="" />` : esc(initials(employee.name))}</span>
           <div class="chk-today-info">
             <b>${esc(employee.name)}</b>
             <small>${esc([employee.emp_code && `No. ${employee.emp_code}`, employee.branch_name, employee.schedule_name].filter(Boolean).join(' · ') || 'Sin horario')}</small>
@@ -418,7 +420,7 @@
     grid.innerHTML = EMPLOYEES.map((employee) => `
       <article class="chk-emp-card ${employee.active ? '' : 'off'}">
         <div class="chk-emp-head">
-          <span class="chk-avatar" style="background:${esc(employee.avatar_color || '#6c47ff')}">${esc(initials(employee.name))}</span>
+          <span class="chk-avatar" style="background:${esc(employee.avatar_color || '#6c47ff')}">${employee.photo_url ? `<img src="${esc(employee.photo_url)}" alt="" />` : esc(initials(employee.name))}</span>
           <div>
             <b>${esc(employee.name)}</b>
             <small>${esc([employee.emp_code && `No. ${employee.emp_code}`, employee.position, employee.branch_name].filter(Boolean).join(' · ') || 'Sin datos')}</small>
@@ -431,12 +433,13 @@
           <span><i class="ph-bold ph-calendar-dots"></i> ${esc(employee.schedule_name || 'Sin horario')}</span>
           <span><i class="ph-bold ph-money"></i> ${esc(PAY_TYPE_LABELS[employee.pay_type] || employee.pay_type)} · ${currency(employee.pay_rate)}</span>
           <span class="${employee.has_pin ? 'ok' : 'warn'}"><i class="ph-bold ph-password"></i> ${employee.has_pin ? 'NIP configurado' : 'Sin NIP'}</span>
-          <span><i class="ph-bold ph-fingerprint"></i> ${employee.credentials.length} huella(s)</span>
+          <span><i class="ph-bold ph-fingerprint"></i> ${employee.credentials.length} credencial(es) del equipo</span>
+          ${employee.external_biometric_id ? '<span class="ok"><i class="ph-bold ph-plugs"></i> Lector externo vinculado</span>' : ''}
         </div>
         <div class="chk-emp-actions">
           <button class="btn btn-ghost btn-sm" type="button" data-chk-emp-edit="${employee.id}"><i class="ph-bold ph-pencil-simple"></i> Editar</button>
           <button class="btn btn-ghost btn-sm" type="button" data-chk-emp-badge="${employee.id}"><i class="ph-bold ph-qr-code"></i> Gafete</button>
-          ${employee.credentials.length ? `<button class="btn btn-ghost btn-sm" type="button" data-chk-emp-creds="${employee.id}"><i class="ph-bold ph-trash"></i> Borrar huellas</button>` : ''}
+          ${employee.credentials.length ? `<button class="btn btn-ghost btn-sm" type="button" data-chk-emp-creds="${employee.id}"><i class="ph-bold ph-trash"></i> Borrar credenciales</button>` : ''}
           ${employee.active ? `<button class="btn btn-danger btn-icon btn-sm" type="button" data-chk-emp-del="${employee.id}" title="Dar de baja"><i class="ph-bold ph-user-minus"></i></button>` : ''}
         </div>
       </article>`).join('');
@@ -929,7 +932,7 @@
     $c('#chkApiSample').textContent = `curl -X POST "${endpoint}" \\
   -H "Content-Type: application/json" \\
   -H "x-checador-key: ${device.api_key}" \\
-  -d '{"employee_ref":"0001","type":"in"}'`;
+  -d '{"external_id":"ID_DEL_LECTOR","type":"in"}'`;
     openModal('chkLinkModal');
   }
 
@@ -992,6 +995,8 @@
   }
 
   function openEmployeeModal(employee = null) {
+    stopEmployeeCamera();
+    EMPLOYEE_PHOTO_DATA = '';
     $c('#chkEmployeeModalTitle').innerHTML = employee
       ? '<i class="ph-bold ph-pencil-simple"></i> Editar empleado'
       : '<i class="ph-bold ph-user-plus"></i> Nuevo empleado';
@@ -1007,14 +1012,74 @@
     $c('#chkEmpPhone').value = employee?.phone || '';
     $c('#chkEmpEmail').value = employee?.email || '';
     $c('#chkEmpPin').value = '';
+    $c('#chkEmpExternalBioId').value = employee?.external_biometric_id || '';
     $c('#chkEmpPinHint').textContent = employee?.has_pin
       ? 'Ya tiene NIP. Escribe uno nuevo sólo si quieres reemplazarlo.'
       : 'El empleado usará este NIP junto con su número para checar.';
     $c('#chkEmpClockEnabled').checked = employee ? employee.clock_enabled : true;
     $c('#chkEmpActive').checked = employee ? employee.active : true;
+    populateEmployeeBioDevices(employee);
+    const preview = $c('#chkEmpPhotoPreview');
+    preview.src = employee?.photo_url || '';
+    preview.hidden = !employee?.photo_url;
+    $c('#chkEmpPhotoHint').textContent = 'La foto se guarda al guardar el empleado.';
+    $c('#chkEmpPhotoFile').value = '';
     syncRateHint();
     openModal('chkEmployeeModal');
     setTimeout(() => $c('#chkEmpName').focus(), 60);
+  }
+
+  function populateEmployeeBioDevices(employee) {
+    const branchId = Number($c('#chkEmpBranch').value || 0);
+    const eligibleDevices = (BASE?.devices || []).filter((device) => device.active
+      && device.methods.includes('biometric') && device.methods.includes('pin')
+      && (!device.lock_to_branch || !device.branch_id || Number(device.branch_id) === branchId));
+    $c('#chkEmpBioDevice').innerHTML = eligibleDevices.length
+      ? eligibleDevices.map((device) => `<option value="${device.id}">${esc(device.name)}${device.branch_name ? ` · ${esc(device.branch_name)}` : ''}</option>`).join('')
+      : '<option value="">Sin liga compatible</option>';
+    $c('#chkEmpBioDevice').disabled = !employee || !eligibleDevices.length;
+    $c('#chkEmpBioOpen').disabled = !employee || !eligibleDevices.length;
+    $c('#chkEmpBioCopy').disabled = !employee || !eligibleDevices.length;
+    updateEmployeeBioStatus(employee);
+  }
+
+  function selectedBioDevice() {
+    return BASE?.devices?.find((device) => String(device.id) === $c('#chkEmpBioDevice').value);
+  }
+
+  function updateEmployeeBioStatus(employee) {
+    const device = selectedBioDevice();
+    const count = (employee?.credentials || []).filter((credential) => Number(credential.device_id) === Number(device?.id)).length;
+    $c('#chkEmpBioStatus').textContent = !employee
+      ? 'Guarda al empleado antes de registrar la biometría en la liga.'
+      : !device ? 'Crea una liga activa con NIP y biometría para registrar a este empleado.'
+        : count ? `${count} credencial(es) registrada(s) para esta liga.`
+          : 'Sin credencial en esta liga. Abre la liga en el equipo y registra al empleado con su NIP.';
+  }
+
+  function stopEmployeeCamera() {
+    EMPLOYEE_CAMERA_STREAM?.getTracks().forEach((track) => track.stop());
+    EMPLOYEE_CAMERA_STREAM = null;
+    $c('#chkEmpPhotoVideo').srcObject = null;
+    $c('#chkEmpPhotoVideo').hidden = true;
+    $c('#chkEmpPhotoTake').hidden = true;
+  }
+
+  function setEmployeePhotoFromImage(image) {
+    const canvas = document.createElement('canvas');
+    const width = image.videoWidth || image.naturalWidth;
+    const height = image.videoHeight || image.naturalHeight;
+    if (!width || !height) throw new Error('La cámara aún no tiene imagen; intenta de nuevo.');
+    const scale = Math.min(1, 640 / Math.max(width, height));
+    canvas.width = Math.round((image.videoWidth || image.naturalWidth) * scale);
+    canvas.height = Math.round((image.videoHeight || image.naturalHeight) * scale);
+    canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+    const photo = canvas.toDataURL('image/jpeg', 0.78);
+    if (photo.length > 900 * 1024) throw new Error('La foto es demasiado grande; elige otra imagen.');
+    EMPLOYEE_PHOTO_DATA = photo;
+    $c('#chkEmpPhotoPreview').src = EMPLOYEE_PHOTO_DATA;
+    $c('#chkEmpPhotoPreview').hidden = false;
+    $c('#chkEmpPhotoHint').textContent = 'Foto lista. Guarda el empleado para conservarla.';
   }
 
   function badgeMarkup(employee) {
@@ -1152,7 +1217,53 @@
     openEmployeeModal();
   });
   $c('#chkEmpPayType')?.addEventListener('change', syncRateHint);
-  $c('#chkEmployeeCancel')?.addEventListener('click', () => closeModal('chkEmployeeModal'));
+  $c('#chkEmpBranch')?.addEventListener('change', () => {
+    const employee = EMPLOYEES.find((item) => String(item.id) === $c('#chkEmployeeId').value);
+    populateEmployeeBioDevices(employee);
+  });
+  $c('#chkEmployeeCancel')?.addEventListener('click', () => { stopEmployeeCamera(); closeModal('chkEmployeeModal'); });
+  new MutationObserver(() => {
+    if (!$c('#chkEmployeeModal').classList.contains('show')) stopEmployeeCamera();
+  }).observe($c('#chkEmployeeModal'), { attributes: true, attributeFilter: ['class'] });
+  $c('#chkEmpBioDevice')?.addEventListener('change', () => {
+    const employee = EMPLOYEES.find((item) => String(item.id) === $c('#chkEmployeeId').value);
+    updateEmployeeBioStatus(employee);
+  });
+  $c('#chkEmpBioOpen')?.addEventListener('click', () => {
+    const device = selectedBioDevice();
+    if (device) window.open(deviceLink(device), '_blank', 'noopener');
+  });
+  $c('#chkEmpBioCopy')?.addEventListener('click', guard(async () => {
+    const device = selectedBioDevice();
+    if (device) { await navigator.clipboard.writeText(deviceLink(device)); toast('Liga copiada'); }
+  }));
+  $c('#chkEmpPhotoCamera')?.addEventListener('click', guard(async () => {
+    stopEmployeeCamera();
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error('Este equipo no permite abrir la cámara; elige una foto.');
+    EMPLOYEE_CAMERA_STREAM = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
+    const video = $c('#chkEmpPhotoVideo');
+    video.srcObject = EMPLOYEE_CAMERA_STREAM;
+    video.hidden = false;
+    $c('#chkEmpPhotoTake').hidden = false;
+    await video.play();
+  }));
+  $c('#chkEmpPhotoTake')?.addEventListener('click', guard(() => {
+    setEmployeePhotoFromImage($c('#chkEmpPhotoVideo'));
+    stopEmployeeCamera();
+  }));
+  $c('#chkEmpPhotoFile')?.addEventListener('change', guard(async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) throw new Error('Elige un archivo de imagen.');
+    const url = URL.createObjectURL(file);
+    try {
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      setEmployeePhotoFromImage(image);
+      stopEmployeeCamera();
+    } finally { URL.revokeObjectURL(url); }
+  }));
   $c('#chkEmployeeForm')?.addEventListener('submit', guard(async (event) => {
     event.preventDefault();
     const id = $c('#chkEmployeeId').value;
@@ -1167,10 +1278,12 @@
       pay_rate: $c('#chkEmpPayRate').value,
       phone: $c('#chkEmpPhone').value,
       email: $c('#chkEmpEmail').value,
+      external_biometric_id: $c('#chkEmpExternalBioId').value,
       clock_enabled: $c('#chkEmpClockEnabled').checked,
       active: $c('#chkEmpActive').checked,
     };
     const pin = $c('#chkEmpPin').value.trim();
+    let savedId = id;
     if (id) {
       await api(`/api/checador/employees/${id}`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
@@ -1181,10 +1294,22 @@
         });
       }
     } else {
-      await api('/api/checador/employees', {
+      const created = await api('/api/checador/employees', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...payload, pin }),
       });
+      savedId = created.id;
     }
+    if (EMPLOYEE_PHOTO_DATA) {
+      try {
+        await api(`/api/checador/employees/${savedId}/photo`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ photo: EMPLOYEE_PHOTO_DATA }),
+        });
+      } catch (error) {
+        $c('#chkEmployeeId').value = savedId;
+        throw new Error(`Empleado guardado, pero la foto no se pudo guardar: ${error.message}`);
+      }
+    }
+    stopEmployeeCamera();
     closeModal('chkEmployeeModal');
     toast(id ? 'Empleado actualizado' : 'Empleado creado');
     await loadBase();
@@ -1201,12 +1326,12 @@
     const creds = event.target.closest('[data-chk-emp-creds]');
     if (creds) {
       const employee = EMPLOYEES.find((item) => String(item.id) === creds.dataset.chkEmpCreds);
-      const ok = await askConfirm('¿Borrar las huellas registradas?', `${employee.name} tendrá que volver a registrar su huella en cada dispositivo.`, { yesLabel: '<i class="ph-bold ph-trash"></i> Sí, borrar' });
+      const ok = await askConfirm('¿Borrar las credenciales registradas?', `${employee.name} tendrá que volver a registrar su biometría o llave en cada equipo.`, { yesLabel: '<i class="ph-bold ph-trash"></i> Sí, borrar' });
       if (!ok) return;
       for (const credential of employee.credentials) {
         await api(`/api/checador/credentials/${credential.id}`, { method: 'DELETE' });
       }
-      toast('Huellas eliminadas');
+      toast('Credenciales eliminadas');
       await loadBase();
       renderEmployees();
       return;

@@ -11,7 +11,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/bold/style.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/fill/style.css" />
-  <link rel="stylesheet" href="/static/css/checador.css?v=20261106-1" />
+  <link rel="stylesheet" href="/static/css/checador.css?v=20261204-identity" />
   <link rel="icon" type="image/png" href="/static/chatbotpro100.png" />
 </head>
 <body>
@@ -42,7 +42,7 @@
         <div class="ck-methods" id="ckMethods" role="tablist" aria-label="Forma de identificación">
           <button type="button" class="on" data-method="pin" role="tab"><i class="ph-bold ph-password"></i> NIP</button>
           <button type="button" data-method="qr" role="tab"><i class="ph-bold ph-qr-code"></i> Credencial QR</button>
-          <button type="button" data-method="biometric" role="tab"><i class="ph-bold ph-fingerprint"></i> Huella</button>
+          <button type="button" data-method="biometric" role="tab"><i class="ph-bold ph-fingerprint"></i> Biometría</button>
         </div>
 
         <!-- NIP -->
@@ -85,11 +85,13 @@
 
         <!-- Huella -->
         <div class="ck-panel ck-panel-center" id="ckPanelBio" hidden>
+          <label for="ckBioCode">Número de empleado</label>
+          <input type="text" id="ckBioCode" inputmode="numeric" autocomplete="off" placeholder="0001" maxlength="24" />
           <button type="button" class="ck-bio-btn" id="ckBioBtn">
             <i class="ph-fill ph-fingerprint"></i>
-            <span>Toca para checar con tu huella</span>
+            <span>Toca para identificarte</span>
           </button>
-          <p class="ck-note" id="ckBioNote">Usa el lector biométrico de este dispositivo. Si es tu primera vez, identifícate con tu NIP y registra tu huella.</p>
+          <p class="ck-note" id="ckBioNote">Usa la huella, el rostro o una llave FIDO2 configurada en este equipo. La confirmación depende del equipo. Si es tu primera vez, entra con NIP y registra tu credencial.</p>
         </div>
 
         <p class="ck-error" id="ckError" hidden></p>
@@ -117,7 +119,7 @@
 
         <div class="ck-extra">
           <button type="button" class="ck-btn ck-btn-ghost" id="ckEnrollBtn" hidden>
-            <i class="ph-bold ph-fingerprint"></i> Registrar mi huella en este dispositivo
+            <i class="ph-bold ph-fingerprint"></i> Registrar mi biometría en este equipo
           </button>
         </div>
 
@@ -141,6 +143,6 @@
     </footer>
   </div>
 
-  <script src="/static/js/checador-kiosk.js?v=20261106-1"></script>
+  <script src="/static/js/checador-kiosk.js?v=20261204-identity"></script>
 </body>
 </html>

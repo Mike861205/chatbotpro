@@ -132,6 +132,9 @@ button { font-family: inherit; cursor: pointer; border: 0; }
 .ck-qr-manual input:focus { border-color: var(--ck-accent); }
 
 /* ---------- Huella ---------- */
+.ck-panel-center label { display: block; font-size: 12px; font-weight: 800; color: var(--ck-ink-2); margin-bottom: 7px; }
+#ckBioCode { width: min(100%, 330px); padding: 14px 16px; border-radius: 14px; border: 1.5px solid var(--ck-line); background: var(--ck-panel-2); color: var(--ck-ink); font-family: inherit; font-size: 16px; font-weight: 700; outline: none; margin-bottom: 14px; }
+#ckBioCode:focus { border-color: var(--ck-accent); }
 .ck-bio-btn {
   display: grid; justify-items: center; gap: 14px; padding: 34px 40px; border-radius: 26px;
   background: var(--ck-panel-2); border: 1.5px solid var(--ck-line); color: var(--ck-ink); transition: 0.18s;

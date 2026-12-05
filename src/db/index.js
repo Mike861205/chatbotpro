@@ -1376,6 +1376,7 @@ async function createTenantSchema(slug) {
     ALTER TABLE "${s}".employees ADD COLUMN IF NOT EXISTS pin_hash TEXT NOT NULL DEFAULT '';
     ALTER TABLE "${s}".employees ADD COLUMN IF NOT EXISTS qr_token TEXT;
     ALTER TABLE "${s}".employees ADD COLUMN IF NOT EXISTS photo_url TEXT NOT NULL DEFAULT '';
+    ALTER TABLE "${s}".employees ADD COLUMN IF NOT EXISTS external_biometric_id TEXT NOT NULL DEFAULT '';
     ALTER TABLE "${s}".employees ADD COLUMN IF NOT EXISTS schedule_id INTEGER;
     ALTER TABLE "${s}".employees ADD COLUMN IF NOT EXISTS pay_type TEXT NOT NULL DEFAULT 'monthly';
     ALTER TABLE "${s}".employees ADD COLUMN IF NOT EXISTS pay_rate NUMERIC(12,2) NOT NULL DEFAULT 0;
@@ -1387,6 +1388,7 @@ async function createTenantSchema(slug) {
     UPDATE "${s}".employees SET pay_rate = salary_base WHERE pay_rate = 0 AND COALESCE(salary_base,0) > 0;
     CREATE UNIQUE INDEX IF NOT EXISTS idx_${s}_employees_qr ON "${s}".employees(qr_token) WHERE qr_token IS NOT NULL;
     CREATE UNIQUE INDEX IF NOT EXISTS idx_${s}_employees_code ON "${s}".employees(lower(emp_code)) WHERE emp_code <> '';
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_${s}_employees_external_biometric ON "${s}".employees(lower(external_biometric_id)) WHERE external_biometric_id <> '';
 
     -- Horarios / turnos asignables a cada empleado
     CREATE TABLE IF NOT EXISTS "${s}".work_schedules (

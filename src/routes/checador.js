@@ -180,7 +180,7 @@ async function loadEmployees(tenantDb, { branchId = 0, employeeId = 0, includeIn
     where.push(`e.id = $${params.length}`);
   }
   return tenantDb.all(
-    `SELECT e.id, e.name, e.emp_code, e.position, e.department, e.branch_id, e.avatar_color, e.photo_url,
+    `SELECT e.id, e.name, e.emp_code, e.position, e.department, e.branch_id, e.avatar_color, e.photo_url, e.external_biometric_id,
             e.schedule_id, e.pay_type, e.pay_rate::float AS pay_rate, e.clock_enabled, e.active,
             e.hire_date, e.phone, e.email, e.notes, e.salary_base::float AS salary_base,
             (e.pin_hash <> '') AS has_pin, e.qr_token,
@@ -540,7 +540,7 @@ kiosk.post('/:slug/:token/webauthn/options', identifyLimiter, kioskContext, asyn
 
     if (mode === 'register') {
       const session = verifyKioskToken(req.body?.session);
-      if (!session || session.slug !== req.kiosk.tenant.slug || Number(session.did) !== Number(req.kiosk.device.id)) {
+      if (!session || session.mth !== 'pin' || session.slug !== req.kiosk.tenant.slug || Number(session.did) !== Number(req.kiosk.device.id)) {
         return res.status(401).json({ error: 'Identifícate con tu NIP antes de registrar tu huella' });
       }
       const employee = await req.kiosk.tenantDb.get(
@@ -550,8 +550,8 @@ kiosk.post('/:slug/:token/webauthn/options', identifyLimiter, kioskContext, asyn
       if (!employee) return res.status(404).json({ error: 'Empleado no disponible' });
 
       const existing = await req.kiosk.tenantDb.all(
-        'SELECT credential_id FROM {s}.time_clock_credentials WHERE employee_id = $1 AND active = 1',
-        [employee.id]
+        'SELECT credential_id FROM {s}.time_clock_credentials WHERE employee_id = $1 AND active = 1 AND (device_id = $2 OR device_id IS NULL)',
+        [employee.id, Number(req.kiosk.device.id)]
       );
       return res.json({
         mode,
@@ -568,7 +568,7 @@ kiosk.post('/:slug/:token/webauthn/options', identifyLimiter, kioskContext, asyn
             displayName: employee.name,
           },
           pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
-          authenticatorSelection: { authenticatorAttachment: 'platform', residentKey: 'preferred', userVerification: 'required' },
+          authenticatorSelection: { residentKey: 'preferred', userVerification: 'required' },
           excludeCredentials: existing.map((row) => ({ type: 'public-key', id: row.credential_id })),
           timeout: CHALLENGE_TTL_SECONDS * 1000,
           attestation: 'none',
@@ -576,21 +576,23 @@ kiosk.post('/:slug/:token/webauthn/options', identifyLimiter, kioskContext, asyn
       });
     }
 
-    // Identificación: se ofrecen las credenciales dadas de alta en este equipo.
+    // Identificación: sólo se ofrecen las credenciales del número capturado.
+    const code = sanitizeStr(req.body?.code, 24);
+    if (!code) return res.status(400).json({ error: 'Escribe tu número de empleado' });
+    const employee = await findKioskEmployee(req.kiosk, {
+      where: 'lower(e.emp_code) = lower($1)', params: [code],
+    });
     const credentials = await req.kiosk.tenantDb.all(
       `SELECT c.credential_id
        FROM {s}.time_clock_credentials c
-       JOIN {s}.employees e ON e.id = c.employee_id
-       WHERE c.active = 1 AND e.active = 1 AND e.clock_enabled = 1
-         AND (c.device_id = $1 OR c.device_id IS NULL)
-       ORDER BY c.last_used_at DESC NULLS LAST
-       LIMIT 20`,
-      [Number(req.kiosk.device.id)]
+       WHERE c.active = 1 AND c.employee_id = $1 AND (c.device_id = $2 OR c.device_id IS NULL)
+       ORDER BY c.last_used_at DESC NULLS LAST`,
+      [Number(employee?.id || 0), Number(req.kiosk.device.id)]
     );
     res.json({
       mode,
       challenge_token: signKioskToken(
-        { slug: req.kiosk.tenant.slug, did: Number(req.kiosk.device.id), chl: challenge, mode },
+        { slug: req.kiosk.tenant.slug, did: Number(req.kiosk.device.id), eid: Number(employee?.id || 0), chl: challenge, mode },
         CHALLENGE_TTL_SECONDS
       ),
       publicKey: {
@@ -607,6 +609,9 @@ kiosk.post('/:slug/:token/webauthn/options', identifyLimiter, kioskContext, asyn
 /* Alta de huella en este dispositivo */
 kiosk.post('/:slug/:token/webauthn/register', identifyLimiter, kioskContext, async (req, res, next) => {
   try {
+    if (!normalizeDeviceMethods(req.kiosk.device.methods_json).includes('biometric')) {
+      return res.status(400).json({ error: 'Este checador no tiene biometría habilitada' });
+    }
     const claims = verifyKioskToken(req.body?.challenge_token);
     if (!claims || claims.mode !== 'register' || claims.slug !== req.kiosk.tenant.slug
       || Number(claims.did) !== Number(req.kiosk.device.id)) {
@@ -628,12 +633,10 @@ kiosk.post('/:slug/:token/webauthn/register', identifyLimiter, kioskContext, asy
       expectedOrigin: kioskOrigin(req),
     });
 
-    await req.kiosk.tenantDb.run(
+    const registered = await req.kiosk.tenantDb.get(
       `INSERT INTO {s}.time_clock_credentials (employee_id, device_id, kind, credential_id, public_key, algorithm, label)
        VALUES ($1,$2,'webauthn',$3,$4,$5,$6)
-       ON CONFLICT (credential_id) DO UPDATE SET employee_id = EXCLUDED.employee_id,
-         device_id = EXCLUDED.device_id, public_key = EXCLUDED.public_key,
-         algorithm = EXCLUDED.algorithm, active = 1`,
+       ON CONFLICT (credential_id) DO NOTHING RETURNING id`,
       [
         employeeId,
         Number(req.kiosk.device.id),
@@ -643,6 +646,7 @@ kiosk.post('/:slug/:token/webauthn/register', identifyLimiter, kioskContext, asy
         sanitizeStr(req.body?.label || req.kiosk.device.name, 80),
       ]
     );
+    if (!registered) return res.status(409).json({ error: 'Esta credencial ya está registrada; solicita al administrador que la elimine antes de volver a registrarla' });
     res.json({ ok: true, employee: { id: employeeId, name: employee.name } });
   } catch (error) { next(error); }
 });
@@ -659,10 +663,12 @@ kiosk.post('/:slug/:token/webauthn/login', identifyLimiter, kioskContext, async 
     const credential = await req.kiosk.tenantDb.get(
       `SELECT c.id, c.employee_id, c.public_key, c.algorithm, c.sign_count
        FROM {s}.time_clock_credentials c
-       WHERE c.credential_id = $1 AND c.active = 1 LIMIT 1`,
-      [credentialId]
+       WHERE c.credential_id = $1 AND c.active = 1 AND (c.device_id = $2 OR c.device_id IS NULL) LIMIT 1`,
+      [credentialId, Number(req.kiosk.device.id)]
     );
-    if (!credential) return res.status(401).json({ error: 'Huella no registrada en este sistema' });
+    if (!credential || Number(credential.employee_id) !== Number(claims.eid)) {
+      return res.status(401).json({ error: 'Credencial no registrada para este empleado y equipo' });
+    }
 
     const result = verifyAssertion({
       clientDataJSON: req.body?.client_data,
@@ -854,13 +860,22 @@ kiosk.post('/:slug/:token/device-punch', kioskContext, async (req, res, next) =>
       && crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(expected));
     if (!valid) return res.status(401).json({ error: 'API key del dispositivo inválida' });
 
-    const externalId = sanitizeStr(req.body?.employee_ref || req.body?.external_id, 64);
-    if (!externalId) return res.status(400).json({ error: 'Falta employee_ref (número de empleado o token de credencial)' });
+    const externalId = sanitizeStr(req.body?.external_id, 64);
+    const legacyRef = sanitizeStr(req.body?.employee_ref, 64);
+    if (!externalId && !legacyRef) return res.status(400).json({ error: 'Falta external_id del lector o employee_ref del empleado' });
+    if (externalId && !normalizeDeviceMethods(req.kiosk.device.methods_json).includes('biometric')) {
+      return res.status(400).json({ error: 'Activa biometría en esta liga para usar el ID del lector' });
+    }
 
-    const employee = await findKioskEmployee(req.kiosk, {
-      where: '(lower(e.emp_code) = lower($1) OR e.qr_token = $1)',
-      params: [externalId],
-    });
+    const employee = externalId
+      ? await findKioskEmployee(req.kiosk, {
+        where: "e.external_biometric_id <> '' AND lower(e.external_biometric_id) = lower($1)",
+        params: [externalId],
+      })
+      : await findKioskEmployee(req.kiosk, {
+        where: '(lower(e.emp_code) = lower($1) OR e.qr_token = $1)',
+        params: [legacyRef],
+      });
     if (!employee) return res.status(404).json({ error: 'Empleado no encontrado para este dispositivo' });
 
     const before = await employeeClockState(req.kiosk, employee);
@@ -868,6 +883,10 @@ kiosk.post('/:slug/:token/device-punch', kioskContext, async (req, res, next) =>
       employee,
       punchType: req.body?.type || before.next,
       method: 'device',
+      photoDataUrl: req.body?.photo || '',
+      latitude: req.body?.latitude === undefined ? null : safeNum(req.body.latitude, null),
+      longitude: req.body?.longitude === undefined ? null : safeNum(req.body.longitude, null),
+      accuracy: req.body?.accuracy ?? null,
       ip: req.ip,
       userAgent: req.get('user-agent') || '',
       source: 'device',
@@ -960,9 +979,18 @@ function deviceBodyValues(body = {}) {
   };
 }
 
+function deviceMethodsError(values) {
+  const methods = JSON.parse(values.methods);
+  return methods.includes('biometric') && !methods.includes('pin')
+    ? 'Activa NIP junto con biometría para registrar a cada empleado en la liga'
+    : '';
+}
+
 router.post('/devices', async (req, res, next) => {
   try {
     const values = deviceBodyValues(req.body);
+    const methodsError = deviceMethodsError(values);
+    if (methodsError) return res.status(400).json({ error: methodsError });
     if (values.requireGeo && (values.geoLat === null || values.geoLng === null)) {
       return res.status(400).json({ error: 'Define la ubicación autorizada para activar la geocerca' });
     }
@@ -984,6 +1012,8 @@ router.post('/devices', async (req, res, next) => {
 router.put('/devices/:id', requireNumericId, async (req, res, next) => {
   try {
     const values = deviceBodyValues(req.body);
+    const methodsError = deviceMethodsError(values);
+    if (methodsError) return res.status(400).json({ error: methodsError });
     if (values.requireGeo && (values.geoLat === null || values.geoLng === null)) {
       return res.status(400).json({ error: 'Define la ubicación autorizada para activar la geocerca' });
     }
@@ -1121,6 +1151,7 @@ function employeeBodyValues(body = {}) {
   return {
     name: sanitizeStr(body.name, 120),
     empCode: sanitizeStr(body.emp_code, 24),
+    externalBiometricId: body.external_biometric_id === undefined ? null : sanitizeStr(body.external_biometric_id, 64),
     position: sanitizeStr(body.position, 100),
     department: sanitizeStr(body.department, 100),
     branchId: positiveInt(body.branch_id) || null,
@@ -1184,14 +1215,14 @@ router.post('/employees', async (req, res, next) => {
     const row = await req.tdb.get(
       `INSERT INTO {s}.employees
          (name, emp_code, position, department, hire_date, salary_base, phone, email, branch_id,
-          avatar_color, notes, schedule_id, pay_type, pay_rate, clock_enabled, pin_hash, qr_token, active)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$18,$17)
+          avatar_color, notes, schedule_id, pay_type, pay_rate, clock_enabled, pin_hash, qr_token, active, external_biometric_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$18,$17,$19)
        RETURNING id, emp_code, qr_token`,
       [
         values.name, values.empCode, values.position, values.department, values.hireDate,
         values.payRate, values.phone, values.email, values.branchId, values.avatarColor,
         values.notes, values.scheduleId, values.payType, values.payRate, values.clockEnabled,
-        pinHash, values.active, createQrToken(),
+        pinHash, values.active, createQrToken(), values.externalBiometricId || '',
       ]
     );
     // Sin número capturado, el propio id sirve de folio y nunca colisiona.
@@ -1204,7 +1235,7 @@ router.post('/employees', async (req, res, next) => {
     }
     res.json({ id: row.id, emp_code: row.emp_code, qr_token: row.qr_token });
   } catch (error) {
-    if (error?.code === '23505') return res.status(409).json({ error: 'Ese número de empleado ya está en uso' });
+    if (error?.code === '23505') return res.status(409).json({ error: 'El número de empleado o ID del lector ya está en uso' });
     next(error);
   }
 });
@@ -1217,18 +1248,20 @@ router.put('/employees/:id', requireNumericId, async (req, res, next) => {
     const result = await req.tdb.run(
       `UPDATE {s}.employees SET name=$1, emp_code=COALESCE(NULLIF($2,''), emp_code), position=$3, department=$4,
               hire_date=$5, phone=$6, email=$7, branch_id=$8, avatar_color=$9, notes=$10,
-              schedule_id=$11, pay_type=$12, pay_rate=$13, salary_base=$13, clock_enabled=$14, active=$15
-       WHERE id=$16`,
+              schedule_id=$11, pay_type=$12, pay_rate=$13, salary_base=$13, clock_enabled=$14, active=$15,
+              external_biometric_id=COALESCE($16, external_biometric_id)
+       WHERE id=$17`,
       [
         values.name, values.empCode, values.position, values.department, values.hireDate,
         values.phone, values.email, values.branchId, values.avatarColor, values.notes,
-        values.scheduleId, values.payType, values.payRate, values.clockEnabled, values.active, req.params.id,
+        values.scheduleId, values.payType, values.payRate, values.clockEnabled, values.active,
+        values.externalBiometricId, req.params.id,
       ]
     );
     if (!result.rowCount) return res.status(404).json({ error: 'Empleado no encontrado' });
     res.json({ ok: true });
   } catch (error) {
-    if (error?.code === '23505') return res.status(409).json({ error: 'Ese número de empleado ya está en uso' });
+    if (error?.code === '23505') return res.status(409).json({ error: 'El número de empleado o ID del lector ya está en uso' });
     next(error);
   }
 });
@@ -1249,6 +1282,34 @@ router.post('/employees/:id/pin', requireNumericId, async (req, res, next) => {
     );
     if (!result.rowCount) return res.status(404).json({ error: 'Empleado no encontrado' });
     res.json({ ok: true });
+  } catch (error) { next(error); }
+});
+
+router.post('/employees/:id/photo', requireNumericId, async (req, res, next) => {
+  try {
+    const employee = await req.tdb.get('SELECT id, photo_url FROM {s}.employees WHERE id=$1', [req.params.id]);
+    if (!employee) return res.status(404).json({ error: 'Empleado no encontrado' });
+    const photo = String(req.body?.photo || '').trim();
+    const match = /^data:image\/(png|jpe?g|webp);base64,([A-Za-z0-9+/=]+)$/.exec(photo);
+    if (!match || match[2].length > MAX_PHOTO_BASE64) {
+      return res.status(400).json({ error: 'Selecciona una foto JPG, PNG o WebP menor a 675 KB' });
+    }
+    let url;
+    try {
+      url = await saveImageBuffer(Buffer.from(match[2], 'base64'), {
+        scope: cleanSlug(req.tenant.slug), outputPrefix: 'empleado', maxWidth: 640, quality: 78,
+      });
+    } catch {
+      return res.status(400).json({ error: 'No se pudo leer la foto seleccionada' });
+    }
+    try {
+      await req.tdb.run('UPDATE {s}.employees SET photo_url=$1 WHERE id=$2', [url, employee.id]);
+    } catch (error) {
+      await deleteManagedUpload(url).catch(() => {});
+      throw error;
+    }
+    if (employee.photo_url) await deleteManagedUpload(employee.photo_url).catch(() => {});
+    res.json({ ok: true, photo_url: url });
   } catch (error) { next(error); }
 });
 

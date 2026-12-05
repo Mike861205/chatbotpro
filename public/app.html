@@ -13,7 +13,7 @@
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <link rel="stylesheet" href="/static/css/styles.css?v=20261110-expense-measure" />
   <link rel="stylesheet" href="/static/css/sar.css?v=20260929-tabs-1" />
-  <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261106-1" />
+  <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261204-1" />
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="icon" type="image/png" href="/static/chatbotpro100.png" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
@@ -3795,7 +3795,7 @@
   <!-- ════════ Modal confirmación ════════ -->
   <div class="modal-bg" id="confirmModal">
     <div class="modal" style="max-width:400px;text-align:center">
-      <div style="width:64px;height:64px;border-radius:20px;background:var(--red-soft);display:flex;align-items:center;justify-content:center;margin:0 auto 16px">
+      <div id="confirmIcon" style="width:64px;height:64px;border-radius:20px;background:var(--red-soft);display:flex;align-items:center;justify-content:center;margin:0 auto 16px">
         <i class="ph-bold ph-warning" style="font-size:30px;color:var(--red)"></i>
       </div>
       <h3 style="justify-content:center" id="confirmTitle">¿Eliminar?</h3>
@@ -4150,7 +4150,7 @@
           <div class="chk-method-picker">
             <label><input type="checkbox" value="pin" checked /><span><b>NIP</b><small>Número de empleado + clave</small></span></label>
             <label><input type="checkbox" value="qr" /><span><b>Credencial QR</b><small>Cámara o lector de gafetes</small></span></label>
-            <label><input type="checkbox" value="biometric" /><span><b>Huella / rostro</b><small>Biometría del dispositivo (requiere HTTPS)</small></span></label>
+            <label><input type="checkbox" value="biometric" /><span><b>Biometría / llave FIDO2</b><small>Se registra en el equipo con NIP; requiere HTTPS y autenticador compatible</small></span></label>
           </div>
         </div>
         <div class="toggle-row">
@@ -4158,7 +4158,7 @@
           <label class="switch"><input type="checkbox" id="chkDeviceLock" checked /><span class="track"></span></label>
         </div>
         <div class="toggle-row">
-          <div class="t-info"><i class="ph-bold ph-camera"></i><div><b>Exigir foto de evidencia</b><span>Guarda una foto en cada checada</span></div></div>
+          <div class="t-info"><i class="ph-bold ph-camera"></i><div><b>Exigir foto de evidencia</b><span>Guarda una foto en cada checada para revisión; no compara rostros automáticamente</span></div></div>
           <label class="switch"><input type="checkbox" id="chkDevicePhoto" /><span class="track"></span></label>
         </div>
         <div class="toggle-row">
@@ -4198,7 +4198,7 @@
       </div>
       <details class="chk-api-details">
         <summary><i class="ph-bold ph-plugs"></i> Conectar un lector de huella o torniquete externo</summary>
-        <p class="hint">Tu hardware puede enviar las checadas por HTTP. Usa el método <b>POST</b> con el encabezado <code>x-checador-key</code>.</p>
+        <p class="hint">El lector valida la huella en su propio software y envía el ID configurado en la ficha del empleado mediante <b>POST</b> y <code>x-checador-key</code>. Un lector USB común no se puede leer directamente desde el navegador. Si esta liga exige foto, el integrador debe enviar también una foto en el campo <code>photo</code>.</p>
         <div class="field"><label>Endpoint</label><input type="text" id="chkApiEndpoint" readonly /></div>
         <div class="field"><label>API key del dispositivo</label><input type="text" id="chkApiKey" readonly /></div>
         <pre class="chk-code" id="chkApiSample"></pre>
@@ -4265,6 +4265,21 @@
           <div class="field"><label><i class="ph-bold ph-envelope"></i> Correo</label><input type="email" id="chkEmpEmail" maxlength="100" /></div>
         </div>
         <div class="field"><label><i class="ph-bold ph-password"></i> NIP del checador</label><input type="password" id="chkEmpPin" inputmode="numeric" maxlength="8" autocomplete="new-password" placeholder="4 a 8 dígitos" /><div class="hint" id="chkEmpPinHint">El empleado usará este NIP junto con su número para checar.</div></div>
+        <div class="chk-identity-setup">
+          <h4><i class="ph-bold ph-identification-card"></i> Identificación en el checador</h4>
+          <div class="field"><label for="chkEmpExternalBioId">ID del lector de huella externo</label><input type="text" id="chkEmpExternalBioId" maxlength="64" autocomplete="off" placeholder="ID asignado al empleado en el lector" /><div class="hint">El lector valida la huella y envía este ID por la integración HTTP. Debe ser único por empleado.</div></div>
+          <div class="field"><label for="chkEmpBioDevice">Biometría en tableta o llave FIDO2</label><select id="chkEmpBioDevice"></select><div class="hint" id="chkEmpBioStatus">Guarda al empleado y configura una liga con NIP y biometría.</div></div>
+          <div class="chk-identity-actions"><button type="button" class="btn btn-ghost btn-sm" id="chkEmpBioOpen">Abrir liga en este equipo</button><button type="button" class="btn btn-ghost btn-sm" id="chkEmpBioCopy">Copiar liga</button></div>
+          <p class="hint">En el equipo que se usará para checar: abre la liga, entra con número y NIP y toca “Registrar mi biometría”. El equipo puede pedir huella, rostro, PIN o llave según su configuración.</p>
+          <div class="chk-photo-setup">
+            <img id="chkEmpPhotoPreview" alt="Foto de referencia del empleado" hidden />
+            <div><b>Foto de referencia</b><p class="hint">Se muestra al identificar al empleado. La foto de cada checada se conserva por separado y se revisa visualmente.</p>
+              <div class="chk-identity-actions"><button type="button" class="btn btn-ghost btn-sm" id="chkEmpPhotoCamera">Abrir cámara</button><button type="button" class="btn btn-ghost btn-sm" id="chkEmpPhotoTake" hidden>Tomar foto</button><label class="btn btn-ghost btn-sm" for="chkEmpPhotoFile">Elegir foto</label><input type="file" id="chkEmpPhotoFile" accept="image/*" capture="user" hidden /></div>
+            </div>
+          </div>
+          <video id="chkEmpPhotoVideo" class="chk-employee-camera" autoplay playsinline muted hidden></video>
+          <p class="hint" id="chkEmpPhotoHint">La foto se guarda al guardar el empleado.</p>
+        </div>
         <div class="toggle-row">
           <div class="t-info"><i class="ph-bold ph-clock-user"></i><div><b>Habilitado en el checador</b><span>Si se apaga no podrá registrar entradas ni salidas</span></div></div>
           <label class="switch"><input type="checkbox" id="chkEmpClockEnabled" checked /><span class="track"></span></label>
@@ -4376,8 +4391,8 @@
   <script src="/static/vendor/qz-tray.js?v=2.3.0"></script>
   <script src="/static/js/whatsapp.js?v=20261009-whatsapp-inbox-app"></script>
   <script src="/static/js/whatsapp-bot.js?v=20261101-activity-inbox-1"></script>
-  <script src="/static/js/app.js?v=20261115-direct-dashboard-module-usage"></script>
+  <script src="/static/js/app.js?v=20261204-purchase-receive-confirm"></script>
   <script src="/static/js/sar.js?v=20260929-tabs-1"></script>
-  <script src="/static/js/checador.js?v=20261110-payroll-receipts"></script>
+  <script src="/static/js/checador.js?v=20261204-identity"></script>
 </body>
 </html>

@@ -115,6 +115,7 @@
     PIN = '';
     renderPinDots();
     $('#ckEmpCode').value = '';
+    $('#ckBioCode').value = '';
     $('#ckQrInput').value = '';
     showError('#ckError', '');
     showError('#ckActionError', '');
@@ -148,6 +149,7 @@
     if (method === 'qr') startScanner(); else stopScanner();
     if (method === 'pin') setTimeout(() => $('#ckEmpCode')?.focus(), 60);
     if (method === 'qr') setTimeout(() => $('#ckQrInput')?.focus(), 60);
+    if (method === 'biometric') setTimeout(() => $('#ckBioCode')?.focus(), 60);
   }
 
   /* ─────────── NIP ─────────── */
@@ -332,6 +334,8 @@
   /* ─────────── Huella (WebAuthn) ─────────── */
   async function biometricLogin() {
     if (busy) return;
+    const code = $('#ckBioCode').value.trim();
+    if (!code) { showError('#ckError', 'Escribe tu número de empleado'); $('#ckBioCode').focus(); return; }
     if (!window.PublicKeyCredential) {
       showError('#ckError', 'Este navegador no soporta huella. Usa tu NIP.');
       return;
@@ -340,9 +344,9 @@
     showError('#ckError', '');
     $('#ckBioBtn').classList.add('working');
     try {
-      const options = await post('/webauthn/options', { mode: 'login' });
+      const options = await post('/webauthn/options', { mode: 'login', code });
       if (!options.publicKey.allowCredentials?.length) {
-        throw new Error('Aún no hay huellas registradas en este dispositivo. Entra con tu NIP y regístrala.');
+        throw new Error('Este empleado aún no tiene credencial en este equipo. Entra con tu NIP y regístrala.');
       }
       const credential = await navigator.credentials.get({
         publicKey: {
@@ -394,7 +398,7 @@
         algorithm: credential.response.getPublicKeyAlgorithm?.() ?? -7,
       });
       showError('#ckActionError', '');
-      $('#ckEnrollBtn').innerHTML = '<i class="ph-bold ph-check-circle"></i> Huella registrada en este dispositivo';
+      $('#ckEnrollBtn').innerHTML = '<i class="ph-bold ph-check-circle"></i> Credencial registrada en este equipo';
       $('#ckEnrollBtn').disabled = true;
       vibrate([20, 40, 20]);
       armIdleReset();
@@ -524,7 +528,7 @@
     else if (event.key === 'Enter') { submitPin(); event.preventDefault(); }
   });
 
-  // Lectores de gafete y de huella en modo teclado terminan la lectura con Enter.
+  // Los lectores de gafete en modo teclado terminan la lectura con Enter.
   $('#ckQrInput').addEventListener('keydown', (event) => {
     if (event.key !== 'Enter') return;
     event.preventDefault();
