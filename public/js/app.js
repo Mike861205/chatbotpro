@@ -1560,6 +1560,7 @@ function subscriptionPlanLabel(planName) {
     starter: 'Plan Starter',
     mensual: 'Plan mensual',
     lifetime: 'Licencia de por vida',
+    lifetime_invoicing_sat: 'Licencia de por vida + Facturación SAT',
     annual: 'Plan anual',
     anual: 'Plan anual',
     invoicing_sat: 'Plan Facturación Electrónica SAT',

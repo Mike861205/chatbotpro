@@ -374,10 +374,11 @@
           <select id="saPayPlan" required>
             <option value="mensual">Plan mensual · $999 MXN</option>
             <option value="lifetime">Licencia de por vida · $10,999 MXN + USD $80/año de infraestructura</option>
+            <option value="lifetime_invoicing_sat">Licencia de por vida + Facturación SAT · $14,999 MXN + USD $150/año servidor</option>
             <option value="annual">Plan anual anterior (histórico)</option>
             <option value="invoicing_sat">Facturación Electrónica SAT · $1,499</option>
           </select>
-          <div class="hint" id="saPayPlanHint">La licencia de $10,999 MXN se paga una sola vez; la infraestructura cuesta USD $80 al año. Los pagos manuales se registran en MXN: para una renovación de infraestructura, captura el importe cobrado en MXN y anota la referencia en USD. El plan SAT acredita 100 timbres una sola vez.</div>
+          <div class="hint" id="saPayPlanHint">La licencia de $10,999 MXN (+ USD $80/año) y la licencia con Facturación SAT de $14,999 MXN (+ USD $150/año de servidor) se pagan una sola vez; la anualidad corresponde a servidor e infraestructura. Los pagos manuales se registran en MXN: para una renovación de infraestructura, captura el importe cobrado en MXN y anota la referencia en USD. El plan mensual SAT acredita 100 timbres una sola vez.</div>
         </div>
         <div class="row-2">
           <div class="field">
@@ -698,6 +699,6 @@
       </form>
     </div>
   </div>
-  <script src="/static/js/superadmin.js?v=20261020-production-invoicing"></script>
+  <script src="/static/js/superadmin.js?v=20261208-lifetime-invoicing-plan"></script>
 </body>
 </html>

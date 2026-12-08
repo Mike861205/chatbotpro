@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/fill/style.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/duotone/style.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="/static/css/styles.css?v=20261110-expense-measure" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261208-lifetime-invoicing-plan" />
   <link rel="stylesheet" href="/static/css/sar.css?v=20260929-tabs-1" />
   <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261204-1" />
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
@@ -2237,6 +2237,38 @@
               </a>
               <div class="plan-pay-foot invoicing"><i class="ph-bold ph-info"></i> La activación incluye 100 timbres de bienvenida para el tenant.</div>
             </article>
+            <article class="plan-card plan-lifetime-invoicing">
+              <span class="plan-flag lifetime-invoicing"><i class="ph-fill ph-crown"></i> Vitalicia + Facturación</span>
+              <div class="plan-icon lifetime-invoicing"><i class="ph-fill ph-sparkle"></i></div>
+              <div class="plan-label">Licencia de por vida · Chatbot + POS + Facturación</div>
+              <div class="plan-branch-limit lifetime-invoicing"><i class="ph-fill ph-storefront"></i><span><strong>Incluye de 1 a 2 sucursales</strong><small>Activas al mismo tiempo</small></span></div>
+              <div class="plan-price lifetime-invoicing-price"><span class="cur">$</span><span class="amt">14,999</span><span class="per">MXN · un solo pago de por vida</span></div>
+              <div class="plan-savings-badge"><i class="ph-fill ph-tag"></i><span><strong>Ahorro de 2 meses en pago anual</strong><small>ChatBot + Punto de Venta + Facturación Electrónica en una sola licencia vitalicia.</small></span></div>
+              <div class="plan-usd-equivalent lifetime-invoicing"><i class="ph-fill ph-cloud"></i><span><strong>Más USD $150 al año de servidor</strong><small>Pago anual de servidor e infraestructura. La licencia de $14,999 MXN no se vuelve a cobrar cada año.</small></span></div>
+              <ul class="plan-points">
+                <li><i class="ph-bold ph-check-circle"></i> Chatbot y pedidos automatizados 24/7</li>
+                <li><i class="ph-bold ph-check-circle"></i> Punto de venta y caja por sucursal</li>
+                <li><i class="ph-bold ph-check-circle"></i> Pedidos en tiempo real y KDS para restaurantes</li>
+                <li><i class="ph-bold ph-check-circle"></i> Costo de ventas, utilidad y márgenes</li>
+                <li><i class="ph-bold ph-check-circle"></i> Inventarios y stock por sucursal</li>
+                <li><i class="ph-bold ph-check-circle"></i> Promociones, compras y gastos</li>
+                <li><i class="ph-bold ph-check-circle"></i> Reportes de ventas y clientes</li>
+                <li><i class="ph-bold ph-check-circle"></i> Soporte y actualizaciones continuas</li>
+                <li><i class="ph-bold ph-check-circle"></i> CFDI 4.0 y facturación global ante el SAT</li>
+                <li><i class="ph-bold ph-check-circle"></i> Facturación desde POS y portal web para clientes</li>
+                <li><i class="ph-bold ph-check-circle"></i> Multiemisor por RFC y sucursal</li>
+                <li><i class="ph-bold ph-check-circle"></i> PDF, XML, correo, historial y cancelaciones</li>
+              </ul>
+              <div class="plan-pay-trust lifetime-invoicing">
+                <span><i class="ph-fill ph-receipt"></i> Licencia: pago único</span>
+                <span><i class="ph-fill ph-cloud"></i> Servidor: USD $150/año</span>
+                <span><i class="ph-fill ph-shield-check"></i> CFDI 4.0</span>
+              </div>
+              <a class="btn btn-primary plan-pay-cta lifetime-invoicing" href="https://buy.stripe.com/00waEWezX47L6O73vM4c80w" target="_blank" rel="noopener noreferrer" data-plan-code="lifetime_invoicing_sat" data-stripe-product="prod_Vm59JopAPQrYbS">
+                <i class="ph-fill ph-crown"></i> Contratar licencia + Facturación
+              </a>
+              <div class="plan-pay-foot lifetime-invoicing"><i class="ph-bold ph-info"></i> Ahorra 2 meses frente al pago anual; servidor con anualidad independiente de USD $150.</div>
+            </article>
           </div>
 
           <div class="subs-extra-branches-notice">
@@ -2250,7 +2282,7 @@
 
           <div class="subs-currency-notice">
             <i class="ph-fill ph-globe-hemisphere-west"></i>
-            <div><b>Monedas de los planes</b><strong>LICENCIA Y MENSUALIDAD EN MXN · INFRAESTRUCTURA EN USD</strong><span>El plan mensual cuesta $999 MXN. La licencia de por vida cuesta $10,999 MXN una sola vez y requiere USD $80 por año para servidores, memoria y almacenamiento. Stripe mostrará el importe final antes de confirmar cada pago.</span></div>
+            <div><b>Monedas de los planes</b><strong>LICENCIA Y MENSUALIDAD EN MXN · INFRAESTRUCTURA EN USD</strong><span>El plan mensual cuesta $999 MXN y el plan Facturación Electrónica $1,499 MXN al mes. La licencia de por vida cuesta $10,999 MXN una sola vez (+ USD $80/año de servidores, memoria y almacenamiento) y la licencia de por vida con Facturación Electrónica cuesta $14,999 MXN una sola vez (+ USD $150/año de servidor). Stripe mostrará el importe final antes de confirmar cada pago.</span></div>
           </div>
 
           <div class="subs-benefits-card">
@@ -2341,6 +2373,9 @@
                 </a>
                 <a class="btn btn-primary pay-cta invoicing" href="https://buy.stripe.com/bJe8wO77v6fT5K37M24c80m" target="_blank" rel="noopener noreferrer" data-plan-code="invoicing_sat" data-stripe-product="prod_V863lSz1ZCJG47">
                   <i class="ph-fill ph-file-text"></i> Plan SAT · $1,499 + 100 timbres
+                </a>
+                <a class="btn btn-primary pay-cta lifetime-invoicing" href="https://buy.stripe.com/00waEWezX47L6O73vM4c80w" target="_blank" rel="noopener noreferrer" data-plan-code="lifetime_invoicing_sat" data-stripe-product="prod_Vm59JopAPQrYbS">
+                  <i class="ph-fill ph-crown"></i> Licencia + Facturación · $14,999 MXN
                 </a>
               </div>
               <div class="pay-foot"><i class="ph-bold ph-info"></i> Serás redirigido al checkout seguro de Stripe.</div>
@@ -4391,7 +4426,7 @@
   <script src="/static/vendor/qz-tray.js?v=2.3.0"></script>
   <script src="/static/js/whatsapp.js?v=20261009-whatsapp-inbox-app"></script>
   <script src="/static/js/whatsapp-bot.js?v=20261101-activity-inbox-1"></script>
-  <script src="/static/js/app.js?v=20261204-purchase-receive-confirm"></script>
+  <script src="/static/js/app.js?v=20261208-lifetime-invoicing-plan"></script>
   <script src="/static/js/sar.js?v=20260929-tabs-1"></script>
   <script src="/static/js/checador.js?v=20261204-identity"></script>
 </body>

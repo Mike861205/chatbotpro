@@ -1674,7 +1674,7 @@ function closePaymentModal() {
 function updatePaymentNextDue() {
   const payDate = String($('#saPayDate')?.value || '');
   const planCode = String($('#saPayPlan')?.value || '');
-  const next = ['lifetime', 'annual'].includes(planCode) ? addOneYear(payDate) : addOneMonth(payDate);
+  const next = ['lifetime', 'lifetime_invoicing_sat', 'annual'].includes(planCode) ? addOneYear(payDate) : addOneMonth(payDate);
   $('#saPayNextDue').value = next ? fmtDate(next) : '—';
 }
 
@@ -1685,7 +1685,7 @@ function openPaymentModal(tenant) {
   $('#saPayTenantId').value = String(tenant.id);
   $('#saPayTenantName').value = tenant.business_name || tenant.slug || `Tenant #${tenant.id}`;
   const currentPlan = String(tenant.plan_name || '').toLowerCase();
-  $('#saPayPlan').value = ['mensual', 'lifetime', 'annual', 'invoicing_sat'].includes(currentPlan) ? currentPlan : 'mensual';
+  $('#saPayPlan').value = ['mensual', 'lifetime', 'lifetime_invoicing_sat', 'annual', 'invoicing_sat'].includes(currentPlan) ? currentPlan : 'mensual';
   $('#saPayAmount').value = currentPlan === 'invoicing_sat' ? '1499' : currentPlan === 'mensual' ? '999' : '';
   $('#saPayMethod').value = 'stripe';
   $('#saPayNote').value = '';
@@ -1853,7 +1853,7 @@ async function submitPaymentForm(e) {
 
   const note = String($('#saPayNote')?.value || '').trim();
   const planCode = String($('#saPayPlan')?.value || '').trim().toLowerCase();
-  if (!['mensual', 'lifetime', 'annual', 'invoicing_sat'].includes(planCode)) return toast('Selecciona un plan válido', true);
+  if (!['mensual', 'lifetime', 'lifetime_invoicing_sat', 'annual', 'invoicing_sat'].includes(planCode)) return toast('Selecciona un plan válido', true);
 
   const payload = await api(`/api/superadmin/tenants/${tenantId}/payment`, {
     method: 'POST',
@@ -2687,7 +2687,7 @@ document.querySelectorAll('#saTenantFilters button').forEach((btn) => {
 
 $('#saPayDate')?.addEventListener('change', updatePaymentNextDue);
 $('#saPayPlan')?.addEventListener('change', (event) => {
-  const amount = { mensual: '999', lifetime: '10999', invoicing_sat: '1499' }[event.target.value];
+  const amount = { mensual: '999', lifetime: '10999', lifetime_invoicing_sat: '14999', invoicing_sat: '1499' }[event.target.value];
   $('#saPayAmount').value = amount || '';
   updatePaymentNextDue();
 });

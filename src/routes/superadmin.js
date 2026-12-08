@@ -2224,7 +2224,7 @@ router.post('/tenants/:id/payment', requireSuperAdmin, async (req, res, next) =>
     const method = ['stripe', 'transferencia', 'deposito'].includes(methodRaw) ? methodRaw : 'transferencia';
     const note = String(req.body?.note || '').trim().slice(0, 240);
     const planCode = String(req.body?.planCode || '').trim().toLowerCase();
-    if (!['mensual', 'lifetime', 'annual', 'invoicing_sat'].includes(planCode)) {
+    if (!['mensual', 'lifetime', 'lifetime_invoicing_sat', 'annual', 'invoicing_sat'].includes(planCode)) {
       return res.status(400).json({ error: 'Plan contratado inválido' });
     }
     if (!Number.isFinite(amount) || amount <= 0) {
@@ -2244,7 +2244,7 @@ router.post('/tenants/:id/payment', requireSuperAdmin, async (req, res, next) =>
       [tenantId, amount, method, note, req.superadmin.username, paidAt]
     );
 
-    const billingInterval = ['lifetime', 'annual'].includes(planCode) ? '1 year' : '1 month';
+    const billingInterval = ['lifetime', 'lifetime_invoicing_sat', 'annual'].includes(planCode) ? '1 year' : '1 month';
     const dueDateRow = await client.query('SELECT ($1::date + $2::interval)::date AS next_due_date', [paidAt, billingInterval]);
     const nextDueDate = dueDateRow.rows[0]?.next_due_date;
     const paymentNote = `[PAGO ${paidAt}] ${amount.toFixed(2)} (${method}) [plan:${planCode}]${note ? ` - ${note}` : ''}`;
@@ -2312,6 +2312,15 @@ router.post('/tenants/:id/payment', requireSuperAdmin, async (req, res, next) =>
         [`superadmin:${req.superadmin.username}`, tenantId]
       );
       stampBonusGranted = true;
+    } else if (planCode === 'lifetime_invoicing_sat') {
+      await client.query(
+        `UPDATE tenants
+         SET invoicing_enabled=1,
+             invoicing_activated_at=COALESCE(invoicing_activated_at,now()),
+             invoicing_activated_by=COALESCE(NULLIF(invoicing_activated_by,''),$1)
+         WHERE id=$2`,
+        [`superadmin:${req.superadmin.username}`, tenantId]
+      );
     }
 
     await client.query('COMMIT');

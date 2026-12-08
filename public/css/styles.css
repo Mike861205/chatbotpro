@@ -3273,14 +3273,15 @@ select.status-sel {
 /* ---------- Plans ---------- */
 .subs-plans {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  align-items: stretch;
 }
 .plan-card {
   position: relative;
   display: flex;
   flex-direction: column;
-  padding: 22px;
+  padding: clamp(18px, 1.35vw, 22px);
   border-radius: 22px;
   border: 1px solid var(--line);
   background: #fff;
@@ -3312,13 +3313,24 @@ select.status-sel {
   box-shadow: 0 20px 46px rgba(22,163,74,.2);
 }
 .plan-invoicing::before { content:''; position:absolute; inset:-2px 18% auto; height:4px; border-radius:999px; background:#4ade80; box-shadow:0 0 18px rgba(34,197,94,.75); }
+.plan-lifetime-invoicing {
+  z-index: 2;
+  background:
+    radial-gradient(430px 260px at 100% 0%, rgba(168,85,247,.26), transparent 70%),
+    linear-gradient(160deg, #faf5ff, #f3e8ff 56%, #eef2ff);
+  border: 2px solid #8b5cf6;
+  box-shadow: 0 22px 52px rgba(124,58,237,.24), 0 0 26px rgba(168,85,247,.18);
+  transform: translateY(-7px);
+}
+.plan-lifetime-invoicing::before { content:''; position:absolute; inset:-2px 18% auto; height:4px; border-radius:999px; background:#c084fc; box-shadow:0 0 16px #a855f7,0 0 34px rgba(168,85,247,.75); }
+.plan-lifetime-invoicing:hover { transform: translateY(-10px) scale(1.008); box-shadow: 0 28px 62px rgba(124,58,237,.32), 0 0 34px rgba(168,85,247,.3); }
 .plan-icon {
-  width: 54px; height: 54px;
+  width: 50px; height: 50px;
   display: inline-flex; align-items: center; justify-content: center;
-  border-radius: 16px;
+  border-radius: 15px;
   background: linear-gradient(135deg, #e0e7ff, #c7d2fe);
   color: #4338ca;
-  font-size: 26px;
+  font-size: 24px;
   box-shadow: 0 10px 20px rgba(79,70,229,.18);
 }
 .plan-icon.annual {
@@ -3330,6 +3342,11 @@ select.status-sel {
   background: linear-gradient(135deg, #16a34a, #059669 60%, #0f766e);
   color: #fff;
   box-shadow: 0 12px 24px rgba(22,163,74,.3);
+}
+.plan-icon.lifetime-invoicing {
+  background: linear-gradient(135deg, #7c3aed, #6d28d9 55%, #4f46e5);
+  color: #fff;
+  box-shadow: 0 12px 24px rgba(124,58,237,.32);
 }
 .plan-compare-badge {
   position: absolute;
@@ -3374,17 +3391,19 @@ select.status-sel {
 .plan-branch-limit.annual > i { color: #0891b2; }
 .plan-branch-limit.invoicing { border-color:#86efac; background:rgba(255,255,255,.68); color:#166534; }
 .plan-branch-limit.invoicing > i { color:#16a34a; }
+.plan-branch-limit.lifetime-invoicing { border-color:#c4b5fd; background:rgba(255,255,255,.72); color:#5b21b6; }
+.plan-branch-limit.lifetime-invoicing > i { color:#7c3aed; }
 .plan-price {
   margin-top: 6px;
-  display: flex; align-items: baseline; gap: 4px;
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px;
   color: #0f172a;
 }
 .plan-price .cur {
-  font-size: 22px; font-weight: 800; color: var(--ink-2);
-  transform: translateY(-12px);
+  font-size: 20px; font-weight: 800; color: var(--ink-2);
+  transform: translateY(-10px);
 }
 .plan-price .amt {
-  font-size: 52px; font-weight: 900; letter-spacing: -2px; line-height: 1;
+  font-size: clamp(36px, 2.55vw, 48px); font-weight: 900; letter-spacing: -1.8px; line-height: 1;
 }
 .plan-price.big .amt {
   background: linear-gradient(90deg, #ff6b35, #ef4444 45%, #a855f7);
@@ -3395,10 +3414,26 @@ select.status-sel {
   -webkit-background-clip: text; background-clip: text; color: transparent;
 }
 .plan-price.invoicing-price .amt {
-  font-size: 46px;
+  font-size: clamp(36px, 2.5vw, 46px);
   background: linear-gradient(90deg, #15803d, #059669 60%, #0f766e);
   -webkit-background-clip: text; background-clip: text; color: transparent;
 }
+.plan-price.lifetime-invoicing-price .amt {
+  font-size: clamp(34px, 2.35vw, 46px);
+  background: linear-gradient(90deg, #6d28d9, #7c3aed 55%, #db2777);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.plan-savings-badge {
+  display:flex; align-items:center; gap:9px; margin-top:10px; padding:10px 12px;
+  border:1px solid #fbbf24; border-radius:14px;
+  background:linear-gradient(135deg,rgba(254,243,199,.92),rgba(255,251,235,.96));
+  color:#92400e;
+  box-shadow:0 8px 20px rgba(245,158,11,.14);
+}
+.plan-savings-badge>i { flex:0 0 auto; font-size:21px; color:#d97706; }
+.plan-savings-badge span { display:grid; gap:2px; }
+.plan-savings-badge strong { font-size:12.5px; line-height:1.2; color:#78350f; }
+.plan-savings-badge small { color:#92400e; font-size:10px; font-weight:700; line-height:1.35; }
 .plan-stamp-bonus {
   display:flex; align-items:center; gap:10px; margin-top:12px; padding:12px 13px;
   border:1px solid #4ade80; border-radius:15px; background:rgba(255,255,255,.78); color:#166534;
@@ -3409,9 +3444,9 @@ select.status-sel {
 .plan-stamp-bonus strong { font-size:13px; }
 .plan-stamp-bonus small { color:#4b7560; font-size:10.5px; font-weight:700; line-height:1.35; }
 .plan-price.annual-price { flex-wrap: wrap; }
-.plan-price.annual-price .amt { font-size: clamp(38px, 3vw, 52px); }
+.plan-price.annual-price .amt { font-size: clamp(34px, 2.35vw, 46px); }
 .plan-price .per {
-  font-size: 14px; color: var(--ink-2); font-weight: 700; margin-left: 4px;
+  font-size: 13px; color: var(--ink-2); font-weight: 700; margin-left: 3px;
 }
 .plan-usd-equivalent {
   display:flex; align-items:center; gap:9px; margin-top:10px; padding:10px 11px;
@@ -3419,10 +3454,13 @@ select.status-sel {
 }
 .plan-usd-equivalent>i { flex:0 0 auto; font-size:21px; color:#2563eb; }
 .plan-usd-equivalent span { display:grid; gap:2px; }
-.plan-usd-equivalent strong { font-size:13px; line-height:1.2; }
+.plan-usd-equivalent strong { font-size:12.5px; line-height:1.2; }
 .plan-usd-equivalent small { color:#526079; font-size:9.5px; font-weight:700; line-height:1.35; }
 .plan-usd-equivalent.annual { border-color:#67e8f9; background:rgba(236,254,255,.78); color:#075985; }
 .plan-usd-equivalent.annual>i { color:#0891b2; }
+.plan-usd-equivalent.lifetime-invoicing { border-color:#c4b5fd; background:rgba(255,255,255,.82); color:#4c1d95; }
+.plan-usd-equivalent.lifetime-invoicing>i { color:#7c3aed; }
+.plan-usd-equivalent.lifetime-invoicing small { color:#5b4b7a; }
 .plan-usd-intl {
   display:flex; align-items:center; gap:10px; margin-top:10px; padding:9px 12px;
   border:1px dashed #93c5fd; border-radius:13px; background:rgba(239,246,255,.86); color:#1e3a8a;
@@ -3452,10 +3490,10 @@ select.status-sel {
   display: grid; gap: 8px;
 }
 .plan-points li {
-  display: flex; align-items: center; gap: 8px;
-  font-size: 13.5px; color: var(--ink);
+  display: flex; align-items: flex-start; gap: 8px;
+  font-size: 13px; line-height: 1.38; color: var(--ink);
 }
-.plan-points li i { color: #16a34a; font-size: 16px; }
+.plan-points li i { flex: 0 0 auto; margin-top: 2px; color: #16a34a; font-size: 15px; }
 .plan-regular-foot {
   margin-top: 16px;
   display: inline-flex;
@@ -3485,6 +3523,8 @@ select.status-sel {
 .plan-flag.annual i { color: #a7f3d0; }
 .plan-flag.invoicing { background:linear-gradient(135deg,#166534,#047857); }
 .plan-flag.invoicing i { color:#bbf7d0; }
+.plan-flag.lifetime-invoicing { background:linear-gradient(135deg,#6d28d9,#4f46e5); }
+.plan-flag.lifetime-invoicing i { color:#fde047; }
 .plan-pay-trust {
   margin-top: auto;
   padding-top: 16px;
@@ -3518,13 +3558,19 @@ select.status-sel {
 .plan-pay-trust.annual span:nth-child(3) i { color: #0891b2; }
 .plan-pay-trust.invoicing span { border-color:rgba(34,197,94,.28); color:#166534; }
 .plan-pay-trust.invoicing span i { color:#16a34a; }
+.plan-pay-trust.lifetime-invoicing span { border-color:rgba(139,92,246,.28); color:#5b21b6; }
+.plan-pay-trust.lifetime-invoicing span:nth-child(1) i { color:#7c3aed; }
+.plan-pay-trust.lifetime-invoicing span:nth-child(2) i { color:#4f46e5; }
+.plan-pay-trust.lifetime-invoicing span:nth-child(3) i { color:#db2777; }
 .plan-pay-cta {
   width: 100%;
   margin-top: 16px;
-  padding: 15px 18px;
+  padding: 14px 14px;
   border-radius: 16px;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 900;
+  text-align: center;
+  justify-content: center;
   background: linear-gradient(135deg, #ff6b35 0%, #ef4444 46%, #a855f7 100%);
   box-shadow: 0 18px 34px rgba(239,68,68,.28), 0 0 0 1px rgba(255,255,255,.32) inset;
 }
@@ -3543,6 +3589,10 @@ select.status-sel {
 .pay-cta.invoicing { background:linear-gradient(135deg,#16a34a,#059669 58%,#0f766e); box-shadow:0 18px 34px rgba(22,163,74,.25),0 0 0 1px rgba(255,255,255,.3) inset; }
 .plan-pay-cta.invoicing:hover,
 .pay-cta.invoicing:hover { box-shadow:0 22px 38px rgba(22,163,74,.32),0 0 0 1px rgba(255,255,255,.35) inset; }
+.plan-pay-cta.lifetime-invoicing,
+.pay-cta.lifetime-invoicing { background:linear-gradient(135deg,#7c3aed,#6d28d9 52%,#db2777); box-shadow:0 18px 34px rgba(124,58,237,.28),0 0 0 1px rgba(255,255,255,.3) inset; }
+.plan-pay-cta.lifetime-invoicing:hover,
+.pay-cta.lifetime-invoicing:hover { box-shadow:0 22px 38px rgba(124,58,237,.36),0 0 0 1px rgba(255,255,255,.35) inset; }
 .plan-pay-foot {
   margin-top: 10px;
   display: inline-flex;
@@ -3560,6 +3610,8 @@ select.status-sel {
 .plan-pay-foot.annual i { color: #0284c7; filter: drop-shadow(0 0 10px rgba(14,165,233,.35)); }
 .plan-pay-foot.invoicing { color:#166534; }
 .plan-pay-foot.invoicing i { color:#16a34a; filter:drop-shadow(0 0 10px rgba(34,197,94,.35)); }
+.plan-pay-foot.lifetime-invoicing { color:#5b21b6; }
+.plan-pay-foot.lifetime-invoicing i { color:#7c3aed; filter:drop-shadow(0 0 10px rgba(124,58,237,.35)); }
 .subs-extra-branches-notice {
   position: relative;
   display: grid;
@@ -3856,6 +3908,13 @@ select.status-sel {
 .pay-foot i { color: var(--ink-3); }
 
 /* ---------- Responsive ---------- */
+@media (max-width: 1380px) {
+  .subs-plans { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .plan-annual,
+  .plan-lifetime-invoicing { transform: none; }
+  .plan-annual:hover,
+  .plan-lifetime-invoicing:hover { transform: translateY(-3px); }
+}
 @media (max-width: 980px) {
   .subs-plans { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .subs-pay-card { grid-template-columns: 1fr; }
@@ -3869,8 +3928,9 @@ select.status-sel {
   .subs-hero-badge { width: 100%; flex-direction: row; justify-content: space-between; }
   .badge-off { font-size: 24px; }
   .subs-plans { grid-template-columns: 1fr; }
-  .plan-annual,.plan-annual:hover { transform: none; }
-  .plan-price .amt { font-size: 44px; }
+  .plan-annual,.plan-annual:hover,
+  .plan-lifetime-invoicing,.plan-lifetime-invoicing:hover { transform: none; }
+  .plan-price .amt { font-size: 42px; }
   .subs-currency-notice { align-items: flex-start; padding: 17px; }
   .subs-currency-notice>i { font-size: 31px; }
   .benefits-grid { grid-template-columns: repeat(2, minmax(0,1fr)); }
