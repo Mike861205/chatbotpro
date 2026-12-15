@@ -14,11 +14,25 @@ const { createImageUpload, deleteManagedUpload, optimizeUploadedImage, saveImage
 const { normalizeProductSaleDays, productAvailabilityFields } = require('../utils/productAvailability');
 const { normalizeProductBarcode, isValidProductBarcode } = require('../utils/barcode');
 const { catalogFileKind, prepareCatalogFiles } = require('../utils/catalogFiles');
+const {
+  ensureSupplyRecipeSchema,
+  getProductRecipeDetails,
+  listRecipeSummaries,
+  saveProductRecipe,
+} = require('../utils/recipes');
 
 const router = express.Router();
 router.use(requireAuth);
 router.use(requireModules('productos', 'pos', 'costos', 'inventarios', 'compras', 'chatbot'));
 router.use(requireOwner);
+router.use(async (req, res, next) => {
+  try {
+    await ensureSupplyRecipeSchema(req.tdb);
+    next();
+  } catch (error) {
+    next(error);
+  }
+});
 
 const upload = createImageUpload({
   scopeResolver: (req) => req.tenant.slug,
@@ -531,31 +545,44 @@ async function listSoldQtyByProduct(tdb) {
 router.get('/', async (req, res, next) => {
   try {
     const rows = await req.tdb.all(
-      `SELECT p.id, p.category_id, p.name, p.description, p.price::float AS price, p.image, p.active, p.pos_active, p.sale_days, p.barcode,
+      `SELECT p.id, p.category_id, p.name, p.description, p.price::float AS price, COALESCE(p.unit_cost, 0)::float AS unit_cost,
+              p.image, p.active, p.pos_active, p.sale_days, p.barcode,
               p.grocery_brand, p.grocery_presentation, p.grocery_unit,
               p.sat_product_code, p.sat_unit_code, p.sat_unit_name, p.tax_object, p.sar_tax_category,
               p.iva_rate::float AS iva_rate, p.isr_rate::float AS isr_rate,
               c.name AS category_name
        FROM {s}.products p
        LEFT JOIN {s}.categories c ON c.id = p.category_id
+       WHERE COALESCE(p.item_type, 'product') = 'product'
        ORDER BY p.created_at DESC`
     );
     const ids = rows.map((r) => r.id);
-    const soldQtyByProduct = await listSoldQtyByProduct(req.tdb);
-    const { variantsMap, groupsMap } = await getProductExtras(req.tdb, ids);
-    const result = await Promise.all(rows.map(async (p) => ({
-      ...p,
-      ...productAvailabilityFields(p, new Date(), req.timezone),
-      image: await resolveExistingPublicMediaPath(p.image),
-      soldQty: Number(soldQtyByProduct.get(Number(p.id)) || 0),
-      variants: (variantsMap.get(p.id) || []).map((v) => ({ ...v, price: Number(v.price) })),
-      modifierGroups: (groupsMap.get(p.id) || []).map((g) => ({
-        ...g,
-        min_selections: Number(g.min_selections),
-        max_selections: Number(g.max_selections),
-        options: (g.options || []).map((o) => ({ ...o, extra_price: Number(o.extra_price) })),
-      })),
-    })));
+    const [soldQtyByProduct, extras, recipeMap] = await Promise.all([
+      listSoldQtyByProduct(req.tdb),
+      getProductExtras(req.tdb, ids),
+      listRecipeSummaries(req.tdb, ids),
+    ]);
+    const { variantsMap, groupsMap } = extras;
+    const result = await Promise.all(rows.map(async (p) => {
+      const recipe = recipeMap.get(Number(p.id)) || null;
+      return {
+        ...p,
+        ...productAvailabilityFields(p, new Date(), req.timezone),
+        image: await resolveExistingPublicMediaPath(p.image),
+        soldQty: Number(soldQtyByProduct.get(Number(p.id)) || 0),
+        hasRecipe: Boolean(recipe && recipe.count > 0),
+        recipeCount: recipe ? recipe.count : 0,
+        recipeCost: recipe ? recipe.recipeCost : 0,
+        recipeItems: recipe ? recipe.items : [],
+        variants: (variantsMap.get(p.id) || []).map((v) => ({ ...v, price: Number(v.price) })),
+        modifierGroups: (groupsMap.get(p.id) || []).map((g) => ({
+          ...g,
+          min_selections: Number(g.min_selections),
+          max_selections: Number(g.max_selections),
+          options: (g.options || []).map((o) => ({ ...o, extra_price: Number(o.extra_price) })),
+        })),
+      };
+    }));
     res.json(result);
   } catch (e) { next(e); }
 });
@@ -564,7 +591,7 @@ router.get('/', async (req, res, next) => {
 // Evita descargar productos, variantes e imágenes durante cada arranque del panel.
 router.get('/catalog-status', async (req, res, next) => {
   try {
-    const row = await req.tdb.get('SELECT COUNT(*)::int AS total FROM {s}.products');
+    const row = await req.tdb.get("SELECT COUNT(*)::int AS total FROM {s}.products WHERE COALESCE(item_type, 'product') = 'product'");
     const total = Math.max(0, Number(row?.total || 0));
     res.json({ total, hasProducts: total > 0 });
   } catch (error) {
@@ -864,7 +891,7 @@ router.post('/ai/import', uploadAiProductImages.array('productImages', 60), asyn
       const categoryMap = new Map(
         categories.map((cat) => [categoryMatchKey(cat.name), { id: cat.id, name: cat.name }]).filter((entry) => entry[0])
       );
-      const existingRows = await tx.all('SELECT id, name, category_id, barcode FROM {s}.products');
+      const existingRows = await tx.all("SELECT id, name, category_id, barcode FROM {s}.products WHERE COALESCE(item_type, 'product') = 'product'");
       const existingKeys = new Map();
       const rememberProduct = (key, barcode) => {
         if (!existingKeys.has(key)) existingKeys.set(key, new Set());
@@ -995,6 +1022,26 @@ router.post('/ai/import', uploadAiProductImages.array('productImages', 60), asyn
         try { await safeUnlink(file.path); } catch {}
       }
     }
+  }
+});
+
+// ---- Receta / Insumos del producto (BOM / escandallo) ----
+router.get('/:id/recipe', async (req, res, next) => {
+  try {
+    const details = await getProductRecipeDetails(req.tdb, req.params.id);
+    if (!details) return res.status(404).json({ error: 'Producto no encontrado' });
+    res.json(details);
+  } catch (e) { next(e); }
+});
+
+router.put('/:id/recipe', async (req, res, next) => {
+  try {
+    const inputItems = Array.isArray(req.body?.items) ? req.body.items : [];
+    const result = await req.tdb.tx(async (tx) => saveProductRecipe(tx, req.params.id, inputItems, req.user?.username || ''));
+    res.json({ ok: true, ...result.details, affectedProducts: result.affectedProducts });
+  } catch (e) {
+    if (e.statusCode) return res.status(e.statusCode).json({ error: e.message });
+    next(e);
   }
 });
 
@@ -1267,6 +1314,16 @@ router.put('/:id', upload.single('image'), async (req, res, next) => {
 router.delete('/:id', async (req, res, next) => {
   try {
     const existing = await req.tdb.get('SELECT image FROM {s}.products WHERE id = $1', [req.params.id]);
+    const recipeRefs = await req.tdb.all(
+      `SELECT p.name FROM {s}.product_recipe_items r JOIN {s}.products p ON p.id = r.product_id WHERE r.component_id = $1 ORDER BY p.name LIMIT 5`,
+      [req.params.id]
+    );
+    if (recipeRefs.length) {
+      return res.status(409).json({
+        error: `Este producto forma parte de la receta de: ${recipeRefs.map((row) => row.name).join(', ')}. Quítalo primero de esas recetas.`,
+      });
+    }
+    await req.tdb.run('DELETE FROM {s}.product_recipe_items WHERE product_id = $1', [req.params.id]);
     await req.tdb.run('DELETE FROM {s}.products WHERE id = $1', [req.params.id]);
     if (existing?.image) {
       const refs = await req.tdb.get('SELECT COUNT(*)::int AS total FROM {s}.products WHERE image = $1', [existing.image]);

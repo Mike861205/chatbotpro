@@ -713,6 +713,48 @@ async function createTenantSchema(slug) {
       created_at TIMESTAMPTZ DEFAULT now()
     );
     ALTER TABLE "${s}".products ADD COLUMN IF NOT EXISTS unit_cost NUMERIC(12,4) DEFAULT 0;
+    ALTER TABLE "${s}".products ADD COLUMN IF NOT EXISTS item_type TEXT NOT NULL DEFAULT 'product';
+    ALTER TABLE "${s}".products ADD COLUMN IF NOT EXISTS supply_category TEXT NOT NULL DEFAULT '';
+    ALTER TABLE "${s}".products ADD COLUMN IF NOT EXISTS stock_unit TEXT NOT NULL DEFAULT 'pcs';
+    ALTER TABLE "${s}".products ADD COLUMN IF NOT EXISTS min_stock NUMERIC(14,4) NOT NULL DEFAULT 0;
+    ALTER TABLE "${s}".products ADD COLUMN IF NOT EXISTS supply_active INTEGER NOT NULL DEFAULT 1;
+    CREATE INDEX IF NOT EXISTS idx_${s}_products_item_type
+      ON "${s}".products(item_type, supply_active);
+    CREATE TABLE IF NOT EXISTS "${s}".product_recipe_items (
+      id SERIAL PRIMARY KEY,
+      product_id INTEGER NOT NULL,
+      component_id INTEGER NOT NULL,
+      quantity NUMERIC(14,4) NOT NULL,
+      notes TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      UNIQUE (product_id, component_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_${s}_product_recipe_product
+      ON "${s}".product_recipe_items(product_id);
+    CREATE INDEX IF NOT EXISTS idx_${s}_product_recipe_component
+      ON "${s}".product_recipe_items(component_id);
+    CREATE TABLE IF NOT EXISTS "${s}".product_cost_ledger (
+      id SERIAL PRIMARY KEY,
+      product_id INTEGER NOT NULL,
+      source_type TEXT NOT NULL,
+      reference_id INTEGER,
+      reference_label TEXT NOT NULL DEFAULT '',
+      branch_id INTEGER,
+      branch_name TEXT NOT NULL DEFAULT '',
+      previous_stock NUMERIC(14,4) NOT NULL DEFAULT 0,
+      previous_cost NUMERIC(14,4) NOT NULL DEFAULT 0,
+      entry_quantity NUMERIC(14,4) NOT NULL DEFAULT 0,
+      entry_cost NUMERIC(14,4) NOT NULL DEFAULT 0,
+      new_stock NUMERIC(14,4) NOT NULL DEFAULT 0,
+      new_cost NUMERIC(14,4) NOT NULL DEFAULT 0,
+      method TEXT NOT NULL DEFAULT 'weighted_average',
+      notes TEXT NOT NULL DEFAULT '',
+      actor TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS idx_${s}_product_cost_ledger_product
+      ON "${s}".product_cost_ledger(product_id, id DESC);
     ALTER TABLE "${s}".products ADD COLUMN IF NOT EXISTS sale_days TEXT NOT NULL DEFAULT '[]';
     ALTER TABLE "${s}".products ADD COLUMN IF NOT EXISTS barcode TEXT;
     ALTER TABLE "${s}".products ADD COLUMN IF NOT EXISTS grocery_brand TEXT NOT NULL DEFAULT '';

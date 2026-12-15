@@ -17,9 +17,10 @@ let SALES_REPORT_MONTH = new Date().getMonth() + 1;
 let SALES_DETAIL_DATA = null;
 let SALES_DETAIL_TITLE = '';
 let SALES_DETAIL_RANGE_MODE = 'day';
-let COSTING_DATA = { products: [], categories: [], branches: [] };
+let COSTING_DATA = { products: [], categories: [], supplyCategories: [], branches: [] };
 let COSTING_DRAFT = new Map();
 let COSTING_DIRTY = new Set();
+let COSTING_SCOPE = 'all';
 let COSTING_SORT = 'alphabetical';
 let COSTING_CATEGORY = 'all';
 let COSTING_SEARCH = '';
@@ -58,6 +59,7 @@ let PURCHASE_TRANSFER_STOCK_LOADING = false;
 let PURCHASE_TRANSFER_STOCK_REQUEST = 0;
 let BRANCH_STOCK_DATA = { branches: [], summaries: [], rows: [] };
 let BRANCH_STOCK_SEARCH = '';
+let BRANCH_STOCK_TYPE = 'all';
 let BRANCH_STOCK_CATEGORY = 'all';
 let BRANCH_STOCK_ONLY_AVAILABLE = false;
 let BRANCH_STOCK_BRANCH = 'all';
@@ -1073,12 +1075,14 @@ const VIEW_META = {
   gastos: ['Gastos', 'Registro y consulta de gastos por sucursal', 'ph-receipt'],
   kds: ['Pantallas KDS', 'Comandas automáticas por área de preparación', 'ph-monitor-play'],
   ventas: ['Ventas', 'Reportes diarios y mensuales por sucursal', 'ph-chart-line-up'],
+  'ventas-productos': ['Ventas por producto', 'Productos vendidos por día, semana, mes o rango', 'ph-chart-bar'],
   sar: ['Facturación Honduras', 'CAI, ventas y compras ante el SAR', 'ph-receipt'],
   facturacion: ['Facturación MX', 'CFDI 4.0, timbrado y portal de autofacturación', 'ph-file-text'],
   cfdi: ['CFDI emitidos', 'Facturas, archivos fiscales y seguimiento de cancelaciones', 'ph-files'],
   cancelaciones: ['Cancelaciones', 'Auditoría de ventas y correcciones', 'ph-file-magnifying-glass'],
   cortes: ['Cortes', 'Aperturas, cierres y diferencias de caja', 'ph-safe'],
   productos: ['Productos', 'Tu menú visible en el chatbot', 'ph-hamburger'],
+  insumos: ['Insumos', 'Congelados, abarrotes, empaques y materia prima para recetas', 'ph-cubes'],
   promociones: ['Promociones', 'Ofertas programadas para POS y asistente virtual', 'ph-tag'],
   costos: ['Costo de ventas', 'Costos, precios y márgenes por producto', 'ph-coins'],
   inventarios: ['Inventarios', 'Control de stock, entradas, mermas y conteo físico', 'ph-package'],
@@ -1102,12 +1106,14 @@ const VIEW_LOADERS = {
   gastos: loadCostingExpenses,
   kds: loadKds,
   ventas: loadSalesReport,
+  'ventas-productos': () => window.loadSalesByProduct?.(),
   sar: () => window.loadSar?.(),
   facturacion: loadInvoicing,
   cfdi: loadCfdiDocuments,
   cancelaciones: () => loadAuditLog(1),
   cortes: () => loadCutsHistory(1),
   productos: loadProducts,
+  insumos: () => window.loadInsumos?.(),
   promociones: loadPromotions,
   costos: loadCosting,
   inventarios: loadInventarios,
@@ -2362,32 +2368,77 @@ function costingMarginTone(margin) {
 }
 
 function costingCatalogAnalysis(rows) {
-  const active = rows.filter((row) => Number(row.active) === 1);
+  const productRows = rows.filter((row) => row.itemType !== 'supply');
+  const supplyRows = rows.filter((row) => row.itemType === 'supply');
+  const active = productRows.filter((row) => Number(row.active) === 1);
   const priced = active.filter((row) => Number(row.salePrice) > 0);
   const configured = priced.filter((row) => Number(row.unitCost) > 0
     && Number.isFinite(Number(row.salePrice)) && Number.isFinite(Number(row.unitCost)));
   const saleTotal = configured.reduce((sum, row) => sum + Number(row.salePrice), 0);
   const costTotal = configured.reduce((sum, row) => sum + Number(row.unitCost), 0);
   const costPerHundred = saleTotal > 0 ? (costTotal / saleTotal) * 100 : null;
+  const recipeConfiguredCount = configured.filter((row) => Boolean(row.hasRecipe)).length;
+
+  const activeSupplies = supplyRows.filter((row) => Number(row.active) === 1);
+  const configuredSupplies = activeSupplies.filter((row) => Number(row.unitCost) > 0 && Number.isFinite(Number(row.unitCost)));
+  const linkedSupplies = activeSupplies.filter((row) => Number(row.usedInCount || 0) > 0);
+  const supplyStockValue = activeSupplies.reduce((sum, row) => {
+    const qty = Math.max(0, Number(row.positiveStock ?? row.globalStock ?? 0));
+    return sum + (qty * Math.max(0, Number(row.unitCost || 0)));
+  }, 0);
+
   return {
     activeCount: active.length,
     configuredCount: configured.length,
     missingCostCount: priced.length - configured.length,
     lossCount: configured.filter((row) => Number(row.unitCost) > Number(row.salePrice)).length,
+    recipeConfiguredCount,
     saleTotal,
     costTotal,
     profitTotal: saleTotal - costTotal,
     costPerHundred,
     profitPerHundred: costPerHundred === null ? null : 100 - costPerHundred,
+    supplyActiveCount: activeSupplies.length,
+    supplyConfiguredCount: configuredSupplies.length,
+    supplyMissingCostCount: activeSupplies.length - configuredSupplies.length,
+    supplyLinkedCount: linkedSupplies.length,
+    supplyStockValue: Number(supplyStockValue.toFixed(2)),
   };
 }
 
 function renderCostingStats() {
   const host = $('#costingStats');
   if (!host) return;
+  const scope = typeof COSTING_SCOPE !== 'undefined' ? COSTING_SCOPE : 'product';
   const rows = costingFilteredProducts().map((product) => COSTING_DRAFT.get(Number(product.id)) || product);
   const analysis = costingCatalogAnalysis(rows);
   const hasVisibleDrafts = rows.some((row) => COSTING_DIRTY.has(Number(row.id)));
+
+  const scopeHint = $('#costingScopeHint');
+  if (scopeHint) {
+    scopeHint.textContent = scope === 'supply'
+      ? 'Valuación contable de insumos al Costo Promedio Ponderado (CPP). Los insumos no se marcan como pérdida; su costo se transfiere a tus recetas.'
+      : scope === 'product'
+        ? 'Rentabilidad de productos terminados (directos y costeados automáticamente por receta).'
+        : 'Vista general sin doble contabilización: el margen se calcula solo sobre productos terminados (cuyas recetas ya absorben sus insumos) y los insumos se valúan por separado al costo.';
+  }
+
+  const explanation = $('#costingExplanation');
+  if (scope === 'supply') {
+    host.innerHTML = `
+      <div class="card costing-stat"><i class="ph-bold ph-cubes"></i><div><small>Insumos costeados</small><strong>${analysis.supplyConfiguredCount} / ${analysis.supplyActiveCount}</strong></div></div>
+      <div class="card costing-stat"><i class="ph-bold ph-warehouse"></i><div><small>Valor en almacén (CPP)</small><strong>${fmtMoney(analysis.supplyStockValue)}</strong></div></div>
+      <div class="card costing-stat"><i class="ph-bold ph-link"></i><div><small>Vinculados a recetas</small><strong>${analysis.supplyLinkedCount} / ${analysis.supplyActiveCount}</strong></div></div>
+      <div class="card costing-stat ${analysis.supplyMissingCostCount ? 'danger' : ''}"><i class="ph-bold ph-clock"></i><div><small>Insumos sin costo</small><strong>${analysis.supplyMissingCostCount}</strong></div></div>`;
+    if (!explanation) return;
+    explanation.innerHTML = `
+      <div class="costing-explanation-heading"><i class="ph-bold ph-scales"></i><div><span>Valuación contable de insumos (NIF C-4)</span><h3>Existencia en almacén valuada en ${fmtMoney(analysis.supplyStockValue)}</h3></div></div>
+      <p>Los <strong>insumos</strong> (congelados, abarrotes, empaques y materia prima) no tienen precio de venta directo ni generan pérdida contable por sí solos: su <strong>Costo Promedio Ponderado (CPP)</strong> se integra automáticamente al costo de los productos terminados mediante recetas.</p>
+      <div class="costing-explanation-example">Tienes <strong>${analysis.supplyConfiguredCount} de ${analysis.supplyActiveCount} insumos activos</strong> con costo registrado (${analysis.supplyLinkedCount} ya vinculados a recetas). Si modificas el costo de un insumo aquí o al recibir una compra, todos los platillos que lo utilizan actualizan su costo y margen al instante.</div>
+      <small>Valuación calculada con existencias físicas positivas × CPP vigente.${analysis.supplyMissingCostCount ? ` Faltan costos en ${analysis.supplyMissingCostCount} insumo${analysis.supplyMissingCostCount === 1 ? '' : 's'}.` : ''}${hasVisibleDrafts ? ' Incluye cambios pendientes de guardar.' : ''}</small>`;
+    return;
+  }
+
   const marginPercent = analysis.profitPerHundred ?? 0;
   host.innerHTML = `
     <div class="card costing-stat"><i class="ph-bold ph-check-circle"></i><div><small>Costos configurados</small><strong>${analysis.configuredCount} / ${analysis.activeCount}</strong></div></div>
@@ -2395,7 +2446,6 @@ function renderCostingStats() {
     <div class="card costing-stat ${analysis.lossCount ? 'danger' : ''}"><i class="ph-bold ph-warning-circle"></i><div><small>Productos con pérdida</small><strong>${analysis.lossCount}</strong></div></div>
     <div class="card costing-stat ${analysis.profitTotal < 0 ? 'danger' : ''}"><i class="ph-bold ph-trend-up"></i><div><small>Utilidad de 1 unidad por artículo</small><strong>${fmtMoney(analysis.profitTotal)}</strong></div></div>`;
 
-  const explanation = $('#costingExplanation');
   if (!explanation) return;
   if (!analysis.configuredCount) {
     explanation.innerHTML = `<div class="costing-explanation-heading"><i class="ph-bold ph-info"></i><div><span>Así se entiende tu costo de ventas</span><h3>Captura precio y costo para ver tu cálculo por cada ${fmtMoney(100)}</h3></div></div><p>Necesitas al menos un producto activo con precio de venta y costo unitario mayor a cero.</p>`;
@@ -2409,26 +2459,54 @@ function renderCostingStats() {
   const totalOutcome = analysis.profitTotal < 0
     ? `pérdida bruta de <strong>${fmtMoney(Math.abs(analysis.profitTotal))}</strong>`
     : `utilidad bruta de <strong>${fmtMoney(analysis.profitTotal)}</strong>`;
+  const recipeNote = analysis.recipeConfiguredCount
+    ? ` (${analysis.recipeConfiguredCount} costeado${analysis.recipeConfiguredCount === 1 ? '' : 's'} automáticamente por receta de insumos)`
+    : '';
+  const supplyAuditNote = scope === 'all' && analysis.supplyActiveCount > 0
+    ? `<div class="costing-explanation-supplies"><i class="ph-bold ph-cubes"></i><span><strong>Separación contable (sin doble conteo):</strong> el margen anterior se calcula solo sobre tus ${analysis.configuredCount} productos terminados${recipeNote}. Tus <strong>${analysis.supplyConfiguredCount}/${analysis.supplyActiveCount} insumos activos</strong> se valúan por separado en almacén por <strong>${fmtMoney(analysis.supplyStockValue)}</strong> al costo promedio (CPP)${analysis.supplyMissingCostCount ? ` · faltan costos en ${analysis.supplyMissingCostCount} insumo${analysis.supplyMissingCostCount === 1 ? '' : 's'}` : ''}.</span></div>`
+    : '';
   explanation.innerHTML = `
     <div class="costing-explanation-heading"><i class="ph-bold ph-calculator"></i><div><span>Tu cálculo explicado</span><h3>Por cada ${fmtMoney(100)} que cobras</h3></div></div>
     <p><strong>${fmtMoney(costPerHundred)}</strong> cubren el costo de tus productos o insumos y ${outcome}.</p>
-    <div class="costing-explanation-example">Con tus cifras: si vendes <strong>una unidad de cada uno de los ${analysis.configuredCount} artículos activos</strong> con costo registrado, cobras <strong>${fmtMoney(analysis.saleTotal)}</strong>, pagas <strong>${fmtMoney(analysis.costTotal)}</strong> en costos y obtienes una ${totalOutcome}.</div>
+    <div class="costing-explanation-example">Con tus cifras: si vendes <strong>una unidad de cada uno de los ${analysis.configuredCount} artículos activos</strong> con costo registrado${recipeNote}, cobras <strong>${fmtMoney(analysis.saleTotal)}</strong>, pagas <strong>${fmtMoney(analysis.costTotal)}</strong> en costos y obtienes una ${totalOutcome}.</div>
+    ${supplyAuditNote}
     <small>Se calculó con los artículos del filtro actual. Es utilidad bruta antes de renta, nómina, comisiones e impuestos.${analysis.missingCostCount ? ` Faltan costos en ${analysis.missingCostCount} artículo${analysis.missingCostCount === 1 ? '' : 's'} con precio; el cálculo es parcial.` : ''}${hasVisibleDrafts ? ' Incluye cambios pendientes de guardar.' : ''}</small>`;
 }
 
 function populateCostingFilters() {
   const category = $('#costingCategory');
-  category.innerHTML = '<option value="all">Todas las categorías</option>' + COSTING_DATA.categories.map((row) => `<option value="${row.id}">${esc(row.name)}</option>`).join('');
+  if (!category) return;
+  const prodCats = COSTING_DATA.categories || [];
+  const supplyCats = COSTING_DATA.supplyCategories || [];
+  let html = '<option value="all">Todas las categorías</option>';
+  if (COSTING_SCOPE === 'product') {
+    html += prodCats.map((row) => `<option value="${esc(String(row.id))}">${esc(row.name)}</option>`).join('');
+  } else if (COSTING_SCOPE === 'supply') {
+    html += supplyCats.map((row) => `<option value="${esc(String(row.id))}">${esc(row.name)}</option>`).join('');
+  } else {
+    if (prodCats.length) html += `<optgroup label="🍔 Categorías de productos">${prodCats.map((row) => `<option value="${esc(String(row.id))}">${esc(row.name)}</option>`).join('')}</optgroup>`;
+    if (supplyCats.length) html += `<optgroup label="📦 Categorías de insumos">${supplyCats.map((row) => `<option value="${esc(String(row.id))}">${esc(row.name)}</option>`).join('')}</optgroup>`;
+  }
+  category.innerHTML = html;
+  const validIds = new Set(['all', ...prodCats.map((r) => String(r.id)), ...supplyCats.map((r) => String(r.id))]);
+  if (!validIds.has(COSTING_CATEGORY)) COSTING_CATEGORY = 'all';
   category.value = COSTING_CATEGORY;
 }
 
 function costingFilteredProducts() {
   const query = COSTING_SEARCH.trim().toLocaleLowerCase('es-MX');
   const rows = COSTING_DATA.products.filter((product) => {
+    const isSupply = product.itemType === 'supply';
+    if (COSTING_SCOPE === 'product' && isSupply) return false;
+    if (COSTING_SCOPE === 'supply' && !isSupply) return false;
     if (COSTING_CATEGORY !== 'all' && String(product.categoryId || '') !== COSTING_CATEGORY) return false;
     return !query || product.name.toLocaleLowerCase('es-MX').includes(query) || product.categoryName.toLocaleLowerCase('es-MX').includes(query);
   });
   return rows.sort((a, b) => {
+    if (COSTING_SCOPE === 'all' && COSTING_SORT === 'alphabetical') {
+      const typeDiff = (a.itemType === 'supply' ? 1 : 0) - (b.itemType === 'supply' ? 1 : 0);
+      if (typeDiff) return typeDiff;
+    }
     if (COSTING_SORT === 'category') {
       const category = a.categoryName.localeCompare(b.categoryName, 'es-MX');
       if (category) return category;
@@ -2486,11 +2564,23 @@ function updateCostingRow(rowElement, productId) {
   const draft = COSTING_DRAFT.get(Number(productId));
   if (!rowElement || !draft) return;
   const metrics = costingMetrics(draft);
-  const tone = costingMarginTone(metrics.margin);
-  rowElement.querySelector('.costing-profit-value').textContent = fmtMoney(metrics.margin);
-  rowElement.querySelector('.costing-margin-value').textContent = `${metrics.marginPercent.toFixed(1)}%`;
-  rowElement.querySelector('.costing-profit-value').className = `costing-profit-value ${tone}`;
-  rowElement.querySelector('.costing-margin-value').className = `costing-margin-value ${tone}`;
+  if (draft.itemType === 'supply') {
+    const valEl = rowElement.querySelector('.costing-supply-stock-val');
+    const stockQty = Math.max(0, Number(draft.positiveStock ?? draft.globalStock ?? 0));
+    if (valEl) valEl.textContent = fmtMoney(stockQty * metrics.unitCost);
+  } else {
+    const tone = costingMarginTone(metrics.margin);
+    const profitEl = rowElement.querySelector('.costing-profit-value');
+    const marginEl = rowElement.querySelector('.costing-margin-value');
+    if (profitEl) {
+      profitEl.textContent = fmtMoney(metrics.margin);
+      profitEl.className = `costing-profit-value ${tone}`;
+    }
+    if (marginEl) {
+      marginEl.textContent = `${metrics.marginPercent.toFixed(1)}%`;
+      marginEl.className = `costing-margin-value ${tone}`;
+    }
+  }
   const status = rowElement.querySelector('.costing-status');
   if (status) {
     status.className = `costing-status ${metrics.unitCost > 0 ? 'ready' : 'pending'}`;
@@ -2509,14 +2599,39 @@ function costingStatusHtml(metrics) {
 function costingProductCardHtml(product) {
   const draft = COSTING_DRAFT.get(Number(product.id)) || product;
   const metrics = costingMetrics(draft);
+  const kardexBtn = `<button type="button" class="costing-kardex-pill" data-open-kardex="${product.id}" title="Ver ficha contable, fórmula de costo promedio (CPP) y compras"><i class="ph-bold ph-scales"></i> Origen</button>`;
+  if (product.itemType === 'supply') {
+    const stockQty = Math.max(0, Number(draft.positiveStock ?? draft.globalStock ?? 0));
+    const stockVal = stockQty * metrics.unitCost;
+    return `<article class="card costing-product-card is-supply-card ${COSTING_DIRTY.has(Number(product.id)) ? 'is-dirty' : ''}" data-cost-product="${product.id}">
+      <div class="costing-product-card-head">
+        <div><span class="item-type-pill supply">Insumo · ${esc(product.unit || 'pcs')}</span><span class="costing-category-pill">${esc(product.categoryName)}</span>${kardexBtn}<h4>${esc(product.name)}</h4>${product.active ? '' : '<small class="costing-inactive">Insumo inactivo</small>'}</div>
+        ${costingStatusHtml(metrics)}
+      </div>
+      <div class="costing-card-inputs">
+        <label><span>Costo unitario CPP (por ${esc(product.unit || 'pcs')})</span><div class="costing-money-input"><span>$</span><input type="number" min="0" step="0.0001" inputmode="decimal" data-cost-field="unitCost" aria-label="Costo unitario de ${esc(product.name)}" value="${metrics.unitCost}" /></div></label>
+        <label><span>Precio de venta</span><div class="costing-supply-na">No aplica (insumo)</div></label>
+      </div>
+      <div class="costing-card-metrics">
+        <div><span>Uso en recetas</span><strong>${product.usedInCount ? `En ${product.usedInCount} receta${product.usedInCount === 1 ? '' : 's'}` : 'Sin vincular'}</strong></div>
+        <div><span>Almacén (${invFmt(product.globalStock)} ${esc(product.unit || 'pcs')})</span><strong class="costing-supply-stock-val">${fmtMoney(stockVal)}</strong></div>
+      </div>
+    </article>`;
+  }
   const tone = costingMarginTone(metrics.margin);
+  const recipeBadge = product.hasRecipe
+    ? `<button type="button" class="costing-recipe-pill" data-open-recipe="${product.id}" title="Costo calculado automáticamente por receta (${product.recipeCount} componentes). Haz clic para editar la receta."><i class="ph-bold ph-cubes"></i> Receta (${product.recipeCount})</button>`
+    : `<button type="button" class="costing-recipe-pill is-add" data-open-recipe="${product.id}" title="Vincular insumos o receta para costeo y descuento automático"><i class="ph-bold ph-plus"></i> Receta</button>`;
+  const recipePreview = product.hasRecipe && product.recipeItems?.length
+    ? `<small class="costing-recipe-sub">${product.recipeItems.slice(0, 3).map((r) => `${r.quantity} ${esc(r.unit)} ${esc(r.componentName)}`).join(' + ')}${product.recipeItems.length > 3 ? ` +${product.recipeItems.length - 3}` : ''}</small>`
+    : '';
   return `<article class="card costing-product-card ${COSTING_DIRTY.has(Number(product.id)) ? 'is-dirty' : ''}" data-cost-product="${product.id}">
     <div class="costing-product-card-head">
-      <div><span class="costing-category-pill">${esc(product.categoryName)}</span><h4>${esc(product.name)}</h4>${product.active ? '' : '<small class="costing-inactive">Producto inactivo</small>'}</div>
+      <div><span class="costing-category-pill">${esc(product.categoryName)}</span>${recipeBadge}${kardexBtn}<h4>${esc(product.name)}</h4>${recipePreview}${product.active ? '' : '<small class="costing-inactive">Producto inactivo</small>'}</div>
       ${costingStatusHtml(metrics)}
     </div>
     <div class="costing-card-inputs">
-      <label><span>Costo unitario</span><div class="costing-money-input"><span>$</span><input type="number" min="0" step="0.0001" inputmode="decimal" data-cost-field="unitCost" aria-label="Costo unitario de ${esc(product.name)}" value="${metrics.unitCost}" /></div></label>
+      <label><span>Costo unitario${product.hasRecipe ? ' (por receta)' : ''}</span><div class="costing-money-input ${product.hasRecipe ? 'is-recipe-locked' : ''}"><span>$</span><input type="number" min="0" step="0.0001" inputmode="decimal" data-cost-field="unitCost" aria-label="Costo unitario de ${esc(product.name)}" value="${metrics.unitCost}" ${product.hasRecipe ? 'readonly title="Calculado automáticamente por receta"' : ''} /></div></label>
       <label><span>Precio de venta</span><div class="costing-money-input"><span>$</span><input type="number" min="0" step="0.01" inputmode="decimal" data-cost-field="salePrice" aria-label="Precio de venta de ${esc(product.name)}" value="${metrics.salePrice}" /></div></label>
     </div>
     <div class="costing-card-metrics">
@@ -2527,6 +2642,12 @@ function costingProductCardHtml(product) {
 }
 
 function bindCostingInputs(host) {
+  host?.querySelectorAll('[data-open-recipe]').forEach((btn) => {
+    btn.addEventListener('click', () => window.openProductRecipeEditor?.(Number(btn.dataset.openRecipe)));
+  });
+  host?.querySelectorAll('[data-open-kardex]').forEach((btn) => {
+    btn.addEventListener('click', () => window.openCostBreakdownModal?.(Number(btn.dataset.openKardex)));
+  });
   host?.querySelectorAll('[data-cost-field]').forEach((input) => {
     input.addEventListener('input', () => {
       const rowElement = input.closest('[data-cost-product]');
@@ -2566,14 +2687,17 @@ function renderCostingProducts() {
   tableCard.hidden = useCards;
   syncCostingViewButtons();
 
-  const selectedCategory = COSTING_DATA.categories.find((row) => String(row.id) === COSTING_CATEGORY);
-  $('#costingCategoryTitle').textContent = selectedCategory?.name || 'Todos los productos';
-  $('#costingCategoryCount').textContent = `${rows.length} producto${rows.length === 1 ? '' : 's'}`;
+  const allCats = [...(COSTING_DATA.categories || []), ...(COSTING_DATA.supplyCategories || [])];
+  const selectedCategory = allCats.find((row) => String(row.id) === COSTING_CATEGORY);
+  const scopeTitle = COSTING_SCOPE === 'supply' ? 'Todos los insumos' : COSTING_SCOPE === 'product' ? 'Todos los productos' : 'Productos e insumos';
+  $('#costingCategoryTitle').textContent = selectedCategory?.name || scopeTitle;
+  $('#costingCategoryCount').textContent = `${rows.length} artículo${rows.length === 1 ? '' : 's'}`;
+  document.querySelectorAll('#costingScope [data-cost-scope]').forEach((btn) => btn.classList.toggle('on', btn.dataset.costScope === COSTING_SCOPE));
 
   if (useCards) {
     cards.innerHTML = rows.length
       ? rows.map(costingProductCardHtml).join('')
-      : '<div class="card costing-product-empty"><i class="ph-bold ph-package"></i><b>No hay productos para este filtro</b><span>Prueba con otra categoría o búsqueda.</span></div>';
+      : '<div class="card costing-product-empty"><i class="ph-bold ph-package"></i><b>No hay artículos para este filtro</b><span>Prueba con otro alcance, categoría o búsqueda.</span></div>';
     bindCostingInputs(cards);
     renderCostingStats();
     return;
@@ -2582,43 +2706,76 @@ function renderCostingProducts() {
   tbody.innerHTML = rows.length ? rows.map((product) => {
     const draft = COSTING_DRAFT.get(Number(product.id)) || product;
     const metrics = costingMetrics(draft);
+    const kardexBtn = `<button type="button" class="costing-kardex-pill" data-open-kardex="${product.id}" title="Ver ficha contable y Kardex de costo promedio (CPP)"><i class="ph-bold ph-scales"></i> Origen</button>`;
+    if (product.itemType === 'supply') {
+      const stockQty = Math.max(0, Number(draft.positiveStock ?? draft.globalStock ?? 0));
+      const stockVal = stockQty * metrics.unitCost;
+      return `<tr data-cost-product="${product.id}" class="is-supply-row ${COSTING_DIRTY.has(Number(product.id)) ? 'is-dirty' : ''}">
+        <td>
+          <div class="costing-name-wrap"><b>${esc(product.name)}</b><span class="item-type-pill supply">Insumo</span><span class="inv-unit">${esc(product.unit || 'pcs')}</span>${kardexBtn}</div>
+          ${product.active ? '' : '<small class="costing-inactive">Insumo inactivo</small>'}
+        </td>
+        <td><span class="costing-category-pill">${esc(product.categoryName)}</span></td>
+        <td><div class="costing-money-input"><span>$</span><input type="number" min="0" step="0.0001" inputmode="decimal" data-cost-field="unitCost" aria-label="Costo unitario de ${esc(product.name)}" value="${metrics.unitCost}" /></div></td>
+        <td><span class="costing-supply-na-pill">No aplica (Insumo)</span></td>
+        <td><span class="costing-supply-use">${product.usedInCount ? `<i class="ph-bold ph-link"></i> En ${product.usedInCount} receta${product.usedInCount === 1 ? '' : 's'}` : 'Sin vincular'}</span><small class="costing-recipe-sub">Stock: ${invFmt(product.globalStock)} ${esc(product.unit || 'pcs')}</small></td>
+        <td><strong class="costing-supply-stock-val">${fmtMoney(stockVal)}</strong><small class="costing-recipe-sub">Valor almacén</small></td>
+        <td>${costingStatusHtml(metrics)}</td>
+      </tr>`;
+    }
     const tone = costingMarginTone(metrics.margin);
+    const recipeTip = (product.recipeItems || []).map((r) => `${r.quantity} ${r.unit} ${r.componentName}`).join(' + ');
+    const recipeBtn = product.hasRecipe
+      ? `<button type="button" class="costing-recipe-pill" data-open-recipe="${product.id}" title="${esc(recipeTip)}"><i class="ph-bold ph-cubes"></i> Receta (${product.recipeCount})</button>`
+      : `<button type="button" class="costing-recipe-pill is-add" data-open-recipe="${product.id}" title="Configurar receta / insumos"><i class="ph-bold ph-plus"></i> Receta</button>`;
+    const recipePreview = product.hasRecipe && product.recipeItems?.length
+      ? `<small class="costing-recipe-sub">${product.recipeItems.slice(0, 3).map((r) => `${r.quantity} ${esc(r.unit)} ${esc(r.componentName)}`).join(' + ')}${product.recipeItems.length > 3 ? ` +${product.recipeItems.length - 3}` : ''}</small>`
+      : '';
     return `<tr data-cost-product="${product.id}" class="${COSTING_DIRTY.has(Number(product.id)) ? 'is-dirty' : ''}">
-      <td><b>${esc(product.name)}</b>${product.active ? '' : '<small class="costing-inactive">Inactivo</small>'}</td>
+      <td><div class="costing-name-wrap"><b>${esc(product.name)}</b>${recipeBtn}${kardexBtn}</div>${recipePreview}${product.active ? '' : '<small class="costing-inactive">Inactivo</small>'}</td>
       <td><span class="costing-category-pill">${esc(product.categoryName)}</span></td>
-      <td><div class="costing-money-input"><span>$</span><input type="number" min="0" step="0.0001" inputmode="decimal" data-cost-field="unitCost" aria-label="Costo unitario de ${esc(product.name)}" value="${metrics.unitCost}" /></div></td>
+      <td><div class="costing-money-input ${product.hasRecipe ? 'is-recipe-locked' : ''}"><span>$</span><input type="number" min="0" step="0.0001" inputmode="decimal" data-cost-field="unitCost" aria-label="Costo unitario de ${esc(product.name)}" value="${metrics.unitCost}" ${product.hasRecipe ? 'readonly title="Calculado automáticamente por receta"' : ''} /></div></td>
       <td><div class="costing-money-input"><span>$</span><input type="number" min="0" step="0.01" inputmode="decimal" data-cost-field="salePrice" aria-label="Precio de venta de ${esc(product.name)}" value="${metrics.salePrice}" /></div></td>
       <td><strong class="costing-profit-value ${tone}">${fmtMoney(metrics.margin)}</strong></td>
       <td><strong class="costing-margin-value ${tone}">${metrics.marginPercent.toFixed(1)}%</strong></td>
       <td>${costingStatusHtml(metrics)}</td>
     </tr>`;
-  }).join('') : '<tr><td colspan="7"><div class="empty-cell">No hay productos para este filtro.</div></td></tr>';
+  }).join('') : '<tr><td colspan="7"><div class="empty-cell">No hay artículos para este filtro.</div></td></tr>';
   bindCostingInputs(tbody);
   renderCostingStats();
 }
 
 const COSTING_EXPORT_COLUMNS = [
-  { key: 'name', label: 'Producto', width: 30, pdf: (row) => row.name },
-  { key: 'categoryName', label: 'Categoría', width: 20, pdf: (row) => row.categoryName },
-  { key: 'unitCost', label: 'Costo unitario', width: 16, pdf: (row) => fmtMoney(row.unitCost) },
-  { key: 'salePrice', label: 'Precio de venta', width: 16, pdf: (row) => fmtMoney(row.salePrice) },
-  { key: 'margin', label: 'Utilidad unitaria', width: 18, pdf: (row) => fmtMoney(row.margin) },
-  { key: 'marginPercent', label: 'Margen %', width: 13, pdf: (row) => `${row.marginPercent.toFixed(1)}%` },
-  { key: 'status', label: 'Estado', width: 16, pdf: (row) => row.status },
-  { key: 'active', label: 'Producto activo', width: 16, pdf: (row) => row.active },
+  { key: 'name', label: 'Artículo', width: 28, pdf: (row) => row.name },
+  { key: 'itemTypeLabel', label: 'Tipo', width: 18, pdf: (row) => row.itemTypeLabel },
+  { key: 'categoryName', label: 'Categoría', width: 18, pdf: (row) => row.categoryName },
+  { key: 'unit', label: 'Unidad', width: 10, pdf: (row) => row.unit },
+  { key: 'unitCost', label: 'Costo unitario (CPP)', width: 16, pdf: (row) => fmtMoney(row.unitCost) },
+  { key: 'salePrice', label: 'Precio de venta', width: 16, pdf: (row) => row.isSupply ? 'No aplica' : fmtMoney(row.salePrice) },
+  { key: 'margin', label: 'Utilidad / Almacén', width: 18, pdf: (row) => row.isSupply ? `Almacén ${fmtMoney(row.inventoryCostValue)}` : fmtMoney(row.margin) },
+  { key: 'marginPercent', label: 'Margen %', width: 13, pdf: (row) => row.isSupply ? 'Insumo' : `${row.marginPercent.toFixed(1)}%` },
+  { key: 'status', label: 'Estado', width: 14, pdf: (row) => row.status },
+  { key: 'active', label: 'Activo', width: 10, pdf: (row) => row.active },
 ];
 
 function costingExportRows() {
   return costingFilteredProducts().map((product) => {
     const draft = COSTING_DRAFT.get(Number(product.id)) || product;
     const metrics = costingMetrics(draft);
+    const isSupply = product.itemType === 'supply';
+    const stockQty = Math.max(0, Number(draft.positiveStock ?? draft.globalStock ?? 0));
+    const inventoryCostValue = Number((stockQty * metrics.unitCost).toFixed(2));
     return {
       name: product.name,
+      isSupply,
+      itemTypeLabel: isSupply ? 'Insumo' : product.hasRecipe ? `Producto (Receta · ${product.recipeCount})` : 'Producto directo',
       categoryName: product.categoryName,
+      unit: product.unit || 'pcs',
       unitCost: metrics.unitCost,
-      salePrice: metrics.salePrice,
-      margin: metrics.margin,
-      marginPercent: metrics.marginPercent,
+      salePrice: isSupply ? 'No aplica' : metrics.salePrice,
+      margin: isSupply ? inventoryCostValue : metrics.margin,
+      inventoryCostValue,
+      marginPercent: isSupply ? 'Insumo' : metrics.marginPercent,
       status: metrics.unitCost > 0 ? 'Configurado' : 'Falta costo',
       active: product.active ? 'Sí' : 'No',
     };
@@ -2626,8 +2783,10 @@ function costingExportRows() {
 }
 
 function costingExportScopeLabel(rows = costingExportRows()) {
-  const selectedCategory = COSTING_DATA.categories.find((row) => String(row.id) === COSTING_CATEGORY);
-  const parts = [selectedCategory?.name || 'Todas las categorías', `${rows.length} producto${rows.length === 1 ? '' : 's'}`];
+  const allCats = [...(COSTING_DATA.categories || []), ...(COSTING_DATA.supplyCategories || [])];
+  const selectedCategory = allCats.find((row) => String(row.id) === COSTING_CATEGORY);
+  const scopeLabel = COSTING_SCOPE === 'supply' ? 'Solo insumos' : COSTING_SCOPE === 'product' ? 'Solo productos' : 'General (Productos + Insumos)';
+  const parts = [scopeLabel, selectedCategory?.name || 'Todas las categorías', `${rows.length} artículo${rows.length === 1 ? '' : 's'}`];
   if (COSTING_SEARCH.trim()) parts.push(`búsqueda: “${COSTING_SEARCH.trim()}”`);
   return parts.join(' · ');
 }
@@ -2772,10 +2931,22 @@ async function persistCostingProducts(options = {}) {
         document.querySelector(`[data-cost-product="${saved.id}"]`)?.classList.remove('is-dirty');
       }
     }
+    const affectedRecipes = Array.isArray(result.affectedRecipeProducts) ? result.affectedRecipeProducts : [];
+    if (affectedRecipes.length) {
+      for (const upd of affectedRecipes) {
+        const pid = Number(upd.productId);
+        const orig = COSTING_DATA.products.find((row) => Number(row.id) === pid);
+        const dr = COSTING_DRAFT.get(pid);
+        if (orig) Object.assign(orig, { unitCost: upd.unitCost, recipeCost: upd.unitCost });
+        if (dr && !COSTING_DIRTY.has(pid)) Object.assign(dr, { unitCost: upd.unitCost, recipeCost: upd.unitCost });
+      }
+      renderCostingProducts();
+    }
     persistCostingLocalDraft();
     updateCostingPendingLabel();
-    if (!silent) toast(`${items.length} producto${items.length === 1 ? '' : 's'} guardado${items.length === 1 ? '' : 's'} permanentemente`);
-    else if (!COSTING_DIRTY.size) $('#costingPendingLabel').textContent = 'Todos los cambios están guardados';
+    const recNote = affectedRecipes.length ? ` · ${affectedRecipes.length} receta${affectedRecipes.length === 1 ? '' : 's'} recalculada${affectedRecipes.length === 1 ? '' : 's'}` : '';
+    if (!silent) toast(`${items.length} artículo${items.length === 1 ? '' : 's'} guardado${items.length === 1 ? '' : 's'}${recNote}`);
+    else if (!COSTING_DIRTY.size) $('#costingPendingLabel').textContent = `Todos los cambios están guardados${recNote}`;
     return true;
   } catch (error) {
     if (!silent) toast(error.message || 'No se pudieron guardar los costos', true);
@@ -3120,6 +3291,12 @@ function exportExpensesPdf() {
   doc.save(`${filename}.pdf`);
 }
 
+document.querySelectorAll('#costingScope [data-cost-scope]').forEach((button) => button.addEventListener('click', () => {
+  COSTING_SCOPE = ['all', 'product', 'supply'].includes(button.dataset.costScope) ? button.dataset.costScope : 'all';
+  COSTING_CATEGORY = 'all';
+  populateCostingFilters();
+  renderCostingProducts();
+}));
 document.querySelectorAll('#costingSort [data-cost-sort]').forEach((button) => button.addEventListener('click', () => {
   COSTING_SORT = button.dataset.costSort === 'category' ? 'category' : 'alphabetical';
   document.querySelectorAll('#costingSort [data-cost-sort]').forEach((row) => row.classList.toggle('on', row.dataset.costSort === COSTING_SORT));
@@ -3565,6 +3742,7 @@ async function loadBranchStock() {
     if (!BRANCH_STOCK_DATA.branches.some((row)=>String(row.id)===String(BRANCH_STOCK_BRANCH))) BRANCH_STOCK_BRANCH = 'all';
     branch.innerHTML = '<option value="all">Todas las sucursales</option>' + BRANCH_STOCK_DATA.branches.map((row)=>`<option value="${row.id}">${esc(row.name)}${row.active?'':' · Inactiva'}</option>`).join('');
     branch.value = BRANCH_STOCK_BRANCH;
+    $('#branchStockType').value = BRANCH_STOCK_TYPE;
     $('#branchStockPageSize').value = String(BRANCH_STOCK_PAGE_SIZE);
     renderBranchStock();
   } catch (error) { toast(error.message || 'No se pudo cargar el stock por sucursal', true); }
@@ -3588,6 +3766,7 @@ function renderBranchStock() {
           <div><span>Venta potencial</span><b>${fmtMoney(row.salesValue ?? row.stockValue)}</b></div>
           <div><span>Costo de venta</span><b>${fmtMoney(row.costValue)}</b></div>
           <div class="branch-stock-card-profit ${profitTone}"><span>Utilidad estimada</span><b>${fmtMoney(profit)}</b><em>${Number(row.profitPercent || 0).toFixed(1)}%</em></div>
+          ${Number(row.suppliesCostValue || 0) > 0 ? `<div class="branch-stock-card-supplies"><span>Valor insumos</span><b>${fmtMoney(row.suppliesCostValue)}</b></div>` : ''}
         </div>
       </div>
     </div>`;
@@ -3595,7 +3774,8 @@ function renderBranchStock() {
   const query = BRANCH_STOCK_SEARCH.toLowerCase();
   const rows = data.rows.filter((row)=>{
     const scopedQuantity = selectedBranchId ? Number(row.locations.find((location)=>location.branchId===selectedBranchId)?.quantity || 0) : Number(row.globalQuantity || 0);
-    return (!query||row.productName.toLowerCase().includes(query))&&(BRANCH_STOCK_CATEGORY==='all'||row.categoryName===BRANCH_STOCK_CATEGORY)&&(!BRANCH_STOCK_ONLY_AVAILABLE||scopedQuantity>0);
+    const typeOk = BRANCH_STOCK_TYPE === 'all' || (BRANCH_STOCK_TYPE === 'supply' ? row.itemType === 'supply' : row.itemType !== 'supply');
+    return typeOk && (!query||row.productName.toLowerCase().includes(query))&&(BRANCH_STOCK_CATEGORY==='all'||row.categoryName===BRANCH_STOCK_CATEGORY)&&(!BRANCH_STOCK_ONLY_AVAILABLE||scopedQuantity>0);
   });
   const totalPages = Math.max(1, Math.ceil(rows.length / BRANCH_STOCK_PAGE_SIZE));
   BRANCH_STOCK_PAGE = Math.min(Math.max(1, BRANCH_STOCK_PAGE), totalPages);
@@ -3611,7 +3791,7 @@ function renderBranchStock() {
   if (next) next.disabled = BRANCH_STOCK_PAGE >= totalPages;
   const host=$('#branchStockMatrix');
   if(!pageRows.length){host.innerHTML=emptyHTML('ph-package','Sin productos','No hay existencias para los filtros elegidos.');return;}
-  host.innerHTML=`<table class="branch-stock-table"><thead><tr><th>Producto</th>${visibleBranches.map((branch)=>`<th>${esc(branch.name)}${branch.active?'':' · Inactiva'}</th>`).join('')}<th>Global</th></tr></thead><tbody>${pageRows.map((row)=>`<tr><td><b>${esc(row.productName)}</b><small>${esc(row.categoryName)} · Costo ${fmtMoney(row.unitCost)}</small></td>${row.locations.filter((location)=>!selectedBranchId||location.branchId===selectedBranchId).map((location)=>`<td><button class="branch-stock-cell ${location.quantity<=0?'empty':''}" data-product="${row.productId}" data-branch="${location.branchId}" ${location.active?'':'disabled'}><b>${invFmt(location.quantity)}</b><span>${location.active?'Ajustar':'Histórico'}</span></button></td>`).join('')}<td><b class="branch-stock-global">${invFmt(row.globalQuantity)}</b></td></tr>`).join('')}</tbody></table>`;
+  host.innerHTML=`<table class="branch-stock-table"><thead><tr><th>Producto / Insumo</th>${visibleBranches.map((branch)=>`<th>${esc(branch.name)}${branch.active?'':' · Inactiva'}</th>`).join('')}<th>Global</th></tr></thead><tbody>${pageRows.map((row)=>`<tr><td><div class="bs-name-row"><b>${esc(row.productName)}</b>${row.itemType==='supply'?'<span class="item-type-pill supply">Insumo</span>':row.hasRecipe?'<span class="item-type-pill recipe">Receta</span>':''}<span class="inv-unit">${esc(row.stockUnit||'pcs')}</span></div><small>${esc(row.categoryName)} · Costo ${fmtMoney(row.unitCost)}</small></td>${row.locations.filter((location)=>!selectedBranchId||location.branchId===selectedBranchId).map((location)=>`<td><button class="branch-stock-cell ${location.quantity<=0?'empty':''}" data-product="${row.productId}" data-branch="${location.branchId}" ${location.active?'':'disabled'}><b>${invFmt(location.quantity)}</b><span>${location.active?'Ajustar':'Histórico'}</span></button></td>`).join('')}<td><b class="branch-stock-global">${invFmt(row.globalQuantity)}</b></td></tr>`).join('')}</tbody></table>`;
   host.querySelectorAll('.branch-stock-cell').forEach((button)=>button.addEventListener('click',()=>openBranchStockAdjust(Number(button.dataset.product),Number(button.dataset.branch))));
 }
 
@@ -3620,6 +3800,7 @@ function openBranchStockAdjust(productId,branchId){const product=BRANCH_STOCK_DA
 async function openBranchStockAudit(){try{const rows=await api('/api/branch-stock/audit');$('#branchStockAuditContent').innerHTML=rows.length?`<div class="purchase-audit-list">${rows.map((row)=>`<article><i class="ph-bold ph-shield-check"></i><div><b>${esc(row.action)}</b><span>${esc(row.actor||'Sistema')} · ${esc(row.createdAt)}</span><pre>${esc(JSON.stringify(row.payload,null,2))}</pre></div></article>`).join('')}</div>`:emptyHTML('ph-shield-check','Sin ajustes','Todavía no hay movimientos auditados.');openModal('branchStockAuditModal');}catch(error){toast(error.message,true);}}
 
 $('#branchStockSearch')?.addEventListener('input',(event)=>{BRANCH_STOCK_SEARCH=event.target.value.trim();BRANCH_STOCK_PAGE=1;renderBranchStock();});
+$('#branchStockType')?.addEventListener('change',(event)=>{BRANCH_STOCK_TYPE=event.target.value||'all';BRANCH_STOCK_PAGE=1;renderBranchStock();});
 $('#branchStockBranch')?.addEventListener('change',(event)=>{BRANCH_STOCK_BRANCH=event.target.value;BRANCH_STOCK_PAGE=1;renderBranchStock();});
 $('#branchStockCategory')?.addEventListener('change',(event)=>{BRANCH_STOCK_CATEGORY=event.target.value;BRANCH_STOCK_PAGE=1;renderBranchStock();});
 $('#branchStockOnlyAvailable')?.addEventListener('change',(event)=>{BRANCH_STOCK_ONLY_AVAILABLE=event.target.checked;BRANCH_STOCK_PAGE=1;renderBranchStock();});
@@ -3643,7 +3824,14 @@ function purchaseBranchOptions(includeAll = false, selectedId = '') {
   return `${includeAll ? '<option value="all">Todas las sucursales</option>' : '<option value="">Selecciona…</option>'}${PURCHASE_DATA.branches.filter((row) => row.active || String(row.id) === String(selectedId)).map((row) => `<option value="${row.id}">${esc(row.name)}${row.active ? '' : ' · Inactiva'}</option>`).join('')}`;
 }
 function purchaseSupplierOptions(selectedId = '') { return `<option value="">Selecciona…</option>${PURCHASE_DATA.suppliers.filter((row) => row.active || String(row.id) === String(selectedId)).map((row) => `<option value="${row.id}">${esc(row.name)}${row.active ? '' : ' · Inactivo'}</option>`).join('')}`; }
-function purchaseProductOptions(selected = '') { return `<option value="">Selecciona producto…</option>${PURCHASE_DATA.products.map((row) => `<option value="${row.id}" ${String(row.id) === String(selected) ? 'selected' : ''}>${esc(row.name)}</option>`).join('')}`; }
+function purchaseProductOptions(selected = '') {
+  const supplies = PURCHASE_DATA.products.filter((row) => row.itemType === 'supply');
+  const finished = PURCHASE_DATA.products.filter((row) => row.itemType !== 'supply');
+  const renderOpt = (row) => `<option value="${row.id}" ${String(row.id) === String(selected) ? 'selected' : ''}>${esc(row.name)}${row.stockUnit ? ` (${esc(row.stockUnit)})` : ''}</option>`;
+  return `<option value="">Selecciona producto o insumo…</option>`
+    + (supplies.length ? `<optgroup label="📦 Insumos">${supplies.map(renderOpt).join('')}</optgroup>` : '')
+    + (finished.length ? `<optgroup label="🍔 Productos terminados">${finished.map(renderOpt).join('')}</optgroup>` : '');
+}
 function purchaseStock(branchId, productId) { return Number(PURCHASE_DATA.branchStock.find((row) => Number(row.branchId) === Number(branchId) && Number(row.productId) === Number(productId))?.quantity || 0); }
 
 function setPurchaseTab(tab) {
@@ -3711,7 +3899,7 @@ function printPurchaseTransfer(transfer) {
 function renderPurchaseOrders(){const host=$('#purchaseOrdersTable');if(!PURCHASE_ORDERS.length){host.innerHTML=emptyHTML('ph-shopping-cart-simple','Sin órdenes de compra','Crea tu primera orden para comenzar.');return;}host.innerHTML=`<table><thead><tr><th>Orden</th><th>Proveedor</th><th>Sucursal</th><th>Productos</th><th>Total</th><th>Fecha</th><th>Estatus</th><th>Acciones</th></tr></thead><tbody>${PURCHASE_ORDERS.map(order=>`<tr><td><b>${esc(order.orderNumber)}</b><small>${esc(order.createdBy)}</small></td><td>${esc(order.supplierName)}</td><td>${esc(order.branchName)}</td><td>${order.items.map(item=>`${item.quantity} ${esc(item.productName)}`).join('<br>')}</td><td><b>${fmtMoney(order.total)}</b></td><td>${esc(order.orderDate)}${order.receivedAt?`<small>Recibida ${esc(order.receivedAt)}</small>`:''}</td><td>${purchaseStatusBadge(order.status)}</td><td><div class="purchase-row-actions"><button class="btn btn-ghost btn-sm purchase-print-order" data-id="${order.id}"><i class="ph-bold ph-printer"></i> Imprimir</button>${order.status==='ordered'?`<button class="btn btn-ghost btn-sm purchase-edit-order" data-id="${order.id}"><i class="ph-bold ph-pencil-simple"></i> Editar</button><button class="btn btn-primary btn-sm purchase-receive" data-id="${order.id}"><i class="ph-bold ph-package"></i> Recibir</button><button class="btn btn-ghost btn-sm purchase-cancel" data-id="${order.id}"><i class="ph-bold ph-x-circle"></i> Cancelar</button>`:''}${order.status!=='received'?`<button class="btn btn-danger btn-sm purchase-delete-order" data-id="${order.id}"><i class="ph-bold ph-trash"></i> Borrar</button>`:''}</div></td></tr>`).join('')}</tbody></table>`;
   host.querySelectorAll('.purchase-print-order').forEach(button=>button.addEventListener('click',()=>printPurchaseOrder(PURCHASE_ORDERS.find(row=>row.id===Number(button.dataset.id)))));
   host.querySelectorAll('.purchase-edit-order').forEach(button=>button.addEventListener('click',()=>openPurchaseOrder(Number(button.dataset.id))));
-  host.querySelectorAll('.purchase-receive').forEach(button=>button.addEventListener('click',async()=>{const order=PURCHASE_ORDERS.find(row=>row.id===Number(button.dataset.id));if(!await askConfirm('Recibir orden',`Se agregarán ${order.items.length} productos al inventario de ${order.branchName} y se actualizarán sus costos promedio.`,{yesLabel:'<i class="ph-bold ph-package"></i> Sí, recibir',tone:'primary',icon:'ph-package'}))return;try{await api(`/api/purchases/orders/${order.id}/receive`,{method:'POST'});toast('Orden recibida e inventario actualizado');PURCHASE_DATA=await api('/api/purchases/bootstrap');await loadPurchaseOrders();await loadPurchaseReport();}catch(error){toast(error.message||'No se pudo recibir',true);}}));
+  host.querySelectorAll('.purchase-receive').forEach(button=>button.addEventListener('click',async()=>{const order=PURCHASE_ORDERS.find(row=>row.id===Number(button.dataset.id));if(!await askConfirm('Recibir orden',`Se agregarán ${order.items.length} artículos al inventario de ${order.branchName} y se actualizarán sus costos promedio y recetas vinculadas.`,{yesLabel:'<i class="ph-bold ph-package"></i> Sí, recibir',tone:'primary',icon:'ph-package'}))return;try{const res=await api(`/api/purchases/orders/${order.id}/receive`,{method:'POST'});const recCount=Array.isArray(res?.recipeCostUpdates)?res.recipeCostUpdates.length:0;toast(`Orden recibida e inventario actualizado${recCount?` · ${recCount} receta${recCount===1?'':'s'} recalculada${recCount===1?'':'s'}`:''}`);PURCHASE_DATA=await api('/api/purchases/bootstrap');await loadPurchaseOrders();await loadPurchaseReport();}catch(error){toast(error.message||'No se pudo recibir',true);}}));
   host.querySelectorAll('.purchase-cancel').forEach(button=>button.addEventListener('click',async()=>{if(!await askConfirm('Cancelar orden','La orden quedará en la auditoría y no afectará inventario.',{yesLabel:'<i class="ph-bold ph-x-circle"></i> Sí, cancelar orden',noLabel:'Volver'}))return;try{await api(`/api/purchases/orders/${button.dataset.id}/cancel`,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});await loadPurchaseOrders();toast('Orden cancelada');}catch(error){toast(error.message,true);}}));
   host.querySelectorAll('.purchase-delete-order').forEach(button=>button.addEventListener('click',async()=>{const order=PURCHASE_ORDERS.find(row=>row.id===Number(button.dataset.id));if(!order||!await askConfirm('Borrar orden',`Se eliminará definitivamente ${order.orderNumber}. Esta acción sólo está permitida porque la orden no ha afectado inventario.`))return;try{await api(`/api/purchases/orders/${order.id}`,{method:'DELETE'});await loadPurchaseOrders();toast('Orden eliminada');}catch(error){toast(error.message,true);}}));
 }
@@ -10088,6 +10276,7 @@ function renderProductsGrid() {
         (p, idx) => {
           const varBadge = (p.variants?.length > 1) ? `<span class="prod-badge prod-badge-variant"><i class="ph-bold ph-stack"></i> ${p.variants.length} var.</span>` : '';
           const modBadge = (p.modifierGroups?.length > 0) ? `<span class="prod-badge prod-badge-mod"><i class="ph-bold ph-sliders"></i> ${p.modifierGroups.length} opc.</span>` : '';
+          const recipeBadge = p.hasRecipe ? `<span class="prod-badge prod-badge-recipe"><i class="ph-bold ph-cubes"></i> Receta (${p.recipeCount}) · ${fmtMoney(p.recipeCost)}</span>` : '';
           const topBadge = topBadgeHTML(p, idx);
           const scheduleBadge = productSaleScheduleBadge(p);
           return `<div class="prod-card ${p.active || Number(p.pos_active) ? '' : 'inactive'}">
@@ -10101,7 +10290,7 @@ function renderProductsGrid() {
         <div class="name">${esc(p.name)}</div>
         <div class="desc">${esc(p.description || '')}</div>
         ${productBarcodeHTML(p)}
-        ${topBadge || scheduleBadge || varBadge || modBadge ? `<div class="prod-badges-row">${topBadge}${scheduleBadge}${varBadge}${modBadge}</div>` : ''}
+        ${topBadge || scheduleBadge || varBadge || modBadge || recipeBadge ? `<div class="prod-badges-row">${topBadge}${scheduleBadge}${recipeBadge}${varBadge}${modBadge}</div>` : ''}
       </div>
       <div class="actions">
         ${productQrButtonHTML(p)}
@@ -10959,11 +11148,13 @@ function openProdModal(p = null) {
   CURRENT_PROD_MODIFIER_GROUPS = (p && p.modifierGroups) ? JSON.parse(JSON.stringify(p.modifierGroups)) : [];
   renderVariantsList();
   renderModifierGroupsList();
+  window.initProductRecipeTab?.(p);
   renderProdTabCounters();
   renderProdExtrasPreview(p);
 
   $('#prodModal').classList.add('show');
 }
+window.openProdModal = openProdModal;
 
 // ── Variantes y Modificadores: estado local del modal ──
 let CURRENT_PROD_VARIANTS = [];
@@ -10978,9 +11169,22 @@ function switchProdTab(tab) {
     panel.classList.toggle('active', !panel.hidden);
   });
 }
+window.switchProdTab = switchProdTab;
+
+function syncProdRecipeTabBadge(recipeItems = []) {
+  const btn = $('#prodRecipeTab');
+  if (!btn) return;
+  btn.querySelectorAll('.tab-count').forEach((el) => el.remove());
+  if (recipeItems.length) {
+    btn.insertAdjacentHTML('beforeend', `<span class="tab-count">${recipeItems.length}</span>`);
+  }
+  renderProdExtrasPreview();
+}
+window.syncProdRecipeTabBadge = syncProdRecipeTabBadge;
 
 function renderProdTabCounters() {
   // Update counter badges on the tab buttons
+  const currentRecipe = typeof window.getCurrentProductRecipe === 'function' ? window.getCurrentProductRecipe() : [];
   document.querySelectorAll('.prod-modal-tabs button').forEach((btn) => {
     btn.querySelectorAll('.tab-count').forEach((el) => el.remove());
     if (btn.dataset.prodTab === 'variants' && CURRENT_PROD_VARIANTS.length) {
@@ -10988,6 +11192,9 @@ function renderProdTabCounters() {
     }
     if (btn.dataset.prodTab === 'modifiers' && CURRENT_PROD_MODIFIER_GROUPS.length) {
       btn.insertAdjacentHTML('beforeend', `<span class="tab-count">${CURRENT_PROD_MODIFIER_GROUPS.length}</span>`);
+    }
+    if (btn.dataset.prodTab === 'recipe' && currentRecipe.length) {
+      btn.insertAdjacentHTML('beforeend', `<span class="tab-count">${currentRecipe.length}</span>`);
     }
   });
 }
@@ -10997,10 +11204,23 @@ function renderProdExtrasPreview(p) {
   if (!container) return;
   const vCount = CURRENT_PROD_VARIANTS.length;
   const mCount = CURRENT_PROD_MODIFIER_GROUPS.length;
-  if (!vCount && !mCount) {
+  const currentRecipe = typeof window.getCurrentProductRecipe === 'function' ? window.getCurrentProductRecipe() : [];
+  const rCount = currentRecipe.length;
+  if (!vCount && !mCount && !rCount) {
     container.innerHTML = '';
     return;
   }
+  const recipeCost = currentRecipe.reduce((sum, item) => sum + (Number(item.quantity || 0) * Number(item.unitCost || 0)), 0);
+  const recipeHtml = rCount
+    ? `<div class="extras-preview-item" data-goto="recipe">
+        <div class="extras-preview-ic recipe-ic"><i class="ph-bold ph-cubes"></i></div>
+        <div>
+          <b>Receta con ${rCount} insumo${rCount > 1 ? 's' : ''} / componente${rCount > 1 ? 's' : ''} · Costo ${fmtMoney(recipeCost)}</b>
+          <span>${currentRecipe.map((r) => `${Number(r.quantity)} ${esc(r.unit || 'pcs')} ${esc(r.componentName)}`).join(' · ')}</span>
+        </div>
+        <i class="ph-bold ph-caret-right"></i>
+       </div>`
+    : '';
   const varHtml = vCount > 1
     ? `<div class="extras-preview-item" data-goto="variants">
         <div class="extras-preview-ic variant-ic"><i class="ph-bold ph-stack"></i></div>
@@ -11021,7 +11241,7 @@ function renderProdExtrasPreview(p) {
         <i class="ph-bold ph-caret-right"></i>
        </div>`
     : '';
-  container.innerHTML = `<div class="extras-preview-card">${varHtml}${modHtml}</div>`;
+  container.innerHTML = `<div class="extras-preview-card">${recipeHtml}${varHtml}${modHtml}</div>`;
   container.querySelectorAll('[data-goto]').forEach((el) => {
     el.addEventListener('click', () => {
       switchProdTab(el.dataset.goto);
@@ -11567,10 +11787,17 @@ $('#prodForm').addEventListener('submit', async (e) => {
   try {
     const saved = await api(id ? `/api/products/${id}` : '/api/products', { method: id ? 'PUT' : 'POST', body: fd });
     const productId = id || saved?.id;
-    if (productId) await saveProductExtras(productId).catch((err) => console.warn('[variants] save error:', err));
+    if (productId) {
+      await saveProductExtras(productId).catch((err) => console.warn('[variants] save error:', err));
+      if (typeof window.saveProductRecipeFromModal === 'function') {
+        await window.saveProductRecipeFromModal(productId);
+      }
+    }
     $('#prodModal').classList.remove('show');
-    toast(id ? 'Producto actualizado' : '¡Producto creado!');
+    toast(id ? 'Producto y receta actualizados' : '¡Producto creado!');
     loadProducts();
+    if (CURRENT_VIEW === 'costos') loadCosting();
+    if (CURRENT_VIEW === 'insumos') window.loadInsumos?.();
   } catch (err) {
     toast(err.message, true);
   } finally {
@@ -15513,6 +15740,7 @@ let INV_END_DATE = '';
 let INV_SORT_KEY = 'product_name';
 let INV_SORT_DIR = 'asc';
 let INV_BRANCH = 'all';
+let INV_TYPE_FILTER = 'all';
 let INV_BRANCHES = [];
 
 const INV_PERIOD_HINTS = {
@@ -15527,7 +15755,7 @@ const INV_PERIOD_HINTS = {
 function invFmt(v) {
   if (v === null || v === undefined || v === '') return '—';
   const n = Number(v);
-  return Number.isFinite(n) ? n.toLocaleString('es-MX', { maximumFractionDigits: currentBusinessType() === 'grocery' ? 3 : 2 }) : '—';
+  return Number.isFinite(n) ? n.toLocaleString('es-MX', { maximumFractionDigits: 3 }) : '—';
 }
 
 function invDiffClass(v) {
@@ -15557,7 +15785,7 @@ async function loadInventarios() {
       branchSelect.innerHTML = '<option value="all">Global · todas las sucursales</option>' + INV_BRANCHES.map((row)=>`<option value="${row.id}">${esc(row.name)}${row.active?'':' · Inactiva'}</option>`).join('');
       branchSelect.value = INV_BRANCH;
     }
-    INV_PRODUCTS = INV_DATA.map((r) => ({ id: r.product_id, name: r.product_name }));
+    INV_PRODUCTS = INV_DATA.map((r) => ({ id: r.product_id, name: r.product_name, itemType: r.item_type || 'product', unit: r.unit || 'pcs' }));
     if (INV_PAGE < 1) INV_PAGE = 1;
     renderInvTable();
     bindInvSearchFilter();
@@ -15573,9 +15801,11 @@ async function loadInventarios() {
 }
 
 function filteredInvData() {
-  const base = !INV_SEARCH
-    ? [...INV_DATA]
-    : INV_DATA.filter((r) => r.product_name.toLowerCase().includes(INV_SEARCH.toLowerCase()));
+  const base = INV_DATA.filter((r) => {
+    const typeOk = INV_TYPE_FILTER === 'all' || (INV_TYPE_FILTER === 'supply' ? r.item_type === 'supply' : r.item_type !== 'supply');
+    const searchOk = !INV_SEARCH || r.product_name.toLowerCase().includes(INV_SEARCH.toLowerCase());
+    return typeOk && searchOk;
+  });
   base.sort(compareInvRows);
   return base;
 }
@@ -15652,9 +15882,15 @@ function renderInvTable() {
   }
   tbody.innerHTML = rowsPage.map((r) => {
     const diffClass = invDiffClass(r.diferencia);
+    const typeBadge = r.item_type === 'supply'
+      ? '<span class="item-type-pill supply">Insumo</span>'
+      : r.has_recipe
+        ? `<span class="item-type-pill recipe" title="Descuenta ${r.recipe_count} insumo(s) por receta al vender">Receta</span>`
+        : '';
     return `<tr data-pid="${r.product_id}">
       <td class="inv-prod-name">
         <b>${esc(r.product_name)}</b>
+        ${typeBadge}
         <span class="inv-unit">${esc(r.unit || 'pcs')}</span>
       </td>
       <td class="num">
@@ -15913,8 +16149,12 @@ function askInvClosureNote() {
 function buildInvMovProductSelect() {
   const sel = $('#invMovProduct');
   if (!sel) return;
-  sel.innerHTML = '<option value="">Selecciona producto…</option>' +
-    INV_PRODUCTS.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+  const supplies = INV_PRODUCTS.filter((p) => p.itemType === 'supply');
+  const finished = INV_PRODUCTS.filter((p) => p.itemType !== 'supply');
+  const opt = (p) => `<option value="${p.id}">${esc(p.name)} (${esc(p.unit || 'pcs')})</option>`;
+  sel.innerHTML = '<option value="">Selecciona producto o insumo…</option>'
+    + (supplies.length ? `<optgroup label="📦 Insumos">${supplies.map(opt).join('')}</optgroup>` : '')
+    + (finished.length ? `<optgroup label="🍔 Productos terminados">${finished.map(opt).join('')}</optgroup>` : '');
 }
 
 function invSelectedBranchId() {
@@ -15929,8 +16169,12 @@ function invBranchOptions(selected = invSelectedBranchId()) {
 function buildInvMovHistFilter() {
   const sel = $('#invMovHistFilter');
   if (!sel) return;
-  sel.innerHTML = '<option value="">Todos los productos</option>' +
-    INV_PRODUCTS.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+  const supplies = INV_PRODUCTS.filter((p) => p.itemType === 'supply');
+  const finished = INV_PRODUCTS.filter((p) => p.itemType !== 'supply');
+  const opt = (p) => `<option value="${p.id}">${esc(p.name)} (${esc(p.unit || 'pcs')})</option>`;
+  sel.innerHTML = '<option value="">Todos los productos e insumos</option>'
+    + (supplies.length ? `<optgroup label="📦 Insumos">${supplies.map(opt).join('')}</optgroup>` : '')
+    + (finished.length ? `<optgroup label="🍔 Productos terminados">${finished.map(opt).join('')}</optgroup>` : '');
 }
 
 /* ── Modal: inventario inicial ── */
@@ -17688,8 +17932,8 @@ function openInvMovModal(type, productId = null) {
   $('#invMovModalTitle').innerHTML = `<i class="ph-bold ${icon}"></i> ${title}`;
   $('#invMovType').value = type;
   $('#invMovQty').value = '';
-  $('#invMovQty').step = currentBusinessType() === 'grocery' ? '0.001' : '0.01';
-  $('#invMovQty').min = currentBusinessType() === 'grocery' ? '0.001' : '0.01';
+  $('#invMovQty').step = '0.0001';
+  $('#invMovQty').min = '0.0001';
   $('#invMovNotes').value = '';
   $('#invMovUnitCost').value = '';
   $('#invMovUnitCostField').hidden = type !== 'entrada';
@@ -17719,7 +17963,7 @@ $('#invMovForm')?.addEventListener('submit', async (e) => {
   const unitCost = $('#invMovType').value === 'entrada' ? Number($('#invMovUnitCost').value) : null;
   if ($('#invMovType').value === 'entrada' && (!Number.isFinite(unitCost) || unitCost < 0)) { toast('Ingresa el costo unitario de la entrada', true); return; }
   try {
-    await api('/api/inventory/movements', {
+    const res = await api('/api/inventory/movements', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -17733,70 +17977,164 @@ $('#invMovForm')?.addEventListener('submit', async (e) => {
     });
     closeModal('invMovModal');
     await loadInventarios();
-    toast('Movimiento registrado');
+    if (CURRENT_VIEW === 'insumos') await window.loadInsumos?.();
+    const recCount = Array.isArray(res?.affected_recipe_products) ? res.affected_recipe_products.length : 0;
+    toast(`Movimiento registrado${recCount ? ` · ${recCount} receta${recCount === 1 ? '' : 's'} recalculada${recCount === 1 ? '' : 's'}` : ''}`);
   } catch (err) {
     toast(err.message || 'Error al guardar', true);
   }
 });
+$('#invTypeFilter')?.querySelectorAll('[data-inv-type]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    INV_TYPE_FILTER = btn.dataset.invType || 'all';
+    INV_PAGE = 1;
+    $('#invTypeFilter').querySelectorAll('[data-inv-type]').forEach((b) => b.classList.toggle('on', b.dataset.invType === INV_TYPE_FILTER));
+    renderInvTable();
+  });
+});
+window.openSupplyQuickMovement = async function openSupplyQuickMovement(type, supplyId) {
+  if (!INV_DATA.length || !INV_DATA.some((row) => Number(row.product_id) === Number(supplyId))) {
+    await loadInventarios();
+  }
+  openInvMovModal(type, supplyId);
+};
 $('#invMovCancel')?.addEventListener('click', () => closeModal('invMovModal'));
 
-/* ── Modal: conteo físico (con buscador + paginación 10/pág) ── */
+/* ── Modal: conteo físico (por sucursal, con filtro tipo + buscador + paginación 10/pág) ── */
 const INV_COUNT_PAGE_SIZE = 10;
 let INV_COUNT_PAGE = 1;
 let INV_COUNT_SEARCH = '';
-const INV_COUNT_VALUES = new Map(); // Map<product_id, number> — persiste entre páginas
+let INV_COUNT_TYPE = 'all';
+let INV_COUNT_BRANCH_ID = '';
+let INV_COUNT_ROWS = [];
+let INV_COUNT_LOADING = false;
+const INV_COUNT_VALUES = new Map(); // Map<product_id, number> — capturas editadas en esta sesión
+
+function invActiveBranches() {
+  return (INV_BRANCHES || []).filter((b) => b && b.active);
+}
+
+function invCountBranchName(branchId = INV_COUNT_BRANCH_ID) {
+  if (!branchId) return '';
+  if (branchId === 'general') return 'Inventario general';
+  const found = (INV_BRANCHES || []).find((b) => String(b.id) === String(branchId));
+  return found ? found.name : `Sucursal #${branchId}`;
+}
+
+function updateInvCountBranchBadge() {
+  const badge = $('#invCountBranchBadge');
+  if (!badge) return;
+  if (!INV_COUNT_BRANCH_ID) {
+    badge.innerHTML = '<i class="ph-bold ph-storefront"></i> Selecciona sucursal';
+    badge.classList.add('is-pending');
+    return;
+  }
+  const label = invCountBranchName(INV_COUNT_BRANCH_ID);
+  badge.innerHTML = `<i class="ph-bold ph-storefront"></i> ${esc(label)}`;
+  badge.classList.remove('is-pending');
+}
+
+function syncInvCountTypeButtons() {
+  $('#invCountTypeFilter')?.querySelectorAll('[data-count-type]').forEach((btn) => {
+    btn.classList.toggle('on', btn.dataset.countType === INV_COUNT_TYPE);
+  });
+}
 
 function invCountFilteredRows() {
-  if (!INV_COUNT_SEARCH) return INV_DATA;
-  const q2 = INV_COUNT_SEARCH.toLowerCase();
-  return INV_DATA.filter((r) => r.product_name.toLowerCase().includes(q2));
+  return INV_COUNT_ROWS.filter((r) => {
+    const typeOk = INV_COUNT_TYPE === 'all' || (INV_COUNT_TYPE === 'supply' ? r.item_type === 'supply' : r.item_type !== 'supply');
+    const q2 = INV_COUNT_SEARCH.toLowerCase();
+    const searchOk = !q2
+      || String(r.product_name || '').toLowerCase().includes(q2)
+      || String(r.supply_category || '').toLowerCase().includes(q2);
+    return typeOk && searchOk;
+  });
 }
 
 function invCountTotalPages(filtered) {
   return Math.max(1, Math.ceil(filtered.length / INV_COUNT_PAGE_SIZE));
 }
 
+function updateInvCountPendingBadge() {
+  const badge = $('#invCountPendingBadge');
+  if (!badge) return;
+  const filled = INV_COUNT_VALUES.size;
+  badge.textContent = filled ? `${filled} capturado${filled !== 1 ? 's' : ''}` : '';
+  badge.hidden = !filled;
+}
+
 function renderInvCountPage() {
+  const tbody = $('#invCountTbody');
+  const saveBtn = $('#invCountSave');
+  const pageInfo = $('#invCountPageInfo');
+  const prevBtn = $('#invCountPrev');
+  const nextBtn = $('#invCountNext');
+
+  updateInvCountBranchBadge();
+  updateInvCountPendingBadge();
+
+  if (INV_COUNT_LOADING) {
+    if (tbody) tbody.innerHTML = '<tr><td colspan="4" class="inv-count-empty">Cargando inventario de la sucursal…</td></tr>';
+    if (pageInfo) pageInfo.textContent = '1 / 1';
+    if (prevBtn) prevBtn.disabled = true;
+    if (nextBtn) nextBtn.disabled = true;
+    if (saveBtn) saveBtn.disabled = true;
+    return;
+  }
+
+  if (!INV_COUNT_BRANCH_ID) {
+    if (tbody) {
+      tbody.innerHTML = '<tr><td colspan="4" class="inv-count-empty"><i class="ph-bold ph-storefront"></i> Selecciona una sucursal arriba para cargar su stock del sistema y realizar el conteo físico.</td></tr>';
+    }
+    if (pageInfo) pageInfo.textContent = '1 / 1';
+    if (prevBtn) prevBtn.disabled = true;
+    if (nextBtn) nextBtn.disabled = true;
+    if (saveBtn) saveBtn.disabled = true;
+    return;
+  }
+
+  if (saveBtn) saveBtn.disabled = false;
+
   const filtered = invCountFilteredRows();
   const totalPages = invCountTotalPages(filtered);
   if (INV_COUNT_PAGE > totalPages) INV_COUNT_PAGE = totalPages;
   const start = (INV_COUNT_PAGE - 1) * INV_COUNT_PAGE_SIZE;
   const pageRows = filtered.slice(start, start + INV_COUNT_PAGE_SIZE);
 
-  /* página info */
-  const pageInfo = $('#invCountPageInfo');
   if (pageInfo) pageInfo.textContent = `${INV_COUNT_PAGE} / ${totalPages}`;
-  const prevBtn = $('#invCountPrev');
-  const nextBtn = $('#invCountNext');
   if (prevBtn) prevBtn.disabled = INV_COUNT_PAGE <= 1;
   if (nextBtn) nextBtn.disabled = INV_COUNT_PAGE >= totalPages;
 
-  /* badge: cuántos productos tienen valor ingresado */
-  const badge = $('#invCountPendingBadge');
-  if (badge) {
-    const filled = INV_COUNT_VALUES.size;
-    badge.textContent = filled ? `${filled} ingresado${filled !== 1 ? 's' : ''}` : '';
-    badge.hidden = !filled;
-  }
-
-  const tbody = $('#invCountTbody');
   if (!tbody) return;
 
+  if (!pageRows.length) {
+    tbody.innerHTML = '<tr><td colspan="4" class="inv-count-empty">Sin artículos con el filtro actual.</td></tr>';
+    return;
+  }
+
   tbody.innerHTML = pageRows.map((r) => {
-    const storedVal = INV_COUNT_VALUES.has(r.product_id) ? INV_COUNT_VALUES.get(r.product_id) : (r.fisico_real !== null ? r.fisico_real : '');
+    const storedVal = INV_COUNT_VALUES.has(r.product_id)
+      ? INV_COUNT_VALUES.get(r.product_id)
+      : (r.fisico_real !== null && r.fisico_real !== undefined ? r.fisico_real : '');
     const storedNum = parseFloat(storedVal);
-    let diffText = '—', diffClass = '';
+    let diffText = '—';
+    let diffClass = '';
     if (Number.isFinite(storedNum)) {
       const d = storedNum - Number(r.fisico_sistema);
       diffText = d >= 0 ? `+${invFmt(d)}` : invFmt(d);
       diffClass = d < 0 ? 'inv-diff-neg' : d > 0 ? 'inv-diff-pos' : 'inv-diff-zero';
     }
+    const typeBadge = r.item_type === 'supply'
+      ? '<span class="item-type-pill supply">Insumo</span>'
+      : r.has_recipe
+        ? '<span class="item-type-pill recipe">Receta</span>'
+        : '';
     return `<tr data-pid="${r.product_id}">
-      <td class="inv-prod-name"><b>${esc(r.product_name)}</b><span class="inv-unit">${esc(r.unit || 'pcs')}</span></td>
+      <td class="inv-prod-name"><b>${esc(r.product_name)}</b> ${typeBadge}<span class="inv-unit">${esc(r.unit || 'pcs')}</span></td>
       <td class="num">${invFmt(r.fisico_sistema)}</td>
       <td class="num inv-count-real-col">
         <input type="number" class="inv-count-input" data-pid="${r.product_id}"
-          min="0" step="${currentBusinessType() === 'grocery' ? '0.001' : '0.01'}" placeholder="—"
+          min="0" step="any" placeholder="—"
           value="${storedVal !== '' ? storedVal : ''}" />
       </td>
       <td class="num inv-count-diff-cell ${diffClass}" id="invCD_${r.product_id}">${diffText}</td>
@@ -17806,7 +18144,7 @@ function renderInvCountPage() {
   /* bind inputs — guarda en Map + actualiza diff en tiempo real */
   tbody.querySelectorAll('.inv-count-input').forEach((input) => {
     const pid = Number(input.dataset.pid);
-    const row = INV_DATA.find((r) => r.product_id === pid);
+    const row = INV_COUNT_ROWS.find((r) => Number(r.product_id) === pid);
     input.addEventListener('input', () => {
       const val = parseFloat(input.value);
       if (Number.isFinite(val) && val >= 0) {
@@ -17814,13 +18152,14 @@ function renderInvCountPage() {
       } else {
         INV_COUNT_VALUES.delete(pid);
       }
-      /* actualizar badge */
-      const b = $('#invCountPendingBadge');
-      if (b) { const f = INV_COUNT_VALUES.size; b.textContent = f ? `${f} ingresado${f !== 1 ? 's' : ''}` : ''; b.hidden = !f; }
-      /* actualizar celda de diferencia */
+      updateInvCountPendingBadge();
       const diffCell = $(`#invCD_${pid}`);
       if (!row || !diffCell) return;
-      if (!Number.isFinite(val)) { diffCell.textContent = '—'; diffCell.className = 'num inv-count-diff-cell'; return; }
+      if (!Number.isFinite(val)) {
+        diffCell.textContent = '—';
+        diffCell.className = 'num inv-count-diff-cell';
+        return;
+      }
       const diff = val - Number(row.fisico_sistema);
       diffCell.textContent = diff >= 0 ? `+${invFmt(diff)}` : invFmt(diff);
       diffCell.className = `num inv-count-diff-cell ${diff < 0 ? 'inv-diff-neg' : diff > 0 ? 'inv-diff-pos' : 'inv-diff-zero'}`;
@@ -17828,24 +18167,100 @@ function renderInvCountPage() {
   });
 }
 
-function openInvCountModal() {
-  if (INV_BRANCH !== 'all' && !INV_BRANCHES.find((row)=>String(row.id)===String(INV_BRANCH))?.active) {
+async function loadInvCountBranchRows(branchId) {
+  INV_COUNT_VALUES.clear();
+  INV_COUNT_PAGE = 1;
+  INV_COUNT_BRANCH_ID = branchId ? String(branchId) : '';
+
+  if (!INV_COUNT_BRANCH_ID) {
+    INV_COUNT_ROWS = [];
+    INV_COUNT_LOADING = false;
+    renderInvCountPage();
+    return;
+  }
+
+  INV_COUNT_LOADING = true;
+  renderInvCountPage();
+  try {
+    const queryBranch = INV_COUNT_BRANCH_ID === 'general' ? 'all' : INV_COUNT_BRANCH_ID;
+    const payload = await api(`/api/inventory?branch=${encodeURIComponent(queryBranch)}`);
+    INV_COUNT_ROWS = Array.isArray(payload) ? payload : (payload.rows || []);
+    if (Array.isArray(payload?.branches) && payload.branches.length) {
+      INV_BRANCHES = payload.branches;
+    }
+  } catch (err) {
+    INV_COUNT_ROWS = [];
+    toast(err.message || 'Error al cargar stock de la sucursal', true);
+  } finally {
+    INV_COUNT_LOADING = false;
+    renderInvCountPage();
+  }
+}
+
+async function openInvCountModal() {
+  if (INV_BRANCH !== 'all' && !INV_BRANCHES.find((row) => String(row.id) === String(INV_BRANCH))?.active) {
     return toast('La sucursal inactiva sólo está disponible para consulta histórica', true);
   }
   INV_COUNT_PAGE = 1;
   INV_COUNT_SEARCH = '';
+  INV_COUNT_TYPE = INV_TYPE_FILTER || 'all';
   INV_COUNT_VALUES.clear();
-  /* pre-cargar valores ya guardados como base */
-  INV_DATA.forEach((r) => {
-    if (r.fisico_real !== null) INV_COUNT_VALUES.set(r.product_id, r.fisico_real);
-  });
+
   const searchEl = $('#invCountSearch');
   if (searchEl) searchEl.value = '';
-  $('#invCountNote').value = '';
+  if ($('#invCountNote')) $('#invCountNote').value = '';
+  syncInvCountTypeButtons();
+
+  const activeBranches = invActiveBranches();
+  const branchSelect = $('#invCountBranch');
+  let initialBranchId = '';
+
+  if (branchSelect) {
+    if (!activeBranches.length) {
+      branchSelect.innerHTML = '<option value="general">Inventario general (sin sucursales)</option>';
+      initialBranchId = 'general';
+    } else {
+      const options = [];
+      if (activeBranches.length > 1) {
+        options.push('<option value="">— Selecciona una sucursal para el conteo —</option>');
+      }
+      activeBranches.forEach((b) => {
+        options.push(`<option value="${b.id}">${esc(b.name)}</option>`);
+      });
+      branchSelect.innerHTML = options.join('');
+      if (INV_BRANCH !== 'all' && activeBranches.some((b) => String(b.id) === String(INV_BRANCH))) {
+        initialBranchId = String(INV_BRANCH);
+      } else if (activeBranches.length === 1) {
+        initialBranchId = String(activeBranches[0].id);
+      } else {
+        initialBranchId = '';
+      }
+    }
+    branchSelect.value = initialBranchId;
+  }
+
   openModal('invCountModal');
-  renderInvCountPage();
-  setTimeout(() => searchEl?.focus(), 80);
+  await loadInvCountBranchRows(initialBranchId);
+  setTimeout(() => {
+    if (!INV_COUNT_BRANCH_ID) branchSelect?.focus();
+    else searchEl?.focus();
+  }, 80);
 }
+
+/* cambio de sucursal dentro del modal de conteo */
+$('#invCountBranch')?.addEventListener('change', async (e) => {
+  await loadInvCountBranchRows(e.target.value);
+});
+
+/* filtro de tipo dentro del modal de conteo */
+$('#invCountTypeFilter')?.querySelectorAll('[data-count-type]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    INV_COUNT_TYPE = btn.dataset.countType || 'all';
+    INV_COUNT_PAGE = 1;
+    syncInvCountTypeButtons();
+    renderInvCountPage();
+  });
+});
 
 /* buscador */
 $('#invCountSearch')?.addEventListener('input', (e) => {
@@ -17864,24 +18279,37 @@ $('#invCountNext')?.addEventListener('click', () => {
 });
 
 $('#invCountSave')?.addEventListener('click', async () => {
-  if (!INV_COUNT_VALUES.size) { toast('No hay cantidades ingresadas', true); return; }
+  const activeBranches = invActiveBranches();
+  if (activeBranches.length > 0 && !INV_COUNT_BRANCH_ID) {
+    toast('Selecciona la sucursal donde realizas el conteo físico', true);
+    $('#invCountBranch')?.focus();
+    return;
+  }
+  if (!INV_COUNT_VALUES.size) { toast('Ingresa al menos una cantidad contada', true); return; }
   const note = $('#invCountNote').value.trim();
   const counts = [];
   INV_COUNT_VALUES.forEach((qty, pid) => {
     if (Number.isFinite(qty) && qty >= 0) counts.push({ product_id: pid, physical_qty: qty, notes: note });
   });
   if (!counts.length) { toast('No hay cantidades válidas', true); return; }
+  const targetBranchId = INV_COUNT_BRANCH_ID && INV_COUNT_BRANCH_ID !== 'general' ? Number(INV_COUNT_BRANCH_ID) : null;
+  const branchLabel = invCountBranchName(INV_COUNT_BRANCH_ID);
   const saveBtn = $('#invCountSave');
   if (saveBtn) saveBtn.disabled = true;
   try {
     await Promise.all(counts.map((c) => api('/api/inventory/count', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...c, branch_id: INV_BRANCH !== 'all' ? Number(INV_BRANCH) : null }),
+      body: JSON.stringify({ ...c, branch_id: targetBranchId }),
     })));
     closeModal('invCountModal');
+    if (targetBranchId && String(INV_BRANCH) !== String(targetBranchId)) {
+      INV_BRANCH = String(targetBranchId);
+      const branchFilter = $('#invBranchFilter');
+      if (branchFilter) branchFilter.value = INV_BRANCH;
+    }
     await loadInventarios();
-    toast(`Conteo guardado — ${counts.length} producto${counts.length !== 1 ? 's' : ''}`);
+    toast(`Conteo guardado en ${branchLabel} — ${counts.length} artículo${counts.length !== 1 ? 's' : ''}`);
   } catch (err) {
     toast(err.message || 'Error al guardar conteo', true);
   } finally {
@@ -17971,8 +18399,126 @@ $('#invUpdateInitialBtn')?.addEventListener('click', async () => {
   });
 });
 
+/* ── Helpers de filtros y exportación de inventario (PDF + CSV) ── */
+function invSelectedBranchLabel() {
+  if (INV_BRANCH === 'all') return 'Global · todas las sucursales';
+  const found = (INV_BRANCHES || []).find((row) => String(row.id) === String(INV_BRANCH));
+  return found ? found.name : `Sucursal #${INV_BRANCH}`;
+}
+
+function invTypeFilterLabel() {
+  if (INV_TYPE_FILTER === 'supply') return 'Solo insumos';
+  if (INV_TYPE_FILTER === 'product') return 'Solo productos';
+  return 'Todos (Productos e Insumos)';
+}
+
+function invPeriodFilterLabel() {
+  if (INV_PERIOD === 'today') return 'Hoy';
+  if (INV_PERIOD === 'week') return 'Última semana';
+  if (INV_PERIOD === 'month') return 'Mes actual';
+  if (INV_PERIOD === 'custom' && INV_START_DATE && INV_END_DATE) {
+    return `Del ${INV_START_DATE} al ${INV_END_DATE}`;
+  }
+  return 'General (desde último corte)';
+}
+
+function invSlugifyPart(value) {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32) || 'general';
+}
+
+function invExportFileBase() {
+  const branchSlug = INV_BRANCH === 'all' ? 'global' : invSlugifyPart(invSelectedBranchLabel());
+  const typeSlug = INV_TYPE_FILTER === 'supply' ? 'insumos' : INV_TYPE_FILTER === 'product' ? 'productos' : 'todos';
+  const periodSlug = INV_PERIOD === 'custom' && INV_START_DATE && INV_END_DATE
+    ? `${INV_START_DATE}_a_${INV_END_DATE}`
+    : invSlugifyPart(INV_PERIOD || 'general');
+  const datePart = new Date().toISOString().slice(0, 10);
+  return `inventario_${branchSlug}_${typeSlug}_${periodSlug}_${datePart}`;
+}
+
+function invFilterExportData(data, { onlyDiff = false } = {}) {
+  const rawSummary = Array.isArray(data?.summary) ? data.summary : [];
+  const rawMovements = Array.isArray(data?.movements) ? data.movements : [];
+  const q = String(INV_SEARCH || '').trim().toLowerCase();
+
+  let summary = rawSummary.filter((r) => {
+    const typeOk = INV_TYPE_FILTER === 'all'
+      || (INV_TYPE_FILTER === 'supply' ? r.item_type === 'supply' : r.item_type !== 'supply');
+    const searchOk = !q
+      || String(r.product_name || '').toLowerCase().includes(q)
+      || String(r.supply_category || '').toLowerCase().includes(q);
+    const diffOk = !onlyDiff || (r.diferencia !== null && r.diferencia !== undefined && Number(r.diferencia) !== 0);
+    return typeOk && searchOk && diffOk;
+  });
+
+  summary.sort(compareInvRows);
+
+  const hasRowSubsetFilter = INV_TYPE_FILTER !== 'all' || Boolean(q) || Boolean(onlyDiff);
+  let movements = rawMovements;
+  if (hasRowSubsetFilter) {
+    const allowedIds = new Set(summary.map((r) => Number(r.product_id)));
+    movements = rawMovements.filter((m) => allowedIds.has(Number(m.product_id)));
+  }
+
+  return { summary, movements };
+}
+
+function renderInvExportFiltersSummary() {
+  const box = $('#invExportFiltersSummary');
+  if (!box) return;
+  const chips = [
+    `<span class="inv-export-filter-chip"><i class="ph-bold ph-storefront"></i> ${esc(invSelectedBranchLabel())}</span>`,
+    `<span class="inv-export-filter-chip"><i class="ph-bold ph-funnel"></i> ${esc(invTypeFilterLabel())}</span>`,
+    `<span class="inv-export-filter-chip"><i class="ph-bold ph-calendar-blank"></i> ${esc(invPeriodFilterLabel())}</span>`,
+  ];
+  if (INV_SEARCH) {
+    chips.push(`<span class="inv-export-filter-chip"><i class="ph-bold ph-magnifying-glass"></i> "${esc(INV_SEARCH)}"</span>`);
+  }
+  box.innerHTML = chips.join('');
+}
+
+async function fetchInvExportData() {
+  const params = new URLSearchParams();
+  if (INV_PERIOD !== 'all') params.set('period', INV_PERIOD);
+  if (INV_PERIOD === 'custom' && INV_START_DATE && INV_END_DATE) {
+    params.set('startDate', INV_START_DATE);
+    params.set('endDate', INV_END_DATE);
+  }
+  params.set('branch', INV_BRANCH);
+  const exportPath = params.toString() ? `/api/inventory/export?${params.toString()}` : '/api/inventory/export';
+  return api(exportPath);
+}
+
+/* ── Botón directo de PDF en el toolbar (respeta filtros seleccionados) ── */
+$('#invPdfBtn')?.addEventListener('click', async () => {
+  const btn = $('#invPdfBtn');
+  if (btn) btn.disabled = true;
+  try {
+    const data = await fetchInvExportData();
+    const { summary, movements } = invFilterExportData(data, { onlyDiff: false });
+    if (!summary.length) {
+      toast('No hay artículos con los filtros actuales para generar el PDF', true);
+      return;
+    }
+    exportInvPDF(summary, movements, { includeSummary: true, includeMovements: false, onlyDiff: false });
+  } catch (err) {
+    toast(err.message || 'Error al generar el PDF de inventario', true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
 /* ── Modal: Exportar ── */
-$('#invExportBtn')?.addEventListener('click', () => openModal('invExportModal'));
+$('#invExportBtn')?.addEventListener('click', () => {
+  renderInvExportFiltersSummary();
+  openModal('invExportModal');
+});
 $('#invExportCancel')?.addEventListener('click', () => closeModal('invExportModal'));
 
 $('#invExportFormat')?.querySelectorAll('button').forEach((btn) => {
@@ -17991,32 +18537,31 @@ $('#invExpOnlyDiff')?.addEventListener('change', (e) => {
 $('#invExportRun')?.addEventListener('click', async () => {
   const includeOnlyDiff = Boolean($('#invExpOnlyDiff')?.checked);
   const includeSummary = Boolean($('#invExpSummary')?.checked) || includeOnlyDiff;
-  const includeMovements = $('#invExpMovements').checked;
+  const includeMovements = Boolean($('#invExpMovements')?.checked);
   const onlyDiff = includeOnlyDiff;
   if (!includeSummary && !includeMovements) { toast('Elige al menos una sección', true); return; }
 
+  const runBtn = $('#invExportRun');
+  if (runBtn) runBtn.disabled = true;
   try {
-    const params = new URLSearchParams();
-    if (INV_PERIOD !== 'all') params.set('period', INV_PERIOD);
-    if (INV_PERIOD === 'custom' && INV_START_DATE && INV_END_DATE) {
-      params.set('startDate', INV_START_DATE);
-      params.set('endDate', INV_END_DATE);
+    const data = await fetchInvExportData();
+    const { summary, movements } = invFilterExportData(data, { onlyDiff });
+
+    if (includeSummary && !summary.length && (!includeMovements || !movements.length)) {
+      toast('No hay artículos que coincidan con los filtros seleccionados', true);
+      return;
     }
-    params.set('branch', INV_BRANCH);
-    const exportPath = params.toString() ? `/api/inventory/export?${params.toString()}` : '/api/inventory/export';
-    const data = await api(exportPath);
-    let summary = data.summary || [];
-    const movements = data.movements || [];
-    if (onlyDiff) summary = summary.filter((r) => r.diferencia !== null && r.diferencia !== 0);
 
     if (INV_EXPORT_FMT === 'csv') {
-      exportInvCSV(summary, movements, { includeSummary, includeMovements });
+      exportInvCSV(summary, movements, { includeSummary, includeMovements, onlyDiff });
     } else {
-      exportInvPDF(summary, movements, { includeSummary, includeMovements });
+      exportInvPDF(summary, movements, { includeSummary, includeMovements, onlyDiff });
     }
     closeModal('invExportModal');
   } catch (err) {
     toast(err.message || 'Error al exportar', true);
+  } finally {
+    if (runBtn) runBtn.disabled = false;
   }
 });
 
@@ -18031,12 +18576,21 @@ function exportInvCSV(summary, movements, opts) {
   const now = fmtBusinessDateTime();
 
   if (opts.includeSummary) {
-    lines.push(`Reporte de Inventario — ${now}`);
+    lines.push(csvEscape(`Reporte de Inventario — ${now}`));
+    lines.push([
+      `Sucursal: ${invSelectedBranchLabel()}`,
+      `Tipo: ${invTypeFilterLabel()}`,
+      `Periodo: ${invPeriodFilterLabel()}`,
+      INV_SEARCH ? `Búsqueda: ${INV_SEARCH}` : '',
+      opts.onlyDiff ? 'Solo con diferencia' : '',
+    ].filter(Boolean).map(csvEscape).join(','));
     lines.push('');
-    lines.push(['Producto','Unidad','Inv. Inicial','Entradas','Compras','Traslados','Mermas','Ventas','Físico Sistema','Físico Real','Diferencia'].map(csvEscape).join(','));
+    lines.push(['Artículo','Tipo','Unidad','Inv. Inicial','Entradas','Compras','Traslados','Mermas','Ventas / Consumo','Físico Sistema','Físico Real','Diferencia'].map(csvEscape).join(','));
     for (const r of summary) {
       lines.push([
-        r.product_name, r.unit ?? 'pcs',
+        r.product_name,
+        r.item_type === 'supply' ? 'Insumo' : 'Producto',
+        r.unit ?? 'pcs',
         r.initial_stock, r.entradas, r.compras || 0, r.traslados || 0, r.mermas, r.ventas,
         r.fisico_sistema, r.fisico_real ?? '', r.diferencia ?? '',
       ].map(csvEscape).join(','));
@@ -18046,10 +18600,10 @@ function exportInvCSV(summary, movements, opts) {
 
   if (opts.includeMovements) {
     lines.push('Detalle de Movimientos');
-    lines.push(['Producto','Tipo','Cantidad','Notas','Usuario','Fecha'].map(csvEscape).join(','));
+    lines.push(['Producto','Tipo','Sucursal','Cantidad','Notas','Usuario','Fecha'].map(csvEscape).join(','));
     for (const m of movements) {
       lines.push([
-        m.product_name, m.source_type === 'purchase' ? 'compra' : m.type, m.quantity, m.notes || '', m.created_by || '', m.created_at,
+        m.product_name, m.source_type === 'purchase' ? 'compra' : m.type, m.branch_name || '', m.quantity, m.notes || '', m.created_by || '', m.created_at,
       ].map(csvEscape).join(','));
     }
   }
@@ -18059,76 +18613,219 @@ function exportInvCSV(summary, movements, opts) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `inventario-${new Date().toISOString().slice(0,10)}.csv`;
+  a.download = `${invExportFileBase()}.csv`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 3000);
+  toast(`CSV descargado — ${summary.length} artículo${summary.length !== 1 ? 's' : ''}`);
 }
 
-function exportInvPDF(summary, movements, opts) {
+function exportInvPDF(summary, movements, opts = {}) {
+  if (!globalThis.jspdf?.jsPDF) {
+    toast('No se pudo preparar el archivo PDF', true);
+    return;
+  }
   const now = fmtBusinessDateTime();
-  const biz = ME?.tenant?.business_name || 'ChatBotPro';
+  const biz = ME?.tenant?.businessName || ME?.tenant?.business_name || SETTINGS?.business_name || 'Negocio';
+  const branchLabel = invSelectedBranchLabel();
+  const typeLabel = invTypeFilterLabel();
+  const periodLabel = invPeriodFilterLabel();
 
-  const summaryHTML = opts.includeSummary ? `
-    <h2>Resumen de Inventario</h2>
-    <table>
-      <thead><tr>
-        <th>Producto</th><th>Unidad</th><th>Ini.</th><th>Entradas</th><th>Compras</th><th>Traslados</th>
-        <th>Mermas</th><th>Ventas</th><th>F. Sistema</th><th>F. Real</th><th>Diferencia</th>
-      </tr></thead>
-      <tbody>${summary.map((r) => {
-        const diffClass = r.diferencia < 0 ? 'neg' : r.diferencia > 0 ? 'pos' : '';
-        return `<tr>
-          <td>${r.product_name}</td>
-          <td>${r.unit ?? 'pcs'}</td>
-          <td>${r.initial_stock}</td>
-          <td>${r.entradas}</td>
-          <td>${r.compras || 0}</td>
-          <td>${r.traslados || 0}</td>
-          <td>${r.mermas}</td>
-          <td>${r.ventas}</td>
-          <td><b>${r.fisico_sistema}</b></td>
-          <td>${r.fisico_real ?? '—'}</td>
-          <td class="${diffClass}">${r.diferencia !== null ? r.diferencia : '—'}</td>
-        </tr>`;
-      }).join('')}</tbody>
-    </table>` : '';
+  const doc = new globalThis.jspdf.jsPDF({ orientation: 'landscape', unit: 'mm', format: 'letter' });
+  const pageW = doc.internal.pageSize.getWidth();
+  const marginX = 12;
 
-  const movHTML = opts.includeMovements ? `
-    <h2 style="margin-top:28px">Detalle de Movimientos</h2>
-    <table>
-      <thead><tr><th>Producto</th><th>Tipo</th><th>Cantidad</th><th>Notas</th><th>Usuario</th><th>Fecha</th></tr></thead>
-      <tbody>${movements.map((m) => `<tr>
-        <td>${m.product_name}</td>
-        <td style="color:${m.type === 'entrada' ? '#16a34a' : '#dc2626'}">${m.source_type === 'purchase' ? 'compra' : m.type}</td>
-        <td>${m.quantity}</td>
-        <td>${m.notes || '—'}</td>
-        <td>${m.created_by || '—'}</td>
-        <td>${m.created_at}</td>
-      </tr>`).join('')}</tbody>
-    </table>` : '';
+  /* Encabezado */
+  doc.setFontSize(15);
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'bold');
+  doc.text(String(biz), marginX, 14);
 
-  const win = window.open('', '_blank', 'width=1050,height=780');
-  win.document.write(`<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"/>
-    <title>Inventario — ${biz}</title>
-    <style>
-      body{font-family:Arial,sans-serif;font-size:12px;padding:20px;color:#111}
-      h1{font-size:16px;margin:0 0 4px}
-      .sub{font-size:11px;color:#666;margin-bottom:18px}
-      h2{font-size:13px;margin:0 0 8px;border-bottom:1px solid #ddd;padding-bottom:4px}
-      table{width:100%;border-collapse:collapse;margin-bottom:12px}
-      th{background:#f1f5f9;text-align:left;padding:5px 7px;font-size:11px;border-bottom:2px solid #cbd5e1}
-      td{padding:4px 7px;border-bottom:1px solid #e8ecf3;font-size:11px}
-      tr:nth-child(even) td{background:#f9fafb}
-      .neg{color:#dc2626;font-weight:bold}
-      .pos{color:#16a34a;font-weight:bold}
-      @media print{button{display:none}}
-    </style></head><body>
-    <h1>Inventario — ${biz}</h1>
-    <div class="sub">Generado: ${now}</div>
-    ${summaryHTML}${movHTML}
-    <script>window.onload=()=>{window.print();}<\/script>
-  </body></html>`);
-  win.document.close();
+  doc.setFontSize(11);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(22, 163, 74);
+  doc.text('Reporte de Inventario', marginX, 20);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(71, 85, 105);
+  const filterMeta = [
+    `Sucursal: ${branchLabel}`,
+    `Tipo: ${typeLabel}`,
+    `Periodo: ${periodLabel}`,
+  ];
+  if (INV_SEARCH) filterMeta.push(`Búsqueda: "${INV_SEARCH}"`);
+  if (opts.onlyDiff) filterMeta.push('Solo con diferencia');
+  doc.text(filterMeta.join('   |   '), marginX, 25.5);
+  doc.text(`Generado: ${now}   |   Artículos en reporte: ${summary.length}`, marginX, 30);
+
+  let cursorY = 34;
+
+  /* Resumen KPI */
+  if (opts.includeSummary) {
+    const totals = summary.reduce((acc, r) => {
+      acc.initial += Number(r.initial_stock || 0);
+      acc.entradas += Number(r.entradas || 0);
+      acc.compras += Number(r.compras || 0);
+      acc.traslados += Number(r.traslados || 0);
+      acc.mermas += Number(r.mermas || 0);
+      acc.ventas += Number(r.ventas || 0);
+      acc.sistema += Number(r.fisico_sistema || 0);
+      if (r.diferencia !== null && r.diferencia !== undefined && Number(r.diferencia) !== 0) {
+        acc.withDiff += 1;
+      }
+      return acc;
+    }, { initial: 0, entradas: 0, compras: 0, traslados: 0, mermas: 0, ventas: 0, sistema: 0, withDiff: 0 });
+
+    const kpis = [
+      { label: 'Artículos', val: String(summary.length) },
+      { label: 'Inv. Inicial', val: invFmt(totals.initial) },
+      { label: 'Entradas + Compras', val: invFmt(totals.entradas + totals.compras) },
+      { label: 'Mermas / Ventas', val: `${invFmt(totals.mermas)} / ${invFmt(totals.ventas)}` },
+      { label: 'Físico Sistema', val: `${invFmt(totals.sistema)} (${totals.withDiff} dif.)` },
+    ];
+    const gap = 3;
+    const cardW = (pageW - marginX * 2 - gap * (kpis.length - 1)) / kpis.length;
+    kpis.forEach((k, idx) => {
+      const x = marginX + idx * (cardW + gap);
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(226, 232, 240);
+      doc.roundedRect(x, cursorY, cardW, 13, 2, 2, 'FD');
+      doc.setFontSize(7.2);
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(100, 116, 139);
+      doc.text(k.label, x + 3, cursorY + 4.8);
+      doc.setFontSize(10);
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(15, 23, 42);
+      doc.text(String(k.val), x + 3, cursorY + 10.4);
+    });
+    cursorY += 17;
+
+    doc.autoTable({
+      startY: cursorY,
+      theme: 'striped',
+      head: [[
+        'Artículo', 'Tipo', 'Und.', 'Inv. Ini.', 'Entradas', 'Compras',
+        'Traslados', 'Mermas', 'Ventas / Cons.', 'F. Sistema', 'F. Real', 'Diferencia',
+      ]],
+      body: summary.map((r) => [
+        String(r.product_name || ''),
+        r.item_type === 'supply' ? 'Insumo' : 'Producto',
+        String(r.unit || 'pcs'),
+        invFmt(r.initial_stock),
+        invFmt(r.entradas),
+        invFmt(r.compras || 0),
+        `${Number(r.traslados || 0) > 0 ? '+' : ''}${invFmt(r.traslados || 0)}`,
+        invFmt(r.mermas),
+        invFmt(r.ventas),
+        invFmt(r.fisico_sistema),
+        r.fisico_real !== null && r.fisico_real !== undefined ? invFmt(r.fisico_real) : 'Sin conteo',
+        r.diferencia !== null && r.diferencia !== undefined
+          ? `${Number(r.diferencia) > 0 ? '+' : ''}${invFmt(r.diferencia)}`
+          : '—',
+      ]),
+      foot: [[
+        `TOTAL (${summary.length})`, '', '',
+        invFmt(totals.initial),
+        invFmt(totals.entradas),
+        invFmt(totals.compras),
+        `${totals.traslados > 0 ? '+' : ''}${invFmt(totals.traslados)}`,
+        invFmt(totals.mermas),
+        invFmt(totals.ventas),
+        invFmt(totals.sistema),
+        '',
+        totals.withDiff ? `${totals.withDiff} con dif.` : '0 dif.',
+      ]],
+      styles: { fontSize: 7.5, cellPadding: 2, overflow: 'linebreak', textColor: [30, 41, 59] },
+      headStyles: { fillColor: [22, 163, 74], textColor: 255, fontStyle: 'bold' },
+      footStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold' },
+      alternateRowStyles: { fillColor: [248, 250, 252] },
+      columnStyles: {
+        0: { cellWidth: 58 },
+        1: { cellWidth: 18 },
+        2: { cellWidth: 13 },
+        3: { halign: 'right' },
+        4: { halign: 'right' },
+        5: { halign: 'right' },
+        6: { halign: 'right' },
+        7: { halign: 'right' },
+        8: { halign: 'right' },
+        9: { halign: 'right', fontStyle: 'bold' },
+        10: { halign: 'right' },
+        11: { halign: 'right', fontStyle: 'bold' },
+      },
+      didParseCell(data) {
+        if (data.section === 'body' && data.column.index === 11) {
+          const row = summary[data.row.index];
+          if (row && row.diferencia !== null && row.diferencia !== undefined) {
+            const diffNum = Number(row.diferencia);
+            if (diffNum < 0) data.cell.styles.textColor = [220, 38, 38];
+            else if (diffNum > 0) data.cell.styles.textColor = [22, 163, 74];
+          }
+        }
+      },
+      margin: { left: marginX, right: marginX, bottom: 13 },
+    });
+    cursorY = (doc.lastAutoTable?.finalY || cursorY) + 8;
+  }
+
+  if (opts.includeMovements) {
+    if (cursorY > doc.internal.pageSize.getHeight() - 35) {
+      doc.addPage();
+      cursorY = 16;
+    }
+    doc.setFontSize(10.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
+    doc.text(`Detalle de movimientos (${movements.length})`, marginX, cursorY);
+    cursorY += 4;
+
+    doc.autoTable({
+      startY: cursorY,
+      theme: 'striped',
+      head: [['Fecha', 'Artículo', 'Tipo', 'Sucursal', 'Cantidad', 'Usuario', 'Notas']],
+      body: movements.length
+        ? movements.map((m) => [
+            String(m.created_at || ''),
+            String(m.product_name || ''),
+            m.source_type === 'purchase' ? 'Compra' : m.type === 'entrada' ? 'Entrada' : 'Merma',
+            String(m.branch_name || '—'),
+            invFmt(m.quantity),
+            String(m.created_by || '—'),
+            String(m.notes || '—'),
+          ])
+        : [['—', 'Sin movimientos en este filtro', '—', '—', '—', '—', '—']],
+      styles: { fontSize: 7.5, cellPadding: 2, overflow: 'linebreak', textColor: [30, 41, 59] },
+      headStyles: { fillColor: [30, 41, 59], textColor: 255, fontStyle: 'bold' },
+      alternateRowStyles: { fillColor: [248, 250, 252] },
+      columnStyles: {
+        4: { halign: 'right', fontStyle: 'bold' },
+      },
+      margin: { left: marginX, right: marginX, bottom: 13 },
+    });
+  }
+
+  const pages = doc.internal.getNumberOfPages();
+  for (let page = 1; page <= pages; page += 1) {
+    doc.setPage(page);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      `${biz} · Inventario (${branchLabel})`,
+      marginX,
+      doc.internal.pageSize.getHeight() - 6
+    );
+    doc.text(
+      `Página ${page} de ${pages}`,
+      pageW - marginX,
+      doc.internal.pageSize.getHeight() - 6,
+      { align: 'right' }
+    );
+  }
+
+  doc.save(`${invExportFileBase()}.pdf`);
+  toast(`PDF descargado — ${summary.length} artículo${summary.length !== 1 ? 's' : ''}`);
 }
 
 /* ── helpers para abrir/cerrar modales ── */

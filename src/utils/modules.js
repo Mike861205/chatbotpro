@@ -2,9 +2,9 @@ const PAID_MODULES = new Set(['empleados']);
 
 const ALL_MODULES = Object.freeze([
   ['dashboard', 'Dashboard'], ['pedidos', 'Pedidos'], ['clientes', 'Clientes'],
-  ['pos', 'Punto de venta'], ['gastos', 'Gastos'], ['ventas', 'Ventas'], ['facturacion', 'Facturacion MX'],
+  ['pos', 'Punto de venta'], ['gastos', 'Gastos'], ['ventas', 'Ventas'], ['ventas-productos', 'Ventas por producto'], ['facturacion', 'Facturacion MX'],
   ['cfdi', 'CFDI emitidos'], ['cancelaciones', 'Cancelaciones'], ['cortes', 'Cortes'],
-  ['kds', 'Pantallas KDS'], ['productos', 'Productos'], ['promociones', 'Promociones'], ['costos', 'Costo de ventas'],
+  ['kds', 'Pantallas KDS'], ['productos', 'Productos'], ['insumos', 'Insumos'], ['promociones', 'Promociones'], ['costos', 'Costo de ventas'],
   ['inventarios', 'Inventarios'], ['stock-sucursales', 'Stock por sucursal'],
   ['compras', 'Compras'], ['empleados', 'Productividad'], ['checador', 'Reloj checador'],
   ['chatbot', 'Mi chatbot'], ['whatsapp', 'WhatsApp'], ['whatsapp-bot', 'WhatsApp Bot'],

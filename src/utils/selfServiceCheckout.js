@@ -1,6 +1,7 @@
 const { decrypt } = require('./crypto');
 const { itemsCost, preciseCost } = require('./costing');
 const { applyBranchSaleStock } = require('./branchStock');
+const { attachStockDeductionsToItems } = require('./recipes');
 
 function parseItems(value) {
   try {
@@ -25,7 +26,7 @@ async function attachCosts(t, inputItems) {
   if (!ids.length) return items;
   const rows = await t.all('SELECT id,COALESCE(unit_cost,0)::float AS unit_cost FROM {s}.products WHERE id=ANY($1::int[])', [ids]);
   const costs = new Map(rows.map((row) => [Number(row.id), preciseCost(row.unit_cost)]));
-  return items.map((item) => {
+  const costed = items.map((item) => {
     const qty = Math.max(0, Number(item?.qty || item?.quantity || 0));
     const existing = Number(item?.unitCost ?? item?.unit_cost);
     const unitCost = Number.isFinite(existing) && existing >= 0
@@ -33,6 +34,7 @@ async function attachCosts(t, inputItems) {
       : (costs.get(Number(item?.id || item?.product_id || 0)) || 0);
     return { ...item, unitCost, lineCost: preciseCost(unitCost * qty) };
   });
+  return attachStockDeductionsToItems(t, costed);
 }
 
 function saleFromResult(result) {

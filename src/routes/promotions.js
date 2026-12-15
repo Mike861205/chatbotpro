@@ -84,9 +84,9 @@ router.get('/', async (req, res, next) => {
     const [promotions, products, categories, usageRows] = await Promise.all([
       listPromotions(req.tdb),
       req.tdb.all(`SELECT p.id,p.category_id,p.name,p.price::float AS price,p.active,c.name AS category_name
-        FROM {s}.products p LEFT JOIN {s}.categories c ON c.id=p.category_id ORDER BY c.sort,c.name,p.name`),
+        FROM {s}.products p LEFT JOIN {s}.categories c ON c.id=p.category_id WHERE COALESCE(p.item_type,'product')='product' ORDER BY c.sort,c.name,p.name`),
       req.tdb.all(`SELECT c.id,c.name,c.sort,count(p.id)::int AS product_count
-        FROM {s}.categories c LEFT JOIN {s}.products p ON p.category_id=c.id
+        FROM {s}.categories c LEFT JOIN {s}.products p ON p.category_id=c.id AND COALESCE(p.item_type,'product')='product'
         GROUP BY c.id ORDER BY c.sort,c.name`),
       req.tdb.all(`
         SELECT (line.item->'promotion'->>'id')::int AS promotion_id,

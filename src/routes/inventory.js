@@ -1,8 +1,17 @@
 const express = require('express');
 const { requireAuth, requireOwner, requireModules } = require('../middleware/auth');
-const { ensureCostingSchema, preciseCost } = require('../utils/costing');
+const { ensureCostingSchema, preciseCost, computeWeightedAverageCost, recordCostLedgerEntry } = require('../utils/costing');
 const { ensurePurchasingSchema } = require('../utils/purchasing');
 const { ensureBranchStockSchema, initializeBranchStock } = require('../utils/branchStock');
+const {
+  ensureSupplyRecipeSchema,
+  activeInventoryProductWhere,
+  productDisplayUnit,
+  normalizeSupplyCategory,
+  loadRecipeGraph,
+  expandSaleItemsWithGraph,
+  recalculateAffectedRecipeCosts,
+} = require('../utils/recipes');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -13,6 +22,7 @@ router.use(async (req, res, next) => {
     await ensureCostingSchema(req.tdb);
     await ensurePurchasingSchema(req.tdb);
     await ensureBranchStockSchema(req.tdb);
+    await ensureSupplyRecipeSchema(req.tdb);
     await initializeBranchStock(req.tdb, req.user?.username || 'system');
     next();
   } catch (error) {
@@ -31,24 +41,29 @@ function safe(v, max = 300) {
 }
 
 async function currentProductStock(t, productId) {
+  const branchStock = await t.get(
+    `SELECT COUNT(*)::int AS locations, COALESCE(SUM(GREATEST(quantity, 0)), 0)::float AS quantity
+     FROM {s}.branch_inventory WHERE product_id = $1`,
+    [productId]
+  );
+  if (Number(branchStock?.locations || 0) > 0) return Math.max(0, n(branchStock.quantity));
   const item = await t.get('SELECT COALESCE(initial_stock, 0)::float AS initial_stock FROM {s}.inventory_items WHERE product_id = $1', [productId]);
   const movements = await t.all(
     `SELECT type, COALESCE(SUM(quantity), 0)::float AS quantity
      FROM {s}.inventory_movements WHERE product_id = $1 GROUP BY type`,
     [productId]
   );
-  const orders = await t.all(`SELECT items FROM {s}.orders WHERE status != 'cancelado'`);
+  const [orders, recipeGraph] = await Promise.all([
+    t.all(`SELECT items FROM {s}.orders WHERE status != 'cancelado'`),
+    loadRecipeGraph(t),
+  ]);
   let stock = Number(item?.initial_stock || 0);
   for (const movement of movements) {
     stock += movement.type === 'entrada' ? Number(movement.quantity || 0) : -Number(movement.quantity || 0);
   }
   for (const order of orders) {
-    let items = [];
-    try { items = JSON.parse(order.items || '[]'); } catch {}
-    if (!Array.isArray(items)) continue;
-    for (const row of items) {
-      if (Number(row?.id || row?.product_id || 0) === productId) stock -= Number(row?.qty || row?.quantity || 0);
-    }
+    const deltas = expandSaleItemsWithGraph(recipeGraph, order.items);
+    if (deltas.has(productId)) stock -= Number(deltas.get(productId) || 0);
   }
   return Math.max(0, n(stock));
 }
@@ -118,7 +133,7 @@ const EMPTY_RANGE = Object.freeze({ from: null, to: null });
  * Only counts non-cancelled orders; since chatbot→POS import just updates
  * the same row (channel changes to 'pos'), there is no duplication.
  */
-async function buildSalesMap(t, range, baselineMap, branchId = 0) {
+async function buildSalesMap(t, range, baselineMap, branchId = 0, preloadedRecipeGraph = null) {
   const safeRange = range && typeof range === 'object' ? range : EMPTY_RANGE;
   let sql = `SELECT items FROM {s}.orders WHERE status != 'cancelado'`;
   if (baselineMap) {
@@ -133,22 +148,20 @@ async function buildSalesMap(t, range, baselineMap, branchId = 0) {
     params.push(Number(branchId));
     sql += ` AND COALESCE(service_branch_id,pickup_branch_id) = $${params.length}`;
   }
-  const orders = await t.all(sql, params);
+  const [orders, recipeGraph] = await Promise.all([
+    t.all(sql, params),
+    preloadedRecipeGraph ? Promise.resolve(preloadedRecipeGraph) : loadRecipeGraph(t),
+  ]);
   const map = new Map();
   for (const o of orders) {
     const orderCreatedAt = o.created_at ? new Date(o.created_at) : null;
-    let items;
-    try { items = JSON.parse(o.items || '[]'); } catch { continue; }
-    if (!Array.isArray(items)) continue;
-    for (const it of items) {
-      const pid = Number(it.id || it.product_id || 0);
+    for (const [pid, qty] of expandSaleItemsWithGraph(recipeGraph, o.items)) {
       if (!pid) continue;
       if (baselineMap && orderCreatedAt) {
         const baseAt = baselineMap.get(pid);
         if (baseAt && orderCreatedAt < baseAt) continue;
       }
-      const qty = n(it.qty || it.quantity || 0);
-      map.set(pid, (map.get(pid) || 0) + qty);
+      map.set(pid, n((map.get(pid) || 0) + qty));
     }
   }
   return map;
@@ -203,11 +216,16 @@ function calcRow(product, invItem, mots, salesMap, lastCount, scope = {}) {
   const fisico_sistema = scope.systemStock === undefined ? calculatedStock : n(scope.systemStock);
   const fisico_real = lastCount ? n(lastCount.physical_qty) : null;
   const diferencia = fisico_real !== null ? Number((fisico_real - fisico_sistema).toFixed(4)) : null;
+  const itemType = product.item_type === 'supply' ? 'supply' : 'product';
   return {
     product_id: product.id,
+    item_type: itemType,
+    supply_category: itemType === 'supply' ? normalizeSupplyCategory(product.supply_category) : '',
+    has_recipe: Boolean(scope.hasRecipe),
+    recipe_count: Number(scope.recipeCount || 0),
     product_name: product.grocery_presentation && !String(product.name).toLocaleLowerCase('es').includes(String(product.grocery_presentation).toLocaleLowerCase('es'))
       ? `${product.name} · ${product.grocery_presentation}` : product.name,
-    unit: invItem?.unit || (product.grocery_unit === 'kg' ? 'kg' : product.grocery_unit === 'liter' ? 'L' : 'pcs'),
+    unit: itemType === 'supply' ? productDisplayUnit(product) : (invItem?.unit || productDisplayUnit(product)),
     initial_stock: initial,
     entradas,
     compras,
@@ -237,8 +255,8 @@ router.get('/', async (req, res, next) => {
     if (branchId) { movParams.push(branchId); movQuery += ` AND branch_id = $${movParams.length}`; }
     movQuery += ` ORDER BY created_at DESC`;
     const countBranchClause = branchId ? 'WHERE branch_id=$1' : 'WHERE branch_id IS NULL';
-    const [products, items, movements, counts, globalBaseline, branches, branchStocks, transfers] = await Promise.all([
-      t.all(`SELECT id, name, grocery_presentation, grocery_unit FROM {s}.products WHERE (active = 1 OR pos_active = 1) ORDER BY name`),
+    const [products, items, movements, counts, globalBaseline, branches, branchStocks, transfers, recipeGraph] = await Promise.all([
+      t.all(`SELECT id, name, COALESCE(item_type,'product') AS item_type, COALESCE(supply_category,'') AS supply_category, COALESCE(stock_unit,'pcs') AS stock_unit, grocery_presentation, grocery_unit FROM {s}.products WHERE ${activeInventoryProductWhere()} ORDER BY name`),
       t.all(`SELECT * FROM {s}.inventory_items`),
       t.all(movQuery, movParams),
       t.all(
@@ -253,6 +271,7 @@ router.get('/', async (req, res, next) => {
         FROM {s}.inventory_transfer_items iti JOIN {s}.inventory_transfers it ON it.id=iti.transfer_id
         WHERE it.status='completed' ${range.from && range.to ? 'AND it.completed_at >= $2::timestamptz AND it.completed_at <= $3::timestamptz' : ''}
         AND (it.to_branch_id=$1 OR it.from_branch_id=$1)`, range.from && range.to ? [branchId, range.from, range.to] : [branchId]) : [],
+      loadRecipeGraph(t),
     ]);
 
     const baselineMap = new Map();
@@ -269,7 +288,7 @@ router.get('/', async (req, res, next) => {
       .filter((row) => row.baseline_started_at)
       .map((row) => [Number(row.product_id), new Date(row.baseline_started_at)]));
     const activeBaselineMap = range.period === 'all' ? (branchId ? branchBaselineMap : baselineMap) : null;
-    const salesMap = await buildSalesMap(t, range, activeBaselineMap, branchId);
+    const salesMap = await buildSalesMap(t, range, activeBaselineMap, branchId, recipeGraph);
     const itemMap = new Map(items.map((i) => [i.product_id, i]));
     const countMap = new Map(counts.map((c) => [c.product_id, c]));
     const movMap = buildMovementMap(movements, activeBaselineMap);
@@ -283,11 +302,12 @@ router.get('/', async (req, res, next) => {
       transferMap.set(productId, n((transferMap.get(productId) || 0) + n(row.net)));
     }
 
-    const rows = products.map((p) =>
-      calcRow(p, itemMap.get(p.id), movMap.get(p.id), salesMap, countMap.get(p.id), branchId
-        ? { initialStock: branchStockMap.get(p.id)?.initial_quantity || 0, systemStock: branchStockMap.get(p.id)?.quantity || 0, transfers: transferMap.get(p.id) || 0 }
-        : { systemStock: globalStockMap.get(p.id) || 0, transfers: 0 })
-    );
+    const rows = products.map((p) => {
+      const recipeEdges = recipeGraph.get(Number(p.id)) || [];
+      return calcRow(p, itemMap.get(p.id), movMap.get(p.id), salesMap, countMap.get(p.id), branchId
+        ? { initialStock: branchStockMap.get(p.id)?.initial_quantity || 0, systemStock: branchStockMap.get(p.id)?.quantity || 0, transfers: transferMap.get(p.id) || 0, hasRecipe: recipeEdges.length > 0, recipeCount: recipeEdges.length }
+        : { systemStock: globalStockMap.get(p.id) || 0, transfers: 0, hasRecipe: recipeEdges.length > 0, recipeCount: recipeEdges.length });
+    });
     res.json({
       rows,
       branches: branches.map((row) => ({ id: Number(row.id), name: row.name, active: Number(row.active) })),
@@ -445,8 +465,8 @@ router.post('/items', async (req, res, next) => {
       if (!branchId) throw Object.assign(new Error('Configura una sucursal antes de asignar inventario'), { statusCode: 400 });
       const branch = await tx.get('SELECT id,name FROM {s}.branches WHERE id=$1 AND active=1', [branchId]);
       if (!branch) throw Object.assign(new Error('Sucursal no disponible'), { statusCode: 400 });
-      const product = await tx.get('SELECT grocery_unit FROM {s}.products WHERE id=$1', [pid]);
-      const stockUnit = safe(unit || (product?.grocery_unit === 'kg' ? 'kg' : product?.grocery_unit === 'liter' ? 'L' : 'pcs'), 30);
+      const product = await tx.get('SELECT item_type, stock_unit, grocery_unit FROM {s}.products WHERE id=$1', [pid]);
+      const stockUnit = safe(unit || productDisplayUnit(product), 30);
       let branchStock = await tx.get('SELECT quantity::float AS quantity,initial_quantity::float AS initial_quantity FROM {s}.branch_inventory WHERE branch_id=$1 AND product_id=$2 FOR UPDATE', [branchId,pid]);
       if (!branchStock) { await tx.run('INSERT INTO {s}.branch_inventory(branch_id,product_id,quantity,initial_quantity,baseline_started_at) VALUES($1,$2,0,0,now())', [branchId,pid]); branchStock={quantity:0,initial_quantity:0}; }
       const previousInitial = n(branchStock.initial_quantity); const delta = n(stock - previousInitial);
@@ -508,11 +528,43 @@ router.post('/movements', async (req, res, next) => {
         SET quantity=GREATEST(0,{s}.branch_inventory.quantity+$4),updated_at=now()`,
       [branchId,pid,type==='entrada'?qty:0,type==='entrada'?qty:-qty]);
       let weightedCost = preciseCost(product.unit_cost);
+      let affectedRecipeProducts = [];
       if (type === 'entrada') {
-        weightedCost = preciseCost(((currentStock * weightedCost) + (qty * entryCost)) / (currentStock + qty));
+        const cpp = computeWeightedAverageCost({
+          previousStock: currentStock,
+          previousCost: weightedCost,
+          entryQuantity: qty,
+          entryCost,
+        });
+        weightedCost = cpp.newCost;
         await tx.run('UPDATE {s}.products SET unit_cost = $1 WHERE id = $2', [weightedCost, pid]);
+        await recordCostLedgerEntry(tx, {
+          productId: pid,
+          sourceType: 'inventory_entry',
+          referenceId: Number(row.id),
+          referenceLabel: `Entrada manual #${row.id}`,
+          branchId,
+          branchName: branch.name,
+          previousStock: cpp.previousStock,
+          previousCost: cpp.previousCost,
+          entryQuantity: cpp.entryQuantity,
+          entryCost: cpp.entryCost,
+          newStock: cpp.newStock,
+          newCost: cpp.newCost,
+          method: cpp.method,
+          notes: safe(notes) || 'Entrada manual de inventario',
+          actor: req.user?.username || '',
+        });
+        affectedRecipeProducts = await recalculateAffectedRecipeCosts(tx, [pid], [], {
+          referenceId: Number(row.id),
+          referenceLabel: `Entrada manual #${row.id}`,
+          branchId,
+          branchName: branch.name,
+          notes: `Recalculado por entrada de inventario #${row.id}`,
+          actor: req.user?.username || '',
+        });
       }
-      return { row, entryCost, totalCost, weightedCost, branchId, branchName: branch.name };
+      return { row, entryCost, totalCost, weightedCost, affectedRecipeProducts, branchId, branchName: branch.name };
     });
     res.json({
       ok: true,
@@ -521,6 +573,7 @@ router.post('/movements', async (req, res, next) => {
       unit_cost: result.entryCost,
       total_cost: result.totalCost,
       weighted_unit_cost: result.weightedCost,
+      affected_recipe_products: result.affectedRecipeProducts,
       branch_id: result.branchId,
       branch_name: result.branchName,
     });
@@ -661,9 +714,11 @@ router.get('/export', async (req, res, next) => {
     let movSql =
       `SELECT m.id, m.product_id, p.name AS product_name, m.type, m.quantity::float AS quantity,
               m.notes, m.created_by, COALESCE(m.source_type, 'manual') AS source_type,
+              COALESCE(b.name, '') AS branch_name,
               to_char(m.created_at AT TIME ZONE '${req.timezone}', 'DD/MM/YYYY HH24:MI') AS created_at
        FROM {s}.inventory_movements m
        JOIN {s}.products p ON p.id = m.product_id
+       LEFT JOIN {s}.branches b ON b.id = m.branch_id
        WHERE 1=1`;
     const movParams = [];
       if (range.from && range.to) {
@@ -672,8 +727,8 @@ router.get('/export', async (req, res, next) => {
     }
     if (branchId) { movParams.push(branchId); movSql += ` AND m.branch_id=$${movParams.length}`; }
     movSql += ` ORDER BY m.created_at DESC`;
-    const [products, items, movements, allCounts, globalBaseline, branchStocks] = await Promise.all([
-      t.all(`SELECT id, name FROM {s}.products WHERE (active = 1 OR pos_active = 1) ORDER BY name`),
+    const [products, items, movements, allCounts, globalBaseline, branchStocks, recipeGraph, selectedBranchRow] = await Promise.all([
+      t.all(`SELECT id, name, COALESCE(item_type,'product') AS item_type, COALESCE(supply_category,'') AS supply_category, COALESCE(stock_unit,'pcs') AS stock_unit, grocery_presentation, grocery_unit FROM {s}.products WHERE ${activeInventoryProductWhere()} ORDER BY name`),
       t.all(`SELECT * FROM {s}.inventory_items`),
       t.all(movSql, movParams),
       t.all(
@@ -683,6 +738,8 @@ router.get('/export', async (req, res, next) => {
       ),
       getInventoryGlobalBaseline(t),
       t.all('SELECT branch_id,product_id,quantity::float AS quantity,initial_quantity::float AS initial_quantity,baseline_started_at FROM {s}.branch_inventory'),
+      loadRecipeGraph(t),
+      branchId ? t.get('SELECT id, name FROM {s}.branches WHERE id=$1', [branchId]) : Promise.resolve(null),
     ]);
     const baselineMap = new Map();
     if (range.period === 'all') {
@@ -695,7 +752,7 @@ router.get('/export', async (req, res, next) => {
     const scopedStocks=branchStocks.filter((row)=>!branchId||Number(row.branch_id)===branchId);
     const branchBaselineMap=new Map(scopedStocks.filter((row)=>row.baseline_started_at).map((row)=>[Number(row.product_id),new Date(row.baseline_started_at)]));
     const activeBaseline=range.period==='all'?(branchId?branchBaselineMap:baselineMap):null;
-    const salesMap = await buildSalesMap(t, range, activeBaseline,branchId);
+    const salesMap = await buildSalesMap(t, range, activeBaseline, branchId, recipeGraph);
     const itemMap = new Map(items.map((i) => [i.product_id, i]));
     const countMap = new Map(allCounts.map((c) => [c.product_id, c]));
     const movMap = buildMovementMap(movements, activeBaseline);
@@ -713,7 +770,10 @@ router.get('/export', async (req, res, next) => {
         startDate: range.from,
         endDate: range.to,
       },
-      scope: { branch: branchId?String(branchId):'all' },
+      scope: {
+        branch: branchId ? String(branchId) : 'all',
+        branchName: selectedBranchRow?.name || (branchId ? `Sucursal #${branchId}` : 'Global · todas las sucursales'),
+      },
     });
   } catch (err) {
     next(err);

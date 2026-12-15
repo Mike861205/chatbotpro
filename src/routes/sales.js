@@ -7,7 +7,7 @@ const { parseCustomPaymentMethods, isCustomPaymentMethod } = require('../utils/p
 
 const router = express.Router();
 router.use(requireAuth);
-router.use(requireModules('ventas', 'cortes', 'cancelaciones', 'pos'));
+router.use(requireModules('ventas', 'ventas-productos', 'cortes', 'cancelaciones', 'pos'));
 router.use(requireOwner);
 router.use(async (req, res, next) => {
   try {
@@ -723,6 +723,290 @@ router.get('/detail', async (req, res, next) => {
       products,
     });
   } catch (error) {
+    next(error);
+  }
+});
+
+function localIsoDateInTz(tz = TZ, now = new Date()) {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(now);
+    const get = (type) => parts.find((p) => p.type === type)?.value || '';
+    const iso = `${get('year')}-${get('month')}-${get('day')}`;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
+  } catch {}
+  return now.toISOString().slice(0, 10);
+}
+
+function addDaysIso(isoDate, deltaDays) {
+  const dt = new Date(`${isoDate}T12:00:00Z`);
+  dt.setUTCDate(dt.getUTCDate() + deltaDays);
+  return dt.toISOString().slice(0, 10);
+}
+
+function resolveProductSalesPeriod(query = {}, tz = TZ, now = new Date()) {
+  const rawPeriod = String(query.period || 'day').trim().toLowerCase();
+  const period = ['day', 'week', 'month', 'custom'].includes(rawPeriod) ? rawPeriod : 'day';
+  const today = localIsoDateInTz(tz, now);
+
+  if (period === 'custom') {
+    const startDate = parseIsoDate(query.startDate) || today;
+    const endDate = parseIsoDate(query.endDate) || startDate;
+    if (startDate > endDate) {
+      throw Object.assign(new Error('La fecha inicial no puede ser mayor que la fecha final'), { statusCode: 400 });
+    }
+    return { key: 'custom', startDate, endDate };
+  }
+
+  if (period === 'week') {
+    const dt = new Date(`${today}T12:00:00Z`);
+    const day = dt.getUTCDay();
+    const mondayOffset = day === 0 ? -6 : (1 - day);
+    const startDate = addDaysIso(today, mondayOffset);
+    const endDate = addDaysIso(startDate, 6);
+    return { key: 'week', startDate, endDate };
+  }
+
+  if (period === 'month') {
+    const [y, m] = today.split('-').map(Number);
+    const startDate = `${y}-${String(m).padStart(2, '0')}-01`;
+    const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const endDate = `${y}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+    return { key: 'month', startDate, endDate };
+  }
+
+  return { key: 'day', startDate: today, endDate: today };
+}
+
+router.get('/by-product', async (req, res, next) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    const tz = req.timezone || TZ;
+    const period = resolveProductSalesPeriod(req.query, tz);
+    const params = [period.startDate, period.endDate];
+    const branchFilter = branchSql(req.query.branch, params);
+    const categoryFilter = String(req.query.category || 'all').trim();
+
+    const ordersSql = `
+      SELECT o.id, o.items,
+             COALESCE(o.service_branch_id, o.pickup_branch_id, 0) AS branch_id,
+             COALESCE(b.name, NULLIF(o.service_branch_name, ''), NULLIF(o.pickup_branch_name, ''), 'Sin sucursal') AS branch_name,
+             to_char((COALESCE(o.credit_paid_at, o.created_at) AT TIME ZONE '${tz}')::date, 'YYYY-MM-DD') AS sale_date
+      FROM {s}.orders o
+      LEFT JOIN {s}.branches b ON b.id = COALESCE(o.service_branch_id, o.pickup_branch_id)
+      WHERE o.status != 'cancelado'
+        AND COALESCE(o.payment_status, 'paid') = 'paid'
+        AND (COALESCE(o.credit_paid_at, o.created_at) AT TIME ZONE '${tz}')::date BETWEEN $1::date AND $2::date
+        ${branchFilter.orderClause}
+      ORDER BY COALESCE(o.credit_paid_at, o.created_at) ASC, o.id ASC`;
+
+    const [orders, branches, catalogRows, categories] = await Promise.all([
+      req.tdb.all(ordersSql, params),
+      req.tdb.all('SELECT id, name, active FROM {s}.branches ORDER BY active DESC, name ASC'),
+      req.tdb.all(
+        `SELECT p.id, p.name, p.category_id, COALESCE(c.name, 'Sin categoría') AS category_name,
+                COALESCE(p.unit_cost, 0)::float AS unit_cost
+         FROM {s}.products p
+         LEFT JOIN {s}.categories c ON c.id = p.category_id`
+      ),
+      req.tdb.all('SELECT id, name FROM {s}.categories ORDER BY sort ASC, name ASC'),
+    ]);
+
+    const catalogMap = new Map(catalogRows.map((row) => [Number(row.id), row]));
+    const productMap = new Map();
+    const branchSummaryMap = new Map();
+    const matchedOrderIds = new Set();
+
+    for (const order of orders) {
+      const orderId = Number(order.id);
+      const bId = Number(order.branch_id || 0);
+      const bName = order.branch_name || 'Sin sucursal';
+      const items = parseJson(order.items, []);
+      if (!Array.isArray(items)) continue;
+
+      const orderSeenProducts = new Set();
+      let orderMatchedCategory = false;
+
+      for (const item of items) {
+        const productId = Number(item?.id || item?.product_id || 0);
+        const catalog = productId ? catalogMap.get(productId) : null;
+        const catId = catalog?.category_id ? Number(catalog.category_id) : (item?.categoryId ? Number(item.categoryId) : 0);
+        const catName = catalog?.category_name || 'Sin categoría';
+
+        if (categoryFilter && categoryFilter !== 'all') {
+          if (categoryFilter === 'none') {
+            if (catId > 0) continue;
+          } else if (String(catId) !== categoryFilter) {
+            continue;
+          }
+        }
+
+        const qty = Math.max(0, Number(item?.qty ?? item?.quantity ?? 0));
+        if (!Number.isFinite(qty) || qty <= 0) continue;
+
+        const name = String(item?.name || catalog?.name || 'Producto').trim() || 'Producto';
+        const price = Math.max(0, Number(item?.price || 0));
+        const savedCost = Number(item?.unitCost ?? item?.unit_cost);
+        const unitCost = Number.isFinite(savedCost) && savedCost >= 0
+          ? savedCost
+          : Number(catalog?.unit_cost || 0);
+        const lineSales = price * qty;
+        const lineCogs = unitCost * qty;
+
+        orderMatchedCategory = true;
+        const key = productId ? `id:${productId}` : `name:${name.toLowerCase()}`;
+        let agg = productMap.get(key);
+        if (!agg) {
+          agg = {
+            productId: productId || null,
+            name: catalog?.name || name,
+            categoryId: catId || null,
+            categoryName: catName,
+            quantity: 0,
+            tickets: 0,
+            sales: 0,
+            cogs: 0,
+            branchMap: new Map(),
+          };
+          productMap.set(key, agg);
+        }
+        agg.quantity += qty;
+        agg.sales += lineSales;
+        agg.cogs += lineCogs;
+        if (!orderSeenProducts.has(key)) {
+          orderSeenProducts.add(key);
+          agg.tickets += 1;
+        }
+
+        const bKey = bId > 0 ? `b:${bId}` : `n:${bName}`;
+        const pBranch = agg.branchMap.get(bKey) || {
+          branchId: bId || null,
+          branchName: bName,
+          quantity: 0,
+          sales: 0,
+          cogs: 0,
+        };
+        pBranch.quantity += qty;
+        pBranch.sales += lineSales;
+        pBranch.cogs += lineCogs;
+        agg.branchMap.set(bKey, pBranch);
+
+        const bSummary = branchSummaryMap.get(bKey) || {
+          branchId: bId || null,
+          branchName: bName,
+          quantity: 0,
+          sales: 0,
+          cogs: 0,
+          orderIds: new Set(),
+          productKeys: new Set(),
+        };
+        bSummary.quantity += qty;
+        bSummary.sales += lineSales;
+        bSummary.cogs += lineCogs;
+        bSummary.orderIds.add(orderId);
+        bSummary.productKeys.add(key);
+        branchSummaryMap.set(bKey, bSummary);
+      }
+
+      if (orderMatchedCategory) matchedOrderIds.add(orderId);
+    }
+
+    const totalSalesRaw = [...productMap.values()].reduce((sum, row) => sum + row.sales, 0);
+    const totalCogsRaw = [...productMap.values()].reduce((sum, row) => sum + row.cogs, 0);
+    const totalUnitsRaw = [...productMap.values()].reduce((sum, row) => sum + row.quantity, 0);
+
+    const products = [...productMap.values()]
+      .map((row) => {
+        const quantity = Number(row.quantity.toFixed(4));
+        const sales = money(row.sales);
+        const cogs = money(row.cogs);
+        const grossProfit = money(row.sales - row.cogs);
+        const avgPrice = quantity > 0 ? money(row.sales / quantity) : 0;
+        const marginPercent = row.sales > 0 ? Number((((row.sales - row.cogs) / row.sales) * 100).toFixed(1)) : 0;
+        const salesSharePercent = totalSalesRaw > 0 ? Number(((row.sales / totalSalesRaw) * 100).toFixed(1)) : 0;
+        const branchBreakdown = [...row.branchMap.values()]
+          .map((b) => ({
+            branchId: b.branchId,
+            branchName: b.branchName,
+            quantity: Number(b.quantity.toFixed(4)),
+            sales: money(b.sales),
+            cogs: money(b.cogs),
+            grossProfit: money(b.sales - b.cogs),
+          }))
+          .sort((a, b) => b.sales - a.sales || b.quantity - a.quantity);
+        return {
+          productId: row.productId,
+          name: row.name,
+          categoryId: row.categoryId,
+          categoryName: row.categoryName,
+          quantity,
+          tickets: row.tickets,
+          avgPrice,
+          sales,
+          cogs,
+          grossProfit,
+          marginPercent,
+          salesSharePercent,
+          branches: branchBreakdown,
+        };
+      })
+      .sort((a, b) => b.sales - a.sales || b.quantity - a.quantity || a.name.localeCompare(b.name, 'es-MX'));
+
+    const branchTotals = [...branchSummaryMap.values()]
+      .map((row) => {
+        const sales = money(row.sales);
+        const cogs = money(row.cogs);
+        return {
+          branchId: row.branchId,
+          branchName: row.branchName,
+          quantity: Number(row.quantity.toFixed(4)),
+          sales,
+          cogs,
+          grossProfit: money(row.sales - row.cogs),
+          tickets: row.orderIds.size,
+          distinctProducts: row.productKeys.size,
+          salesSharePercent: totalSalesRaw > 0 ? Number(((row.sales / totalSalesRaw) * 100).toFixed(1)) : 0,
+        };
+      })
+      .sort((a, b) => b.sales - a.sales);
+
+    const totalSales = money(totalSalesRaw);
+    const totalCogs = money(totalCogsRaw);
+    const totalProfit = money(totalSalesRaw - totalCogsRaw);
+    const selectedBranchName = branchFilter.key === 'all'
+      ? 'Todas las sucursales (General)'
+      : branchFilter.key === 'general'
+        ? 'Sin sucursal'
+        : (branches.find((b) => String(b.id) === branchFilter.key)?.name || 'Sucursal');
+
+    res.json({
+      period,
+      scope: {
+        branch: branchFilter.key,
+        branchName: selectedBranchName,
+        category: categoryFilter || 'all',
+      },
+      branches: branches.map((row) => ({ id: Number(row.id), name: row.name, active: Number(row.active) })),
+      categories: categories.map((row) => ({ id: Number(row.id), name: row.name })),
+      summary: {
+        totalSales,
+        totalCogs,
+        totalProfit,
+        marginPercent: totalSalesRaw > 0 ? Number((((totalSalesRaw - totalCogsRaw) / totalSalesRaw) * 100).toFixed(1)) : 0,
+        totalUnits: Number(totalUnitsRaw.toFixed(4)),
+        distinctProducts: products.length,
+        totalTickets: matchedOrderIds.size,
+        topProduct: products[0] ? { name: products[0].name, quantity: products[0].quantity, sales: products[0].sales } : null,
+      },
+      branchTotals,
+      products,
+    });
+  } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json({ error: error.message });
     next(error);
   }
 });

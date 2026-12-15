@@ -14,6 +14,7 @@ const { ensureCostingSchema, itemsCost, preciseCost } = require('../utils/costin
 const { ensurePurchasingSchema } = require('../utils/purchasing');
 const { isPayrollCategoryName, listAdvanceEmployees, resolveAdvanceEmployee, advanceConcept, recordAdvance, releaseAdvance } = require('../utils/payrollAdvances');
 const { ensureBranchStockSchema, initializeBranchStock, applyBranchSaleStock, restoreBranchSaleStock } = require('../utils/branchStock');
+const { attachStockDeductionsToItems } = require('../utils/recipes');
 const { emitNewOrder, emitSelfServiceStatus } = require('../notifications');
 const { parseCustomPaymentMethods, isCustomPaymentMethod } = require('../utils/paymentMethods');
 const { loadProductTaxConfig, effectiveProductPrice, productTaxLineSnapshot, applyProductTaxToCatalogProduct } = require('../utils/productTax');
@@ -979,7 +980,8 @@ async function normalizePosItems(t, inputItems) {
       _cartKey: item.cartKey || item._cartKey ? String(item.cartKey || item._cartKey) : null,
     };
   });
-  return applyPromotionsToItems(t, normalized, 'pos');
+  const promoted = await applyPromotionsToItems(t, normalized, 'pos');
+  return attachStockDeductionsToItems(t, promoted);
 }
 
 async function attachCostsToExistingItems(t, inputItems) {
@@ -992,7 +994,7 @@ async function attachCostsToExistingItems(t, inputItems) {
   );
   const costs = new Map(rows.map((row) => [Number(row.id), preciseCost(row.unit_cost)]));
   const sarCategories = new Map(rows.map((row) => [Number(row.id), row.sar_tax_category || '']));
-  return items.map((item) => {
+  const costed = items.map((item) => {
     const qty = Math.max(0, Number(item?.qty || item?.quantity || 0));
     const existingCost = Number(item?.unitCost ?? item?.unit_cost);
     const unitCost = Number.isFinite(existingCost) && existingCost >= 0
@@ -1001,6 +1003,7 @@ async function attachCostsToExistingItems(t, inputItems) {
     const productId = Number(item?.id || item?.product_id || 0);
     return { ...item, sarTaxCategory: sarCategories.has(productId) ? sarCategories.get(productId) : (item.sarTaxCategory || ''), unitCost, lineCost: preciseCost(unitCost * qty) };
   });
+  return attachStockDeductionsToItems(t, costed);
 }
 
 async function decrementBranchStockForSale(t, branchId, inputItems) {

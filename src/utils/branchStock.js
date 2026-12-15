@@ -1,5 +1,12 @@
 const { preciseCost } = require('./costing');
 const { onDataWrite } = require('../db');
+const {
+  ensureSupplyRecipeSchema,
+  activeInventoryProductWhere,
+  loadRecipeGraph,
+  expandSaleItemsWithGraph,
+  expandSaleItemsToStockDeltas,
+} = require('./recipes');
 
 const ensuredSchemas = new Set();
 // "Branch stock initialized" is written once and never reverted, yet it used to be
@@ -38,6 +45,7 @@ function itemTotals(items) {
 
 async function ensureBranchStockSchema(t) {
   if (!t?.schema || ensuredSchemas.has(t.schema)) return;
+  await ensureSupplyRecipeSchema(t);
   await t.run(`
     ALTER TABLE {s}.branch_inventory ADD COLUMN IF NOT EXISTS initial_quantity NUMERIC(14,4) NOT NULL DEFAULT 0;
     ALTER TABLE {s}.branch_inventory ADD COLUMN IF NOT EXISTS baseline_started_at TIMESTAMPTZ;
@@ -59,12 +67,14 @@ async function isBranchStockInitialized(t) {
 }
 
 async function calculateGlobalStocks(t) {
-  const [products, items, movements, orders, globalBaselineRow] = await Promise.all([
-    t.all('SELECT id FROM {s}.products WHERE (active=1 OR pos_active=1) ORDER BY id'),
+  await ensureSupplyRecipeSchema(t);
+  const [products, items, movements, orders, globalBaselineRow, recipeGraph] = await Promise.all([
+    t.all(`SELECT id FROM {s}.products WHERE ${activeInventoryProductWhere()} ORDER BY id`),
     t.all('SELECT product_id, initial_stock::float AS initial_stock, baseline_started_at FROM {s}.inventory_items'),
     t.all('SELECT product_id, type, quantity::float AS quantity, created_at FROM {s}.inventory_movements'),
     t.all("SELECT items, created_at FROM {s}.orders WHERE status!='cancelado'"),
     t.get(`SELECT value FROM {s}.settings WHERE key='inventory_global_baseline_started_at'`),
+    loadRecipeGraph(t),
   ]);
   const globalBaseline = globalBaselineRow?.value ? new Date(globalBaselineRow.value) : null;
   const itemMap = new Map(items.map((row) => [Number(row.product_id), row]));
@@ -81,7 +91,7 @@ async function calculateGlobalStocks(t) {
   }
   for (const order of orders) {
     const createdAt = new Date(order.created_at);
-    for (const [productId, quantity] of itemTotals(order.items)) {
+    for (const [productId, quantity] of expandSaleItemsWithGraph(recipeGraph, order.items)) {
       const baseline = baselineFor(productId);
       if (baseline && createdAt < baseline) continue;
       result.set(productId, n((result.get(productId) || 0) - quantity));
@@ -144,7 +154,8 @@ async function initializeBranchStock(t, actor = 'system') {
 async function applyBranchSaleStock(t, branchId, items) {
   const id = Number(branchId || 0);
   if (!id || !(await isBranchStockInitialized(t))) return false;
-  for (const [productId, quantity] of itemTotals(items)) {
+  const deltas = await expandSaleItemsToStockDeltas(t, items);
+  for (const [productId, quantity] of deltas) {
     await t.run(`INSERT INTO {s}.branch_inventory(branch_id,product_id,quantity,initial_quantity,baseline_started_at,updated_at)
       VALUES($1,$2,$3,0,now(),now()) ON CONFLICT(branch_id,product_id) DO UPDATE
       SET quantity={s}.branch_inventory.quantity+EXCLUDED.quantity,updated_at=now()`, [id, productId, -quantity]);
@@ -155,7 +166,8 @@ async function applyBranchSaleStock(t, branchId, items) {
 async function restoreBranchSaleStock(t, branchId, items) {
   const id = Number(branchId || 0);
   if (!id || !(await isBranchStockInitialized(t))) return false;
-  for (const [productId, quantity] of itemTotals(items)) {
+  const deltas = await expandSaleItemsToStockDeltas(t, items);
+  for (const [productId, quantity] of deltas) {
     await t.run(`INSERT INTO {s}.branch_inventory(branch_id,product_id,quantity,initial_quantity,baseline_started_at,updated_at)
       VALUES($1,$2,$3,0,now(),now()) ON CONFLICT(branch_id,product_id) DO UPDATE
       SET quantity={s}.branch_inventory.quantity+EXCLUDED.quantity,updated_at=now()`, [id, productId, quantity]);

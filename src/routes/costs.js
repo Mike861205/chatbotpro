@@ -1,7 +1,14 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const { requireAuth, requireOwner, requireModules } = require('../middleware/auth');
-const { ensureCostingSchema, money, preciseCost } = require('../utils/costing');
+const { ensureCostingSchema, money, preciseCost, formatCostFormula, recordCostLedgerEntry } = require('../utils/costing');
+const {
+  ensureSupplyRecipeSchema,
+  listRecipeSummaries,
+  recalculateAffectedRecipeCosts,
+  productDisplayUnit,
+  normalizeSupplyCategory,
+} = require('../utils/recipes');
 const { getSetting } = require('../db');
 const { isPayrollCategoryName, listAdvanceEmployees, resolveAdvanceEmployee, advanceConcept, recordAdvance, releaseAdvance } = require('../utils/payrollAdvances');
 const { createRateLimiter } = require('../middleware/security');
@@ -12,6 +19,7 @@ router.use(requireAuth);
 router.use(async (req, res, next) => {
   try {
     await ensureCostingSchema(req.tdb);
+    await ensureSupplyRecipeSchema(req.tdb);
     next();
   } catch (error) {
     next(error);
@@ -87,37 +95,89 @@ router.get('/products', requireModules('costos'), requireOwner, async (req, res,
     res.set('Cache-Control', 'no-store');
     const sort = String(req.query.sort || 'alphabetical') === 'category' ? 'category' : 'alphabetical';
     const order = sort === 'category'
-      ? `COALESCE(c.name, 'Sin categoría') ASC, p.name ASC`
+      ? `COALESCE(CASE WHEN COALESCE(p.item_type,'product')='supply' THEN NULLIF(p.supply_category,'') ELSE c.name END, 'Sin categoría') ASC, p.name ASC`
       : 'p.name ASC';
-    const [products, categories, branches] = await Promise.all([
+    const [products, categories, branches, recipeMap, stockRows, usageRows] = await Promise.all([
       req.tdb.all(
-        `SELECT p.id, p.name, p.category_id, COALESCE(c.name, 'Sin categoría') AS category_name,
-                p.price::float AS sale_price, COALESCE(p.unit_cost, 0)::float AS unit_cost, p.active
+        `SELECT p.id, p.name, p.category_id, COALESCE(p.item_type, 'product') AS item_type,
+                COALESCE(p.supply_category, '') AS supply_category,
+                COALESCE(p.stock_unit, 'pcs') AS stock_unit, p.grocery_unit,
+                COALESCE(c.name, 'Sin categoría') AS category_name,
+                COALESCE(p.price, 0)::float AS sale_price, COALESCE(p.unit_cost, 0)::float AS unit_cost,
+                p.active, COALESCE(p.supply_active, 1) AS supply_active
          FROM {s}.products p
          LEFT JOIN {s}.categories c ON c.id = p.category_id
          ORDER BY ${order}`
       ),
       req.tdb.all('SELECT id, name FROM {s}.categories ORDER BY sort, name'),
       req.tdb.all('SELECT id, name, active FROM {s}.branches ORDER BY active DESC, name'),
+      listRecipeSummaries(req.tdb),
+      req.tdb.all(
+        `SELECT product_id,
+                COALESCE(SUM(quantity), 0)::float AS global_stock,
+                COALESCE(SUM(GREATEST(quantity, 0)), 0)::float AS positive_stock
+         FROM {s}.branch_inventory
+         GROUP BY product_id`
+      ),
+      req.tdb.all(
+        `SELECT component_id, COUNT(DISTINCT product_id)::int AS used_in_count
+         FROM {s}.product_recipe_items
+         GROUP BY component_id`
+      ),
     ]);
+    const stockMap = new Map(stockRows.map((row) => [Number(row.product_id), {
+      globalStock: Number(Number(row.global_stock || 0).toFixed(4)),
+      positiveStock: Number(Number(row.positive_stock || 0).toFixed(4)),
+    }]));
+    const usageMap = new Map(usageRows.map((row) => [Number(row.component_id), Number(row.used_in_count || 0)]));
+    const supplyCategoriesSet = new Set();
+
+    const mapped = products.map((product) => {
+      const id = Number(product.id);
+      const itemType = product.item_type === 'supply' ? 'supply' : 'product';
+      const isSupply = itemType === 'supply';
+      const recipe = isSupply ? null : (recipeMap.get(id) || null);
+      const unit = productDisplayUnit(product);
+      const supplyCategory = isSupply ? normalizeSupplyCategory(product.supply_category) : '';
+      if (isSupply) supplyCategoriesSet.add(supplyCategory);
+      const salePrice = isSupply ? 0 : money(product.sale_price);
+      const unitCost = recipe ? recipe.recipeCost : preciseCost(product.unit_cost);
+      const margin = isSupply ? 0 : money(salePrice - unitCost);
+      const marginPercent = !isSupply && salePrice ? Number(((margin / salePrice) * 100).toFixed(2)) : 0;
+      const stock = stockMap.get(id) || { globalStock: 0, positiveStock: 0 };
+      const inventoryCostValue = money(stock.positiveStock * unitCost);
+      const usedInCount = usageMap.get(id) || 0;
+      return {
+        id,
+        name: product.name,
+        itemType,
+        unit,
+        categoryId: isSupply ? `supply:${supplyCategory}` : (product.category_id ? Number(product.category_id) : null),
+        categoryName: isSupply ? supplyCategory : product.category_name,
+        salePrice,
+        unitCost,
+        margin,
+        marginPercent,
+        active: isSupply ? Number(product.supply_active ?? 1) : Number(product.active),
+        globalStock: stock.globalStock,
+        positiveStock: stock.positiveStock,
+        inventoryCostValue,
+        usedInCount,
+        hasRecipe: Boolean(recipe && recipe.count > 0),
+        recipeCount: recipe ? recipe.count : 0,
+        recipeCost: recipe ? recipe.recipeCost : 0,
+        recipeItems: recipe ? recipe.items : [],
+      };
+    });
+
+    const supplyCategories = [...supplyCategoriesSet]
+      .sort((a, b) => a.localeCompare(b, 'es-MX'))
+      .map((name) => ({ id: `supply:${name}`, name, itemType: 'supply' }));
+
     res.json({
-      products: products.map((product) => {
-        const salePrice = money(product.sale_price);
-        const unitCost = preciseCost(product.unit_cost);
-        const margin = money(salePrice - unitCost);
-        return {
-          id: Number(product.id),
-          name: product.name,
-          categoryId: product.category_id ? Number(product.category_id) : null,
-          categoryName: product.category_name,
-          salePrice,
-          unitCost,
-          margin,
-          marginPercent: salePrice ? Number(((margin / salePrice) * 100).toFixed(2)) : 0,
-          active: Number(product.active),
-        };
-      }),
-      categories: categories.map((row) => ({ id: Number(row.id), name: row.name })),
+      products: mapped,
+      categories: categories.map((row) => ({ id: Number(row.id), name: row.name, itemType: 'product' })),
+      supplyCategories,
       branches: branches.map((row) => ({ id: Number(row.id), name: row.name, active: Number(row.active) })),
     });
   } catch (error) {
@@ -131,7 +191,9 @@ router.put('/products', requireModules('costos'), requireOwner, async (req, res,
     if (!items.length) return res.status(400).json({ error: 'No hay costos para guardar' });
     if (items.length > 500) return res.status(400).json({ error: 'Solo puedes guardar 500 productos por operación' });
 
+    let affectedRecipeProducts = [];
     await req.tdb.tx(async (tx) => {
+      const updatedIds = [];
       for (const item of items) {
         const id = Number(item.id);
         const unitCost = Number(item.unitCost);
@@ -139,11 +201,54 @@ router.put('/products', requireModules('costos'), requireOwner, async (req, res,
         if (!Number.isInteger(id) || id <= 0) throw Object.assign(new Error('Producto inválido'), { statusCode: 400 });
         if (!Number.isFinite(unitCost) || unitCost < 0) throw Object.assign(new Error('El costo no puede ser negativo'), { statusCode: 400 });
         if (!Number.isFinite(salePrice) || salePrice < 0) throw Object.assign(new Error('El precio de venta no puede ser negativo'), { statusCode: 400 });
-        const result = await tx.run(
-          'UPDATE {s}.products SET unit_cost = $1, price = $2 WHERE id = $3',
-          [preciseCost(unitCost), money(salePrice), id]
+        const existingProd = await tx.get(
+          `SELECT id, name, COALESCE(item_type, 'product') AS item_type, COALESCE(unit_cost, 0)::float AS unit_cost
+           FROM {s}.products WHERE id = $1 FOR UPDATE`,
+          [id]
         );
-        if (!result.rowCount) throw Object.assign(new Error('Uno de los productos ya no existe'), { statusCode: 404 });
+        if (!existingProd) throw Object.assign(new Error('Uno de los productos ya no existe'), { statusCode: 404 });
+        const isSupply = existingProd.item_type === 'supply';
+        const hasRecipe = isSupply ? false : Boolean(await tx.get('SELECT 1 FROM {s}.product_recipe_items WHERE product_id = $1 LIMIT 1', [id]));
+        if (hasRecipe) {
+          await tx.run('UPDATE {s}.products SET price = $1 WHERE id = $2', [money(salePrice), id]);
+        } else {
+          const prevCost = preciseCost(existingProd.unit_cost);
+          const nextCost = preciseCost(unitCost);
+          if (isSupply) {
+            await tx.run('UPDATE {s}.products SET unit_cost = $1, price = 0 WHERE id = $2', [nextCost, id]);
+          } else {
+            await tx.run('UPDATE {s}.products SET unit_cost = $1, price = $2 WHERE id = $3', [nextCost, money(salePrice), id]);
+          }
+          if (Math.abs(nextCost - prevCost) > 0.00001) {
+            const stockRow = await tx.get(
+              'SELECT COALESCE(SUM(GREATEST(quantity, 0)), 0)::float AS qty FROM {s}.branch_inventory WHERE product_id = $1',
+              [id]
+            );
+            const currentQty = Number(Number(stockRow?.qty || 0).toFixed(4));
+            await recordCostLedgerEntry(tx, {
+              productId: id,
+              sourceType: isSupply ? 'supply_edit' : 'manual_edit',
+              referenceLabel: 'Edición en Costo de ventas',
+              previousStock: currentQty,
+              previousCost: prevCost,
+              entryQuantity: 0,
+              entryCost: nextCost,
+              newStock: currentQty,
+              newCost: nextCost,
+              method: 'manual',
+              notes: `Ajuste manual en módulo Costo de ventas (${existingProd.name})`,
+              actor: req.user?.username || '',
+            });
+          }
+          updatedIds.push(id);
+        }
+      }
+      if (updatedIds.length) {
+        affectedRecipeProducts = await recalculateAffectedRecipeCosts(tx, updatedIds, [], {
+          referenceLabel: 'Actualización en Costo de ventas',
+          notes: 'Recalculado por cambio de costo en componente',
+          actor: req.user?.username || '',
+        });
       }
     });
     const ids = items.map((item) => Number(item.id));
@@ -155,10 +260,233 @@ router.put('/products', requireModules('costos'), requireOwner, async (req, res,
     res.json({
       ok: true,
       updated: items.length,
+      affectedRecipeProducts,
       saved: savedRows.map((row) => ({ id: Number(row.id), unitCost: preciseCost(row.unit_cost), salePrice: money(row.sale_price) })),
     });
   } catch (error) {
     if (error.statusCode) return res.status(error.statusCode).json({ error: error.message });
+    next(error);
+  }
+});
+
+/* ─── GET /products/:id/breakdown — Ficha contable y Kardex de Costo Promedio (CPP) ─── */
+router.get('/products/:id/breakdown', requireModules('costos', 'insumos', 'productos', 'inventarios', 'compras'), requireOwner, async (req, res, next) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Artículo inválido' });
+
+    const product = await req.tdb.get(
+      `SELECT p.id, p.name, COALESCE(p.item_type, 'product') AS item_type,
+              COALESCE(p.supply_category, '') AS supply_category,
+              COALESCE(p.stock_unit, 'pcs') AS stock_unit, p.grocery_unit,
+              COALESCE(p.price, 0)::float AS sale_price,
+              COALESCE(p.unit_cost, 0)::float AS unit_cost,
+              COALESCE(c.name, 'Sin categoría') AS category_name
+       FROM {s}.products p
+       LEFT JOIN {s}.categories c ON c.id = p.category_id
+       WHERE p.id = $1`,
+      [id]
+    );
+    if (!product) return res.status(404).json({ error: 'Producto o insumo no encontrado' });
+
+    const [stockRow, recipeRows, ledgerRows, movementEntries] = await Promise.all([
+      req.tdb.get(
+        `SELECT COALESCE(SUM(quantity), 0)::float AS global_stock,
+                COALESCE(SUM(GREATEST(quantity, 0)), 0)::float AS positive_stock
+         FROM {s}.branch_inventory WHERE product_id = $1`,
+        [id]
+      ),
+      req.tdb.all(
+        `SELECT r.component_id, r.quantity::float AS quantity, r.notes,
+                p.name AS component_name, COALESCE(p.item_type, 'product') AS item_type,
+                COALESCE(p.supply_category, '') AS supply_category,
+                COALESCE(p.stock_unit, 'pcs') AS stock_unit, p.grocery_unit,
+                COALESCE(p.unit_cost, 0)::float AS unit_cost,
+                COALESCE(c.name, 'Sin categoría') AS category_name,
+                (SELECT COALESCE(SUM(bi.quantity), 0)::float FROM {s}.branch_inventory bi WHERE bi.product_id = p.id) AS global_stock,
+                EXISTS (SELECT 1 FROM {s}.product_recipe_items r2 WHERE r2.product_id = p.id) AS has_sub_recipe
+         FROM {s}.product_recipe_items r
+         JOIN {s}.products p ON p.id = r.component_id
+         LEFT JOIN {s}.categories c ON c.id = p.category_id
+         WHERE r.product_id = $1
+         ORDER BY r.id`,
+        [id]
+      ),
+      req.tdb.all(
+        `SELECT id, source_type, reference_id, reference_label, branch_id, branch_name,
+                previous_stock::float AS previous_stock, previous_cost::float AS previous_cost,
+                entry_quantity::float AS entry_quantity, entry_cost::float AS entry_cost,
+                new_stock::float AS new_stock, new_cost::float AS new_cost,
+                method, notes, actor,
+                to_char(created_at AT TIME ZONE '${req.timezone}', 'DD/MM/YYYY HH24:MI') AS created_at,
+                created_at AS created_at_iso
+         FROM {s}.product_cost_ledger
+         WHERE product_id = $1
+         ORDER BY id DESC
+         LIMIT 50`,
+        [id]
+      ),
+      req.tdb.all(
+        `SELECT m.id, m.quantity::float AS quantity, m.unit_cost::float AS unit_cost, m.total_cost::float AS total_cost,
+                m.notes, m.created_by, COALESCE(m.source_type, 'manual') AS source_type,
+                m.purchase_order_id, m.branch_id, COALESCE(b.name, '') AS branch_name,
+                COALESCE(po.order_number, '') AS order_number, COALESCE(po.supplier_name, '') AS supplier_name,
+                to_char(m.created_at AT TIME ZONE '${req.timezone}', 'DD/MM/YYYY HH24:MI') AS created_at,
+                m.created_at AS created_at_iso
+         FROM {s}.inventory_movements m
+         LEFT JOIN {s}.branches b ON b.id = m.branch_id
+         LEFT JOIN {s}.purchase_orders po ON po.id = m.purchase_order_id
+         WHERE m.product_id = $1 AND m.type = 'entrada' AND m.unit_cost IS NOT NULL
+         ORDER BY m.id DESC
+         LIMIT 50`,
+        [id]
+      ),
+    ]);
+
+    // Fetch latest purchase/entry per recipe component so user sees recent price of each ingredient.
+    const compIds = recipeRows.map((row) => Number(row.component_id)).filter(Boolean);
+    const compLatestRows = compIds.length
+      ? await req.tdb.all(
+        `SELECT DISTINCT ON (m.product_id) m.product_id, m.unit_cost::float AS unit_cost,
+                COALESCE(po.order_number, '') AS order_number, COALESCE(po.supplier_name, '') AS supplier_name,
+                to_char(m.created_at AT TIME ZONE '${req.timezone}', 'DD/MM/YYYY') AS entry_date
+         FROM {s}.inventory_movements m
+         LEFT JOIN {s}.purchase_orders po ON po.id = m.purchase_order_id
+         WHERE m.product_id = ANY($1::int[]) AND m.type = 'entrada' AND m.unit_cost IS NOT NULL
+         ORDER BY m.product_id, m.id DESC`,
+        [compIds]
+      )
+      : [];
+    const compLatestMap = new Map(compLatestRows.map((row) => [Number(row.product_id), row]));
+
+    const recipeTotalCost = preciseCost(recipeRows.reduce((sum, row) => sum + (Number(row.quantity || 0) * preciseCost(row.unit_cost)), 0));
+    const recipeBreakdown = recipeRows.map((row) => {
+      const compId = Number(row.component_id);
+      const quantity = Number(Number(row.quantity || 0).toFixed(4));
+      const unitCost = preciseCost(row.unit_cost);
+      const lineCost = preciseCost(quantity * unitCost);
+      const latest = compLatestMap.get(compId);
+      return {
+        componentId: compId,
+        componentName: row.component_name,
+        itemType: row.item_type === 'supply' ? 'supply' : 'product',
+        categoryName: row.item_type === 'supply' ? normalizeSupplyCategory(row.supply_category) : row.category_name,
+        unit: productDisplayUnit(row),
+        quantity,
+        unitCost,
+        lineCost,
+        costSharePercent: recipeTotalCost > 0 ? Number(((lineCost / recipeTotalCost) * 100).toFixed(1)) : 0,
+        globalStock: Number(Number(row.global_stock || 0).toFixed(4)),
+        hasSubRecipe: Boolean(row.has_sub_recipe),
+        lastEntryCost: latest ? preciseCost(latest.unit_cost) : null,
+        lastEntryDate: latest?.entry_date || '',
+        lastEntryRef: latest?.order_number ? `${latest.order_number}${latest.supplier_name ? ` · ${latest.supplier_name}` : ''}` : '',
+      };
+    });
+
+    // Combine explicit cost ledger rows + historical inventory entry movements not yet in ledger
+    const ledgerRefKeys = new Set(
+      ledgerRows
+        .filter((row) => row.reference_id && ['purchase', 'inventory_entry'].includes(row.source_type))
+        .map((row) => `${row.source_type}:${row.reference_id}`)
+    );
+    const mergedLedger = [
+      ...ledgerRows.map((row) => ({
+        id: Number(row.id),
+        sourceType: row.source_type,
+        referenceLabel: row.reference_label || row.source_type,
+        branchName: row.branch_name || '',
+        previousStock: Number(row.previous_stock || 0),
+        previousCost: preciseCost(row.previous_cost),
+        entryQuantity: Number(row.entry_quantity || 0),
+        entryCost: preciseCost(row.entry_cost),
+        newStock: Number(row.new_stock || 0),
+        newCost: preciseCost(row.new_cost),
+        deltaCost: preciseCost(Number(row.new_cost || 0) - Number(row.previous_cost || 0)),
+        method: row.method || 'weighted_average',
+        formula: formatCostFormula(row),
+        notes: row.notes || '',
+        actor: row.actor || '',
+        createdAt: row.created_at,
+        sortTs: new Date(row.created_at_iso).getTime(),
+      })),
+      ...movementEntries
+        .filter((m) => {
+          const src = m.source_type === 'purchase' && m.purchase_order_id ? `purchase:${m.purchase_order_id}` : `inventory_entry:${m.id}`;
+          return !ledgerRefKeys.has(src);
+        })
+        .map((m) => ({
+          id: -Number(m.id),
+          sourceType: m.source_type === 'purchase' ? 'purchase' : 'inventory_entry',
+          referenceLabel: m.order_number ? `${m.order_number}${m.supplier_name ? ` · ${m.supplier_name}` : ''}` : `Entrada #${m.id}`,
+          branchName: m.branch_name || '',
+          previousStock: null,
+          previousCost: null,
+          entryQuantity: Number(m.quantity || 0),
+          entryCost: preciseCost(m.unit_cost),
+          newStock: null,
+          newCost: preciseCost(m.unit_cost),
+          deltaCost: null,
+          method: 'historical_entry',
+          formula: `Entrada histórica: ${Number(m.quantity || 0)} × $${preciseCost(m.unit_cost).toFixed(2)} (Total $${money(m.total_cost || (Number(m.quantity || 0) * preciseCost(m.unit_cost))).toFixed(2)})`,
+          notes: m.notes || '',
+          actor: m.created_by || '',
+          createdAt: m.created_at,
+          sortTs: new Date(m.created_at_iso).getTime(),
+        })),
+    ].sort((a, b) => b.sortTs - a.sortTs).slice(0, 50);
+
+    const entryCosts = movementEntries.map((m) => preciseCost(m.unit_cost)).filter((v) => v > 0);
+    const latestMovement = movementEntries[0] || null;
+    const itemType = product.item_type === 'supply' ? 'supply' : 'product';
+    const hasRecipe = recipeBreakdown.length > 0;
+    const effectiveCost = hasRecipe ? recipeTotalCost : preciseCost(product.unit_cost);
+    const salePrice = itemType === 'supply' ? 0 : money(product.sale_price);
+    const margin = itemType === 'supply' ? 0 : money(salePrice - effectiveCost);
+    const marginPercent = salePrice > 0 ? Number(((margin / salePrice) * 100).toFixed(2)) : 0;
+    const globalStock = Number(Number(stockRow?.global_stock || 0).toFixed(4));
+    const positiveStock = Number(Number(stockRow?.positive_stock || 0).toFixed(4));
+
+    res.json({
+      product: {
+        id: Number(product.id),
+        name: product.name,
+        itemType,
+        categoryName: itemType === 'supply' ? normalizeSupplyCategory(product.supply_category) : product.category_name,
+        unit: productDisplayUnit(product),
+        salePrice,
+        unitCost: effectiveCost,
+        margin,
+        marginPercent,
+        globalStock,
+        inventoryCostValue: money(positiveStock * effectiveCost),
+        hasRecipe,
+      },
+      accountingMethod: {
+        code: 'CPP',
+        name: 'Costo Promedio Ponderado Móvil (NIF C-4)',
+        explanation: hasRecipe
+          ? 'Este producto se costea automáticamente sumando el Costo Promedio Ponderado (CPP) vigente de cada insumo o subproducto de su receta. Cuando cambia el precio de compra de un insumo, este costo se actualiza solo.'
+          : 'Cada entrada (compra recibida o entrada de almacén) pondera el valor del stock actual con el valor del nuevo lote: (Stock actual × Costo actual + Cant. entrada × Costo entrada) ÷ Stock total. Las ventas y mermas salen al costo promedio vigente sin alterar el costo unitario del stock restante.',
+      },
+      costOriginSummary: {
+        lastFormula: mergedLedger[0]?.formula || (hasRecipe ? `Suma de ${recipeBreakdown.length} componentes = $${effectiveCost.toFixed(2)}` : `Costo actual: $${effectiveCost.toFixed(2)}`),
+        totalEntriesCount: movementEntries.length,
+        minEntryCost: entryCosts.length ? Math.min(...entryCosts) : null,
+        maxEntryCost: entryCosts.length ? Math.max(...entryCosts) : null,
+        avgEntryCost: entryCosts.length ? preciseCost(entryCosts.reduce((s, v) => s + v, 0) / entryCosts.length) : null,
+        lastPurchase: latestMovement ? {
+          cost: preciseCost(latestMovement.unit_cost),
+          quantity: Number(latestMovement.quantity || 0),
+          reference: latestMovement.order_number ? `${latestMovement.order_number}${latestMovement.supplier_name ? ` · ${latestMovement.supplier_name}` : ''}` : `Entrada #${latestMovement.id}`,
+          date: latestMovement.created_at,
+        } : null,
+      },
+      recipeBreakdown,
+      ledger: mergedLedger.map(({ sortTs, ...row }) => row),
+    });
+  } catch (error) {
     next(error);
   }
 });

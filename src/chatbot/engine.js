@@ -10,6 +10,8 @@ const { encrypt, decrypt, lookupHash } = require('../utils/crypto');
 const { emitNewOrder, emitSessionUpdate } = require('../notifications');
 const { ensurePurchasingSchema } = require('../utils/purchasing');
 const { ensureBranchStockSchema, initializeBranchStock, applyBranchSaleStock } = require('../utils/branchStock');
+const { itemsCost, preciseCost } = require('../utils/costing');
+const { attachStockDeductionsToItems } = require('../utils/recipes');
 const { parseCustomPaymentMethods } = require('../utils/paymentMethods');
 const { resolveCurrencyConversion, convertedMoney, formatCurrencyAmount, conversionRateLabel } = require('../utils/currencyConversion');
 const { loadProductTaxConfig, applyProductTaxToCatalogProduct, productTaxLineSnapshot } = require('../utils/productTax');
@@ -3994,6 +3996,21 @@ Referencia: ${branch.reference}` : ''}`.trim()];
         );
       }
       state.cart = applyPromotions(state.cart, activeChatbotPromotions);
+      let cogsTotal = null;
+      if (t?.schema) {
+        const cartProductIds = [...new Set(state.cart.map((item) => Number(item?.id || item?.product_id || 0)).filter((id) => id > 0))];
+        if (cartProductIds.length) {
+          const costRows = await t.all('SELECT id, COALESCE(unit_cost, 0)::float AS unit_cost FROM {s}.products WHERE id = ANY($1::int[])', [cartProductIds]);
+          const costMap = new Map(costRows.map((row) => [Number(row.id), preciseCost(row.unit_cost)]));
+          state.cart = state.cart.map((item) => {
+            const qty = Math.max(0, Number(item?.qty || item?.quantity || 0));
+            const unitCost = costMap.get(Number(item?.id || item?.product_id || 0)) || 0;
+            return { ...item, unitCost, lineCost: preciseCost(unitCost * qty) };
+          });
+          state.cart = await attachStockDeductionsToItems(t, state.cart);
+        }
+        cogsTotal = itemsCost(state.cart);
+      }
       const subtotal = cartTotal(state.cart);
       const deliveryFee = Number(state.customer.deliveryFee || 0);
       const total = subtotal + deliveryFee;
@@ -4047,11 +4064,20 @@ Referencia: ${branch.reference}` : ''}`.trim()];
       const paymentBreakdown = String(state.customer.paymentMethod || '').startsWith('custom_')
         ? { customLabel: state.customer.paymentMethodLabel || 'Medio personalizado' }
         : {};
-      await t.run('UPDATE {s}.orders SET payment_method = $1, payment_breakdown = $2 WHERE id = $3', [
-        state.customer.paymentMethod || '',
-        JSON.stringify(paymentBreakdown),
-        orderRow.id,
-      ]);
+      if (cogsTotal !== null) {
+        await t.run('UPDATE {s}.orders SET payment_method = $1, payment_breakdown = $2, cogs_total = $3 WHERE id = $4', [
+          state.customer.paymentMethod || '',
+          JSON.stringify(paymentBreakdown),
+          cogsTotal,
+          orderRow.id,
+        ]);
+      } else {
+        await t.run('UPDATE {s}.orders SET payment_method = $1, payment_breakdown = $2 WHERE id = $3', [
+          state.customer.paymentMethod || '',
+          JSON.stringify(paymentBreakdown),
+          orderRow.id,
+        ]);
+      }
       if (await applyBranchSaleStock(t, serviceBranchId, state.cart)) {
         await t.run('UPDATE {s}.orders SET branch_stock_applied=1 WHERE id=$1', [orderRow.id]);
       }

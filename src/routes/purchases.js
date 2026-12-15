@@ -1,8 +1,15 @@
 const express = require('express');
 const { requireAuth, requireOwner, requireModules } = require('../middleware/auth');
-const { ensureCostingSchema, money, preciseCost } = require('../utils/costing');
+const { ensureCostingSchema, money, preciseCost, computeWeightedAverageCost, recordCostLedgerEntry } = require('../utils/costing');
 const { ensurePurchasingSchema, writePurchaseAudit } = require('../utils/purchasing');
 const { ensureBranchStockSchema, initializeBranchStock, n } = require('../utils/branchStock');
+const {
+  ensureSupplyRecipeSchema,
+  activeInventoryProductWhere,
+  productDisplayUnit,
+  normalizeSupplyCategory,
+  recalculateAffectedRecipeCosts,
+} = require('../utils/recipes');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -13,6 +20,7 @@ router.use(async (req, res, next) => {
     await ensureCostingSchema(req.tdb);
     await ensurePurchasingSchema(req.tdb);
     await ensureBranchStockSchema(req.tdb);
+    await ensureSupplyRecipeSchema(req.tdb);
     await initializeBranchStock(req.tdb, req.user?.username || 'system');
     next();
   } catch (error) { next(error); }
@@ -42,7 +50,7 @@ function serializeOrder(row, items = []) {
 
 async function currentProductStock(t, productId) {
   const branchStock = await t.get(
-    `SELECT COUNT(*)::int AS locations, COALESCE(SUM(quantity),0)::float AS quantity
+    `SELECT COUNT(*)::int AS locations, COALESCE(SUM(GREATEST(quantity, 0)),0)::float AS quantity
      FROM {s}.branch_inventory WHERE product_id=$1`,
     [productId]
   );
@@ -86,13 +94,24 @@ router.get('/bootstrap', async (req, res, next) => {
     const [suppliers, branches, products, stock] = await Promise.all([
       req.tdb.all('SELECT * FROM {s}.suppliers ORDER BY active DESC, name'),
       req.tdb.all('SELECT id, name, active FROM {s}.branches ORDER BY active DESC, name'),
-      req.tdb.all(`SELECT p.id, p.name, p.price::float AS price, COALESCE(p.unit_cost,0)::float AS unit_cost, COALESCE(c.name,'Sin categoría') AS category_name FROM {s}.products p LEFT JOIN {s}.categories c ON c.id=p.category_id WHERE (p.active=1 OR p.pos_active=1) ORDER BY p.name`),
+      req.tdb.all(`SELECT p.id, p.name, COALESCE(p.item_type,'product') AS item_type, COALESCE(p.supply_category,'') AS supply_category, COALESCE(p.stock_unit,'pcs') AS stock_unit, p.grocery_unit, p.price::float AS price, COALESCE(p.unit_cost,0)::float AS unit_cost, COALESCE(c.name,'Sin categoría') AS category_name FROM {s}.products p LEFT JOIN {s}.categories c ON c.id=p.category_id WHERE ${activeInventoryProductWhere('p')} ORDER BY CASE WHEN COALESCE(p.item_type,'product')='supply' THEN 0 ELSE 1 END, p.name`),
       req.tdb.all(`SELECT bi.branch_id, bi.product_id, bi.quantity::float AS quantity FROM {s}.branch_inventory bi ORDER BY bi.branch_id, bi.product_id`),
     ]);
     res.json({
       suppliers: suppliers.map((row) => ({ ...row, id: Number(row.id), active: Number(row.active) })),
       branches: branches.map((row) => ({ id: Number(row.id), name: row.name, active: Number(row.active) })),
-      products: products.map((row) => ({ id: Number(row.id), name: row.name, price: money(row.price), unitCost: preciseCost(row.unit_cost), categoryName: row.category_name })),
+      products: products.map((row) => {
+        const itemType = row.item_type === 'supply' ? 'supply' : 'product';
+        return {
+          id: Number(row.id),
+          name: row.name,
+          itemType,
+          stockUnit: productDisplayUnit(row),
+          price: itemType === 'supply' ? 0 : money(row.price),
+          unitCost: preciseCost(row.unit_cost),
+          categoryName: itemType === 'supply' ? normalizeSupplyCategory(row.supply_category) : row.category_name,
+        };
+      }),
       branchStock: stock.map((row) => ({ branchId: Number(row.branch_id), productId: Number(row.product_id), quantity: Number(row.quantity) })),
     });
   } catch (error) { next(error); }
@@ -148,7 +167,7 @@ router.post('/orders', async (req, res, next) => {
       const branch = await tx.get('SELECT id,name FROM {s}.branches WHERE id=$1 AND active=1', [branchId]);
       if (!supplier || !branch) throw badRequest('Proveedor o sucursal no disponible');
       const ids = [...new Set(inputItems.map((row) => Number(row.productId)).filter(Boolean))];
-      const products = await tx.all('SELECT id,name FROM {s}.products WHERE id=ANY($1::int[]) AND (active=1 OR pos_active=1)', [ids]);
+      const products = await tx.all(`SELECT id,name FROM {s}.products WHERE id=ANY($1::int[]) AND ${activeInventoryProductWhere()}`, [ids]);
       const productMap = new Map(products.map((row) => [Number(row.id), row]));
       const items = inputItems.map((row) => {
         const product = productMap.get(Number(row.productId)); const quantity = Number(row.quantity); const unitCost = Number(row.unitCost);
@@ -206,7 +225,7 @@ router.put('/orders/:id', async (req, res, next) => {
       const branch = await tx.get('SELECT id,name FROM {s}.branches WHERE id=$1', [branchId]);
       if (!supplier || !branch) throw badRequest('Proveedor o sucursal no disponible');
       const ids = [...new Set(inputItems.map((row) => Number(row.productId)).filter(Boolean))];
-      const products = await tx.all('SELECT id,name FROM {s}.products WHERE id=ANY($1::int[]) AND (active=1 OR pos_active=1)', [ids]);
+      const products = await tx.all(`SELECT id,name FROM {s}.products WHERE id=ANY($1::int[]) AND ${activeInventoryProductWhere()}`, [ids]);
       const productMap = new Map(products.map((row) => [Number(row.id), row]));
       const items = inputItems.map((row) => {
         const product = productMap.get(Number(row.productId)); const quantity = Number(row.quantity); const unitCost = Number(row.unitCost);
@@ -273,15 +292,41 @@ router.post('/orders/:id/receive', async (req,res,next)=>{
         const product=await tx.get('SELECT id,COALESCE(unit_cost,0)::float AS unit_cost FROM {s}.products WHERE id=$1 FOR UPDATE',[item.productId]);
         if(!product)throw badRequest(`El producto ${item.productName} ya no existe`);
         const stock=await currentProductStock(tx,item.productId); const oldCost=preciseCost(product.unit_cost);
-        const weighted=preciseCost(((stock*oldCost)+(item.quantity*item.unitCost))/(stock+item.quantity));
+        const cpp=computeWeightedAverageCost({ previousStock: stock, previousCost: oldCost, entryQuantity: item.quantity, entryCost: item.unitCost });
+        const weighted=cpp.newCost;
         await tx.run('UPDATE {s}.products SET unit_cost=$1 WHERE id=$2',[weighted,item.productId]);
         await tx.run(`INSERT INTO {s}.inventory_movements (product_id,type,quantity,unit_cost,total_cost,notes,created_by,branch_id,purchase_order_id,source_type) VALUES ($1,'entrada',$2,$3,$4,$5,$6,$7,$8,'purchase')`,[item.productId,item.quantity,item.unitCost,item.lineTotal,`Compra ${order.order_number}`,req.user.username,order.branch_id,id]);
         await tx.run(`INSERT INTO {s}.branch_inventory (branch_id,product_id,quantity,initial_quantity,baseline_started_at,updated_at) VALUES ($1,$2,$3,0,now(),now()) ON CONFLICT(branch_id,product_id) DO UPDATE SET quantity={s}.branch_inventory.quantity+EXCLUDED.quantity,updated_at=now()`,[order.branch_id,item.productId,item.quantity]);
-        costUpdates.push({productId:item.productId,productName:item.productName,previousStock:stock,previousCost:oldCost,purchasedQuantity:item.quantity,purchaseCost:item.unitCost,weightedCost:weighted});
+        await recordCostLedgerEntry(tx, {
+          productId: item.productId,
+          sourceType: 'purchase',
+          referenceId: id,
+          referenceLabel: `${order.order_number} · ${order.supplier_name}`,
+          branchId: order.branch_id,
+          branchName: order.branch_name || '',
+          previousStock: cpp.previousStock,
+          previousCost: cpp.previousCost,
+          entryQuantity: cpp.entryQuantity,
+          entryCost: cpp.entryCost,
+          newStock: cpp.newStock,
+          newCost: cpp.newCost,
+          method: cpp.method,
+          notes: `Recepción de orden ${order.order_number} (${order.supplier_name})`,
+          actor: req.user.username,
+        });
+        costUpdates.push({productId:item.productId,productName:item.productName,previousStock:cpp.previousStock,previousCost:cpp.previousCost,purchasedQuantity:cpp.entryQuantity,purchaseCost:cpp.entryCost,weightedCost:weighted,method:cpp.method});
       }
+      const recipeCostUpdates = await recalculateAffectedRecipeCosts(tx, items.map((item) => item.productId), [], {
+        referenceId: id,
+        referenceLabel: `${order.order_number} · ${order.supplier_name}`,
+        branchId: order.branch_id,
+        branchName: order.branch_name || '',
+        notes: `Costo recalculado al recibir compra ${order.order_number}`,
+        actor: req.user.username,
+      });
       await tx.run(`UPDATE {s}.purchase_orders SET status='received',received_by=$1,received_at=now(),updated_at=now() WHERE id=$2`,[req.user.username,id]);
-      await writePurchaseAudit(tx,'purchase_order',id,'received',{orderNumber:order.order_number,total:Number(order.total),items,costUpdates},req.user.username);
-      return {orderNumber:order.order_number,items:items.length,total:money(order.total),costUpdates};
+      await writePurchaseAudit(tx,'purchase_order',id,'received',{orderNumber:order.order_number,total:Number(order.total),items,costUpdates,recipeCostUpdates},req.user.username);
+      return {orderNumber:order.order_number,items:items.length,total:money(order.total),costUpdates,recipeCostUpdates};
     });
     res.json({ok:true,...result});
   }catch(error){if(error.statusCode)return res.status(error.statusCode).json({error:error.message});next(error);}
@@ -307,25 +352,32 @@ router.get('/transfer-stock', async (req, res, next) => {
     if (!from || !to) return res.status(404).json({ error: 'Una sucursal ya no está disponible' });
 
     const products = await req.tdb.all(
-      `SELECT p.id,p.name,COALESCE(c.name,'Sin categoría') AS category_name,
+      `SELECT p.id,p.name,COALESCE(p.item_type,'product') AS item_type,COALESCE(p.supply_category,'') AS supply_category,
+              COALESCE(p.stock_unit,'pcs') AS stock_unit,p.grocery_unit,
+              COALESCE(c.name,'Sin categoría') AS category_name,
               COALESCE(source.quantity,0)::float AS from_quantity,
               COALESCE(destination.quantity,0)::float AS to_quantity
        FROM {s}.products p
        LEFT JOIN {s}.categories c ON c.id=p.category_id
        LEFT JOIN {s}.branch_inventory source ON source.product_id=p.id AND source.branch_id=$1
        LEFT JOIN {s}.branch_inventory destination ON destination.product_id=p.id AND destination.branch_id=$2
-       WHERE (p.active=1 OR p.pos_active=1)
-       ORDER BY p.name`,
+       WHERE ${activeInventoryProductWhere('p')}
+       ORDER BY CASE WHEN COALESCE(p.item_type,'product')='supply' THEN 0 ELSE 1 END, p.name`,
       [fromId, toId]
     );
-    const rows = products.map((row) => ({
-      productId: Number(row.id),
-      productName: row.name,
-      categoryName: row.category_name,
-      fromQuantity: n(row.from_quantity),
-      availableFrom: Math.max(0, n(row.from_quantity)),
-      toQuantity: n(row.to_quantity),
-    }));
+    const rows = products.map((row) => {
+      const itemType = row.item_type === 'supply' ? 'supply' : 'product';
+      return {
+        productId: Number(row.id),
+        productName: row.name,
+        itemType,
+        stockUnit: productDisplayUnit(row),
+        categoryName: itemType === 'supply' ? normalizeSupplyCategory(row.supply_category) : row.category_name,
+        fromQuantity: n(row.from_quantity),
+        availableFrom: Math.max(0, n(row.from_quantity)),
+        toQuantity: n(row.to_quantity),
+      };
+    });
     const summaryFor = (key) => ({
       totalUnits: n(rows.reduce((sum, row) => sum + row[key], 0)),
       productsWithStock: rows.filter((row) => row[key] > 0).length,
@@ -358,7 +410,7 @@ router.post('/transfers', async (req, res, next) => {
       if (!from || !to) throw badRequest('Una sucursal no está disponible');
 
       const ids = [...new Set(input.map((row) => Number(row.productId)).filter((id) => Number.isInteger(id) && id > 0))];
-      const products = await tx.all('SELECT id,name FROM {s}.products WHERE id=ANY($1::int[]) AND (active=1 OR pos_active=1)', [ids]);
+      const products = await tx.all(`SELECT id,name FROM {s}.products WHERE id=ANY($1::int[]) AND ${activeInventoryProductWhere()}`, [ids]);
       const productMap = new Map(products.map((product) => [Number(product.id), product]));
       const grouped = new Map();
       for (const row of input) {
