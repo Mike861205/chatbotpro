@@ -3,11 +3,17 @@ const { requireAuth, requireOwner, requireModules } = require('../middleware/aut
 const { ensureCostingSchema, money } = require('../utils/costing');
 const { ensurePurchasingSchema } = require('../utils/purchasing');
 const { getSetting } = require('../db');
-const { parseCustomPaymentMethods, isCustomPaymentMethod } = require('../utils/paymentMethods');
+const {
+  PLATFORM_PROVIDERS,
+  parseCustomPaymentMethods,
+  isCustomPaymentMethod,
+  normalizePlatformProvider,
+  platformProviderLabel,
+} = require('../utils/paymentMethods');
 
 const router = express.Router();
 router.use(requireAuth);
-router.use(requireModules('ventas', 'ventas-productos', 'cortes', 'cancelaciones', 'pos'));
+router.use(requireModules('ventas', 'ventas-productos', 'plataformas', 'cortes', 'cancelaciones', 'pos'));
 router.use(requireOwner);
 router.use(async (req, res, next) => {
   try {
@@ -1010,5 +1016,245 @@ router.get('/by-product', async (req, res, next) => {
     next(error);
   }
 });
+
+function buildPlatformsAnalytics(orders = [], providerFilter = 'all') {
+  const providerTotals = new Map([
+    ['uber', { id: 'uber', label: 'Uber Eats', shortLabel: 'Uber', color: '#06c167', sales: 0, orders: 0 }],
+    ['didi', { id: 'didi', label: 'Didi Food', shortLabel: 'Didi', color: '#ff7d20', sales: 0, orders: 0 }],
+    ['rappi', { id: 'rappi', label: 'Rappi', shortLabel: 'Rappi', color: '#ff441f', sales: 0, orders: 0 }],
+    ['other', { id: 'other', label: 'Plataforma general', shortLabel: 'General', color: '#0ea5e9', sales: 0, orders: 0 }],
+  ]);
+  const timelineMap = new Map();
+  const branchMap = new Map();
+  const detailOrders = [];
+
+  let businessTotalSales = 0;
+  let globalPlatformSales = 0;
+  let globalPlatformOrders = 0;
+
+  for (const order of orders) {
+    const orderTotal = Math.max(0, Number(order.effective_total ?? order.total ?? 0));
+    businessTotalSales += orderTotal;
+
+    const method = String(order.payment_method || '').trim().toLowerCase();
+    const breakdown = parseJson(order.payment_breakdown, {});
+    let platformAmount = 0;
+    let mixed = false;
+    if (method === 'platform') {
+      platformAmount = orderTotal;
+    } else if (method === 'mixed' || method === 'multiple') {
+      platformAmount = Math.max(0, Number(breakdown?.platform || 0));
+      mixed = platformAmount > 0;
+    }
+    if (platformAmount <= 0) continue;
+
+    const providerKey = normalizePlatformProvider(breakdown?.platformProvider || breakdown?.platform_provider) || 'other';
+    if (providerFilter && providerFilter !== 'all' && providerKey !== providerFilter) {
+      continue;
+    }
+
+    globalPlatformSales += platformAmount;
+    globalPlatformOrders += 1;
+
+    const bucket = providerTotals.get(providerKey) || providerTotals.get('other');
+    bucket.sales += platformAmount;
+    bucket.orders += 1;
+
+    const saleDate = String(order.sale_date || '');
+    if (saleDate) {
+      if (!timelineMap.has(saleDate)) {
+        timelineMap.set(saleDate, {
+          date: saleDate,
+          label: order.sale_date_label || saleDate,
+          uber: 0,
+          didi: 0,
+          rappi: 0,
+          other: 0,
+          total: 0,
+          orders: 0,
+        });
+      }
+      const dayEntry = timelineMap.get(saleDate);
+      dayEntry[providerKey] = money(dayEntry[providerKey] + platformAmount);
+      dayEntry.total = money(dayEntry.total + platformAmount);
+      dayEntry.orders += 1;
+    }
+
+    const bId = Number(order.branch_id || 0);
+    const bName = order.branch_name || 'Sin sucursal';
+    if (!branchMap.has(bId)) {
+      branchMap.set(bId, {
+        branchId: bId,
+        branchName: bName,
+        uber: 0,
+        didi: 0,
+        rappi: 0,
+        other: 0,
+        total: 0,
+        orders: 0,
+      });
+    }
+    const bEntry = branchMap.get(bId);
+    bEntry[providerKey] = money(bEntry[providerKey] + platformAmount);
+    bEntry.total = money(bEntry.total + platformAmount);
+    bEntry.orders += 1;
+
+    const items = parseJson(order.items, []);
+    const itemsSummary = Array.isArray(items)
+      ? items.map((it) => `${Number(it?.qty || 1)}× ${String(it?.name || 'Producto')}`).join(', ')
+      : '';
+
+    detailOrders.push({
+      id: Number(order.id),
+      createdAt: order.created_at_label || order.sale_date || '',
+      saleDate,
+      branchId: bId,
+      branchName: bName,
+      provider: providerKey,
+      providerLabel: providerKey === 'other' ? 'Plataforma general' : platformProviderLabel(providerKey),
+      status: order.status || 'entregado',
+      mixed,
+      platformAmount: money(platformAmount),
+      orderTotal: money(orderTotal),
+      itemsSummary,
+      notes: String(order.notes || ''),
+    });
+  }
+
+  const baseProviders = ['uber', 'didi', 'rappi'].map((id) => providerTotals.get(id));
+  const otherProvider = providerTotals.get('other');
+  if (otherProvider.orders > 0) baseProviders.push(otherProvider);
+
+  const rankedProviders = baseProviders
+    .map((p) => ({
+      id: p.id,
+      label: p.label,
+      shortLabel: p.shortLabel,
+      color: p.color,
+      sales: money(p.sales),
+      orders: p.orders,
+      avgTicket: p.orders > 0 ? money(p.sales / p.orders) : 0,
+      sharePercent: globalPlatformSales > 0 ? Number(((p.sales / globalPlatformSales) * 100).toFixed(1)) : 0,
+    }))
+    .sort((a, b) => (b.sales - a.sales) || (b.orders - a.orders) || a.label.localeCompare(b.label, 'es'));
+
+  const leaderCandidate = rankedProviders.find((p) => p.sales > 0 || p.orders > 0) || null;
+  const providers = rankedProviders.map((p, idx) => ({
+    ...p,
+    rank: idx + 1,
+    isLeader: Boolean(leaderCandidate && leaderCandidate.id === p.id),
+  }));
+
+  const timeline = [...timelineMap.values()].sort((a, b) => a.date.localeCompare(b.date));
+  const branchBreakdown = [...branchMap.values()]
+    .map((b) => ({
+      ...b,
+      sharePercent: globalPlatformSales > 0 ? Number(((b.total / globalPlatformSales) * 100).toFixed(1)) : 0,
+    }))
+    .sort((a, b) => b.total - a.total);
+
+  detailOrders.sort((a, b) => b.id - a.id);
+
+  const totalSales = money(globalPlatformSales);
+  const businessSales = money(businessTotalSales);
+  return {
+    summary: {
+      totalSales,
+      totalOrders: globalPlatformOrders,
+      avgTicket: globalPlatformOrders > 0 ? money(globalPlatformSales / globalPlatformOrders) : 0,
+      businessTotalSales: businessSales,
+      platformSharePercent: businessTotalSales > 0 ? Number(((globalPlatformSales / businessTotalSales) * 100).toFixed(1)) : 0,
+      leader: leaderCandidate
+        ? {
+            id: leaderCandidate.id,
+            label: leaderCandidate.label,
+            sales: leaderCandidate.sales,
+            orders: leaderCandidate.orders,
+            sharePercent: leaderCandidate.sharePercent,
+            color: leaderCandidate.color,
+          }
+        : null,
+    },
+    providers,
+    timeline,
+    branchBreakdown,
+    orders: detailOrders.slice(0, 250),
+  };
+}
+
+router.get('/platforms', async (req, res, next) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    const tz = req.timezone || TZ;
+    const period = resolveProductSalesPeriod(req.query, tz);
+    const params = [period.startDate, period.endDate];
+    const branchFilter = branchSql(req.query.branch, params);
+    const rawProv = String(req.query.provider || 'all').trim().toLowerCase();
+    const providerFilter = ['uber', 'didi', 'rappi', 'other'].includes(rawProv) ? rawProv : 'all';
+
+    const ordersSql = `
+      SELECT o.id, o.items, o.status, o.notes, o.payment_method, o.payment_breakdown,
+             (o.total - COALESCE(o.sar_credit_adjustment_total, 0))::float AS effective_total,
+             COALESCE(o.service_branch_id, o.pickup_branch_id, 0) AS branch_id,
+             COALESCE(b.name, NULLIF(o.service_branch_name, ''), NULLIF(o.pickup_branch_name, ''), 'Sin sucursal') AS branch_name,
+             to_char((COALESCE(o.credit_paid_at, o.created_at) AT TIME ZONE '${tz}')::date, 'YYYY-MM-DD') AS sale_date,
+             to_char((COALESCE(o.credit_paid_at, o.created_at) AT TIME ZONE '${tz}'), 'DD/MM') AS sale_date_label,
+             to_char((COALESCE(o.credit_paid_at, o.created_at) AT TIME ZONE '${tz}'), 'DD/MM/YYYY HH24:MI') AS created_at_label
+      FROM {s}.orders o
+      LEFT JOIN {s}.branches b ON b.id = COALESCE(o.service_branch_id, o.pickup_branch_id)
+      WHERE o.status != 'cancelado'
+        AND o.channel <> 'table_account'
+        AND COALESCE(o.payment_status, 'paid') = 'paid'
+        AND (COALESCE(o.credit_paid_at, o.created_at) AT TIME ZONE '${tz}')::date BETWEEN $1::date AND $2::date
+        ${branchFilter.orderClause}
+      ORDER BY COALESCE(o.credit_paid_at, o.created_at) ASC, o.id ASC`;
+
+    const [orders, branches, platformEnabled, uberFlag, didiFlag, rappiFlag] = await Promise.all([
+      req.tdb.all(ordersSql, params),
+      req.tdb.all('SELECT id, name, active FROM {s}.branches ORDER BY active DESC, name ASC'),
+      getSetting(req.tdb, 'chatbot_payment_pickup_platform', '0'),
+      getSetting(req.tdb, 'platform_provider_uber', '1'),
+      getSetting(req.tdb, 'platform_provider_didi', '1'),
+      getSetting(req.tdb, 'platform_provider_rappi', '1'),
+    ]);
+
+    const analytics = buildPlatformsAnalytics(orders, providerFilter);
+    const selectedBranchName = branchFilter.key === 'all'
+      ? 'Todas las sucursales (General)'
+      : branchFilter.key === 'general'
+        ? 'Sin sucursal'
+        : (branches.find((b) => String(b.id) === branchFilter.key)?.name || 'Sucursal');
+
+    res.json({
+      period,
+      scope: {
+        branch: branchFilter.key,
+        branchName: selectedBranchName,
+        provider: providerFilter,
+        providerLabel: providerFilter === 'all'
+          ? 'Todas las plataformas'
+          : providerFilter === 'other'
+            ? 'Plataforma general'
+            : platformProviderLabel(providerFilter),
+      },
+      config: {
+        platformEnabled: platformEnabled === '1',
+        providers: PLATFORM_PROVIDERS.map((p) => ({
+          id: p.id,
+          label: p.label,
+          color: p.color,
+          enabled: platformEnabled === '1' && ({ uber: uberFlag, didi: didiFlag, rappi: rappiFlag }[p.id] !== '0'),
+        })),
+      },
+      branches: branches.map((row) => ({ id: Number(row.id), name: row.name, active: Number(row.active) })),
+      ...analytics,
+    });
+  } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json({ error: error.message });
+    next(error);
+  }
+});
+
+router.buildPlatformsAnalytics = buildPlatformsAnalytics;
 
 module.exports = router;

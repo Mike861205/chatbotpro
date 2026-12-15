@@ -16,7 +16,13 @@ const { isPayrollCategoryName, listAdvanceEmployees, resolveAdvanceEmployee, adv
 const { ensureBranchStockSchema, initializeBranchStock, applyBranchSaleStock, restoreBranchSaleStock } = require('../utils/branchStock');
 const { attachStockDeductionsToItems } = require('../utils/recipes');
 const { emitNewOrder, emitSelfServiceStatus } = require('../notifications');
-const { parseCustomPaymentMethods, isCustomPaymentMethod } = require('../utils/paymentMethods');
+const {
+  PLATFORM_PROVIDERS,
+  parseCustomPaymentMethods,
+  isCustomPaymentMethod,
+  normalizePlatformProvider,
+  platformProviderLabel,
+} = require('../utils/paymentMethods');
 const { loadProductTaxConfig, effectiveProductPrice, productTaxLineSnapshot, applyProductTaxToCatalogProduct } = require('../utils/productTax');
 const { applyPromotionsToItems, getActivePromotions, decorateCatalogProducts } = require('../utils/promotions');
 const { isProductAvailableToday } = require('../utils/productAvailability');
@@ -440,6 +446,28 @@ async function getSessionTotals(t, sessionId) {
       createdAt: row.created_at,
     };
   });
+  const platformRows = await t.all(
+    `SELECT payment_method, payment_breakdown, ${effectiveTotal}::float AS effective_total
+     FROM {s}.orders
+     WHERE ${paidInSession}
+       AND (payment_method = 'platform'
+         OR (payment_method = 'mixed' AND payment_breakdown ~ '^\\s*\\{.*\\}\\s*$' AND COALESCE((payment_breakdown::jsonb ->> 'platform')::numeric, 0) > 0))`,
+    [sessionId]
+  );
+  const platformBreakdown = {
+    uber: { id: 'uber', label: 'Uber Eats', total: 0, tickets: 0 },
+    didi: { id: 'didi', label: 'Didi Food', total: 0, tickets: 0 },
+    rappi: { id: 'rappi', label: 'Rappi', total: 0, tickets: 0 },
+    other: { id: 'other', label: 'Plataforma general', total: 0, tickets: 0 },
+  };
+  for (const row of platformRows) {
+    const bd = parseJsonObject(row.payment_breakdown);
+    const amount = row.payment_method === 'platform' ? n(row.effective_total) : n(bd.platform);
+    if (amount <= 0) continue;
+    const key = normalizePlatformProvider(bd.platformProvider || bd.platform_provider) || 'other';
+    platformBreakdown[key].total = n(platformBreakdown[key].total + amount);
+    platformBreakdown[key].tickets += 1;
+  }
   const tables = await getSessionTableSummary(t, sessionId);
   return {
     tickets: Number(sales?.tickets || 0),
@@ -453,6 +481,7 @@ async function getSessionTotals(t, sessionId) {
       other: n(sales?.sales_other_only),
     },
     customPayments,
+    platformBreakdown,
     openCredit: {
       tickets: openCreditLines.length,
       total: n(openCreditLines.reduce((sum, line) => sum + line.amount, 0)),
@@ -852,6 +881,15 @@ function normalizePayment(method, paymentInput, total, cashReceivedInput, custom
   let cashReceived = 0;
   let cashChange = 0;
   const cardType = String(paymentInput?.cardType || paymentInput?.card_type || '').trim().toLowerCase();
+  const rawPlatform = String(paymentInput?.platformProvider || paymentInput?.platform_provider || '').trim().toLowerCase();
+  const platformProvider = rawPlatform === 'uber' || rawPlatform === 'uber_eats' || rawPlatform === 'ubereats' || rawPlatform === 'uber eats'
+    ? 'uber'
+    : rawPlatform === 'didi' || rawPlatform === 'didi_food' || rawPlatform === 'didifood' || rawPlatform === 'didi food'
+      ? 'didi'
+      : rawPlatform === 'rappi'
+        ? 'rappi'
+        : '';
+  const platformProviderLabels = { uber: 'Uber Eats', didi: 'Didi Food', rappi: 'Rappi' };
 
   const customMethod = customMethods.find((item) => item.id === method);
   if (!PAYMENT_METHODS.has(method) && !customMethod) throw badRequest('Método de pago inválido');
@@ -895,6 +933,10 @@ function normalizePayment(method, paymentInput, total, cashReceivedInput, custom
   }
   if (method === 'platform') {
     breakdown.platform = n(total);
+    if (platformProvider) {
+      breakdown.platformProvider = platformProvider;
+      breakdown.platformLabel = platformProviderLabels[platformProvider];
+    }
     return { method, breakdown, cashReceived: 0, cashChange: 0 };
   }
 
@@ -908,6 +950,10 @@ function normalizePayment(method, paymentInput, total, cashReceivedInput, custom
   if (breakdown.card > 0) {
     if (!['debit', 'credit'].includes(cardType)) throw badRequest('Selecciona si la tarjeta es de débito o crédito');
     breakdown.cardType = cardType;
+  }
+  if (breakdown.platform > 0 && platformProvider) {
+    breakdown.platformProvider = platformProvider;
+    breakdown.platformLabel = platformProviderLabels[platformProvider];
   }
   const used = [breakdown.cash, breakdown.card, breakdown.transfer, breakdown.platform].filter((value) => value > 0).length;
   const paid = n(breakdown.cash + breakdown.card + breakdown.transfer + breakdown.platform);
@@ -2031,15 +2077,32 @@ router.get('/payment-reconciliation/:method', async (req, res, next) => {
       const amount = row.payment_method === method ? n(row.effective_total)
         : row.payment_method === 'mixed' && !isCustomPaymentMethod(method) ? n(breakdown[method]) : 0;
       if (amount <= 0) return [];
+      const prov = method === 'platform'
+        ? (normalizePlatformProvider(breakdown.platformProvider || breakdown.platform_provider) || 'other')
+        : null;
       return [{ orderId: Number(row.id), ticket: row.invoice_code || `#${row.id}`,
         paidAt: row.paid_at, amount, mixed: row.payment_method === 'mixed',
-        cardType: method === 'card' ? (['debit', 'credit'].includes(breakdown.cardType) ? breakdown.cardType : 'unknown') : null }];
+        cardType: method === 'card' ? (['debit', 'credit'].includes(breakdown.cardType) ? breakdown.cardType : 'unknown') : null,
+        platformProvider: prov,
+        platformLabel: prov && prov !== 'other' ? platformProviderLabel(prov) : (method === 'platform' ? 'Plataforma general' : null) }];
     });
     const total = n(transactions.reduce((sum, row) => sum + row.amount, 0));
-    const groups = method === 'card' ? ['debit', 'credit', 'unknown'].map((type) => {
-      const matching = transactions.filter((row) => row.cardType === type);
-      return { type, count: matching.length, total: n(matching.reduce((sum, row) => sum + row.amount, 0)) };
-    }) : [];
+    const groups = method === 'card'
+      ? ['debit', 'credit', 'unknown'].map((type) => {
+          const matching = transactions.filter((row) => row.cardType === type);
+          return { type, count: matching.length, total: n(matching.reduce((sum, row) => sum + row.amount, 0)) };
+        })
+      : method === 'platform'
+        ? [...PLATFORM_PROVIDERS.map((p) => p.id), 'other'].map((type) => {
+            const matching = transactions.filter((row) => row.platformProvider === type);
+            return {
+              type,
+              label: type === 'other' ? 'Sin rubro específico' : platformProviderLabel(type),
+              count: matching.length,
+              total: n(matching.reduce((sum, row) => sum + row.amount, 0)),
+            };
+          })
+        : [];
     const storedLabel = rows.find((row) => row.payment_method === method && parseJsonObject(row.payment_breakdown).customLabel);
     const label = method === 'card' ? 'Tarjeta' : method === 'transfer' ? 'Transferencia'
       : method === 'platform' ? 'Plataforma'

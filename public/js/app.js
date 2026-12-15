@@ -77,6 +77,8 @@ let orderScheduledOnly = false;
 let orderPage = 1;
 let orderBranchFilter = '';
 let ORDER_BRANCH_OPTIONS = null;
+let orderPaymentMethods = [];
+let ORDER_PAYMENT_OPTIONS = null;
 const ORDER_PAGE_SIZE = 10;
 let orderTodayOnly = true;
 let orderDateStart = '';
@@ -123,7 +125,7 @@ const DASHBOARD_PERIOD_LABELS = {
   month: 'del mes',
   year: 'del año',
 };
-let POS_PAYMENT_FORM = { cashReceived: '', cash: '', card: '', cardType: '', transfer: '', platform: '', creditCustomerName: '', creditCustomerPhone: '', notes: '', deliveryAddress: '', deliveryNeighborhood: '', deliveryReference: '' };
+let POS_PAYMENT_FORM = { cashReceived: '', cash: '', card: '', cardType: '', transfer: '', platform: '', platformProvider: '', creditCustomerName: '', creditCustomerPhone: '', notes: '', deliveryAddress: '', deliveryNeighborhood: '', deliveryReference: '' };
 let POS_SAR_EXONERATION = { enabled: false, name: '', rtn: '', evidenceType: 'OCE', evidenceNumber: '' };
 let POS_SAR_DELIVERY_CATEGORY = '';
 let LAST_POS_SALE = null;
@@ -1076,6 +1078,7 @@ const VIEW_META = {
   kds: ['Pantallas KDS', 'Comandas automáticas por área de preparación', 'ph-monitor-play'],
   ventas: ['Ventas', 'Reportes diarios y mensuales por sucursal', 'ph-chart-line-up'],
   'ventas-productos': ['Ventas por producto', 'Productos vendidos por día, semana, mes o rango', 'ph-chart-bar'],
+  plataformas: ['Plataformas', 'Ventas, comparativa y ranking de Uber Eats, Didi Food y Rappi', 'ph-moped'],
   sar: ['Facturación Honduras', 'CAI, ventas y compras ante el SAR', 'ph-receipt'],
   facturacion: ['Facturación MX', 'CFDI 4.0, timbrado y portal de autofacturación', 'ph-file-text'],
   cfdi: ['CFDI emitidos', 'Facturas, archivos fiscales y seguimiento de cancelaciones', 'ph-files'],
@@ -1107,6 +1110,7 @@ const VIEW_LOADERS = {
   kds: loadKds,
   ventas: loadSalesReport,
   'ventas-productos': () => window.loadSalesByProduct?.(),
+  plataformas: () => window.loadPlatformsReport?.(),
   sar: () => window.loadSar?.(),
   facturacion: loadInvoicing,
   cfdi: loadCfdiDocuments,
@@ -4244,23 +4248,49 @@ function custAvatar(name) {
   return `<div class="cav" style="background:linear-gradient(135deg,hsl(${hue} 70% 48%),hsl(${hue} 75% 62%))">${esc(initials)}</div>`;
 }
 
+const POS_PLATFORM_PROVIDERS = [
+  { id: 'uber', label: 'Uber Eats', shortLabel: 'Uber', color: '#06c167', settingKey: 'platform_provider_uber' },
+  { id: 'didi', label: 'Didi Food', shortLabel: 'Didi', color: '#ff7d20', settingKey: 'platform_provider_didi' },
+  { id: 'rappi', label: 'Rappi', shortLabel: 'Rappi', color: '#ff441f', settingKey: 'platform_provider_rappi' },
+];
+
+function enabledPosPlatformProviders() {
+  if (SETTINGS?.chatbot_payment_pickup_platform !== '1') return [];
+  const enabled = POS_PLATFORM_PROVIDERS.filter((provider) => String(SETTINGS?.[provider.settingKey] ?? '1') !== '0');
+  return enabled.length ? enabled : [...POS_PLATFORM_PROVIDERS];
+}
+
+function platformProviderDisplayName(breakdown = null) {
+  const raw = String(breakdown?.platformProvider || breakdown?.platform_provider || '').trim().toLowerCase();
+  if (raw === 'uber' || raw === 'uber_eats' || raw === 'ubereats') return 'Uber Eats';
+  if (raw === 'didi' || raw === 'didi_food' || raw === 'didifood') return 'Didi Food';
+  if (raw === 'rappi') return 'Rappi';
+  return String(breakdown?.platformLabel || '').trim();
+}
+
 function orderPaymentLabel(method, breakdown = null) {
   const normalizedMethod = String(method || '').toLowerCase();
   const cardType = String(breakdown?.cardType || breakdown?.card_type || '').toLowerCase();
+  const platformName = platformProviderDisplayName(breakdown);
   if (normalizedMethod === 'card') {
     if (cardType === 'debit') return 'Tarjeta débito';
     if (cardType === 'credit') return 'Tarjeta crédito';
     return 'Tarjeta';
   }
+  if (normalizedMethod === 'platform') {
+    return platformName ? `Plataforma · ${platformName}` : 'Plataforma';
+  }
   if (normalizedMethod === 'mixed') {
     if (Number(breakdown?.card || 0) > 0 && cardType === 'debit') return 'Mixto · tarjeta débito';
     if (Number(breakdown?.card || 0) > 0 && cardType === 'credit') return 'Mixto · tarjeta crédito';
+    if (Number(breakdown?.platform || 0) > 0 && platformName) return `Mixto · ${platformName}`;
     return 'Pago mixto';
   }
   return {
     cash: 'Efectivo',
     transfer: 'Transferencia',
     platform: 'Plataforma',
+    credit: 'Crédito / Fiado',
   }[normalizedMethod] || breakdown?.customLabel || CUSTOM_PAYMENT_METHODS.find((item) => item.id === normalizedMethod)?.label || '—';
 }
 
@@ -4880,12 +4910,102 @@ async function syncOrdersBranchFilter() {
   select.value = orderBranchFilter;
 }
 
+function fallbackOrderPaymentOptions() {
+  const core = [
+    { id: 'cash', label: 'Efectivo', icon: 'ph-money', type: 'core', active: true },
+    { id: 'card', label: 'Tarjeta', icon: 'ph-credit-card', type: 'core', active: true },
+    { id: 'transfer', label: 'Transferencia', icon: 'ph-bank', type: 'core', active: true },
+    { id: 'platform', label: 'Plataforma', icon: 'ph-device-mobile', type: 'core', active: true },
+    { id: 'mixed', label: 'Pago mixto', icon: 'ph-arrows-split', type: 'core', active: true },
+  ];
+  const custom = (CUSTOM_PAYMENT_METHODS || [])
+    .filter((item) => item?.id && item?.label && item.active !== false)
+    .map((item) => ({ id: String(item.id).toLowerCase(), label: item.label, icon: 'ph-wallet', type: 'custom', active: true }));
+  return [...core, ...custom];
+}
+
+function selectedOrderPaymentLabels() {
+  const list = Array.isArray(ORDER_PAYMENT_OPTIONS) ? ORDER_PAYMENT_OPTIONS : fallbackOrderPaymentOptions();
+  const map = new Map(list.map((opt) => [String(opt.id), opt.label]));
+  return orderPaymentMethods.map((id) => map.get(String(id)) || orderPaymentLabel(id));
+}
+
+function renderOrdersPaymentChips() {
+  const container = $('#ordersPaymentChips');
+  if (!container) return;
+  const options = Array.isArray(ORDER_PAYMENT_OPTIONS) && ORDER_PAYMENT_OPTIONS.length
+    ? ORDER_PAYMENT_OPTIONS
+    : fallbackOrderPaymentOptions();
+  const selectedSet = new Set(orderPaymentMethods);
+  const allOn = selectedSet.size === 0;
+
+  const allChip = `<button type="button" class="orders-pay-chip is-all${allOn ? ' on' : ''}" data-pay-method="all" aria-pressed="${allOn ? 'true' : 'false'}">
+    <i class="ph-bold ${allOn ? 'ph-check-circle' : 'ph-circles-four'}"></i>
+    <span>Todos</span>
+  </button>`;
+
+  const methodChips = options.map((opt) => {
+    const id = String(opt.id);
+    const isOn = selectedSet.has(id);
+    return `<button type="button" class="orders-pay-chip${isOn ? ' on' : ''}" data-pay-method="${esc(id)}" aria-pressed="${isOn ? 'true' : 'false'}">
+      <i class="ph-bold ${isOn ? 'ph-check-square' : 'ph-square'}"></i>
+      <span>${esc(opt.label)}</span>
+      ${opt.active === false ? '<span class="orders-pay-chip-tag">Histórico</span>' : ''}
+    </button>`;
+  }).join('');
+
+  container.innerHTML = allChip + methodChips;
+}
+
+function updateOrdersPaymentSummary(orders = LAST_ORDERS) {
+  const summaryEl = $('#ordersPaymentSummary');
+  const clearBtn = $('#ordersPaymentClear');
+  const list = Array.isArray(orders) ? orders : [];
+  const countable = orderStatusFilter === 'cancelado'
+    ? list
+    : list.filter((o) => o.status !== 'cancelado');
+  const sumTotal = countable.reduce((acc, o) => acc + Number(o.total || 0), 0);
+  const countText = `${list.length} pedido${list.length === 1 ? '' : 's'}`;
+  const totalText = fmtMoney(sumTotal);
+
+  if (summaryEl) {
+    if (orderPaymentMethods.length) {
+      summaryEl.textContent = `${orderPaymentMethods.length} seleccionado${orderPaymentMethods.length === 1 ? '' : 's'} · ${countText} · ${totalText}`;
+      summaryEl.classList.add('is-active');
+    } else {
+      summaryEl.textContent = `Todos los medios · ${countText} · ${totalText}`;
+      summaryEl.classList.remove('is-active');
+    }
+  }
+  if (clearBtn) {
+    clearBtn.hidden = orderPaymentMethods.length === 0;
+  }
+}
+
+async function syncOrdersPaymentFilter(forceRefresh = false) {
+  const container = $('#ordersPaymentChips');
+  if (!container) return;
+  if (ORDER_PAYMENT_OPTIONS === null || forceRefresh) {
+    try {
+      const fetched = await api('/api/orders/payment-methods');
+      ORDER_PAYMENT_OPTIONS = Array.isArray(fetched) && fetched.length ? fetched : fallbackOrderPaymentOptions();
+    } catch {
+      ORDER_PAYMENT_OPTIONS = fallbackOrderPaymentOptions();
+    }
+  }
+  const validIds = new Set(ORDER_PAYMENT_OPTIONS.map((opt) => String(opt.id)));
+  orderPaymentMethods = orderPaymentMethods.filter((id) => validIds.has(String(id)));
+  renderOrdersPaymentChips();
+  updateOrdersPaymentSummary(LAST_ORDERS);
+}
+
 async function loadOrders() {
   syncOrdersFiltersUI();
-  await syncOrdersBranchFilter();
+  await Promise.all([syncOrdersBranchFilter(), syncOrdersPaymentFilter()]);
   const params = new URLSearchParams();
   if (orderStatusFilter) params.set('status', orderStatusFilter);
   if (orderBranchFilter) params.set('branchId', orderBranchFilter);
+  if (orderPaymentMethods.length) params.set('paymentMethods', orderPaymentMethods.join(','));
   if (orderScheduledOnly) params.set('scheduled', 'upcoming');
   if (!orderScheduledOnly && orderTodayOnly) params.set('todayOnly', '1');
   if (!orderScheduledOnly && !orderTodayOnly && orderDateStart) params.set('startDate', orderDateStart);
@@ -4893,6 +5013,7 @@ async function loadOrders() {
 
   const orders = await api(`/api/orders${params.toString() ? `?${params.toString()}` : ''}`);
   LAST_ORDERS = orders;
+  updateOrdersPaymentSummary(orders);
 
   const totalPages = Math.max(1, Math.ceil(orders.length / ORDER_PAGE_SIZE));
   if (orderPage > totalPages) orderPage = totalPages;
@@ -5135,12 +5256,23 @@ function exportOrdersPdf() {
   if (!globalThis.jspdf || !globalThis.jspdf.jsPDF) return toast('No se pudo cargar la librería PDF', true);
   const rows = formatExportRows(LAST_ORDERS);
   const doc = new globalThis.jspdf.jsPDF({ orientation: 'landscape' });
+  const activePayLabels = selectedOrderPaymentLabels();
+  const countable = orderStatusFilter === 'cancelado'
+    ? LAST_ORDERS
+    : LAST_ORDERS.filter((o) => o.status !== 'cancelado');
+  const totalSum = countable.reduce((acc, o) => acc + Number(o.total || 0), 0);
+  const metaParts = [
+    `Generado: ${fmtBusinessDateTime()}`,
+    `Medios de pago: ${activePayLabels.length ? activePayLabels.join(', ') : 'Todos'}`,
+    `Pedidos: ${LAST_ORDERS.length}`,
+    `Total: ${fmtMoney(totalSum)}`,
+  ];
   doc.setFontSize(14);
   doc.text(`Pedidos - ${ME?.tenant?.businessName || 'Negocio'}`, 14, 14);
-  doc.setFontSize(10);
-  doc.text(`Generado: ${fmtBusinessDateTime()}`, 14, 20);
+  doc.setFontSize(9.5);
+  doc.text(metaParts.join('  |  '), 14, 20);
   doc.autoTable({
-    startY: 24,
+    startY: 25,
     head: [['Pedido', 'Cliente', 'Telefono', 'Productos', 'Entrega', 'Ubicacion', 'Motivo cancelacion', 'Metodo pago', 'Total', 'Estatus', 'Fecha']],
     body: rows.map((r) => [r.pedido, r.cliente, r.telefono, r.productos, r.entrega, r.ubicacion, r.motivo_cancelacion, r.metodo_pago, fmtMoney(r.total), r.estatus, r.fecha]),
     styles: { fontSize: 8, cellPadding: 2.2 },
@@ -5206,8 +5338,35 @@ $('#ordersBranchFilter')?.addEventListener('change', (event) => {
   loadOrders();
 });
 
+$('#ordersPaymentChips')?.addEventListener('click', (event) => {
+  const btn = event.target.closest('button[data-pay-method]');
+  if (!btn) return;
+  const method = String(btn.dataset.payMethod || '');
+  if (!method) return;
+  if (method === 'all') {
+    if (!orderPaymentMethods.length) return;
+    orderPaymentMethods = [];
+  } else {
+    const idx = orderPaymentMethods.indexOf(method);
+    if (idx >= 0) orderPaymentMethods.splice(idx, 1);
+    else orderPaymentMethods.push(method);
+  }
+  orderPage = 1;
+  renderOrdersPaymentChips();
+  loadOrders();
+});
+
+$('#ordersPaymentClear')?.addEventListener('click', () => {
+  if (!orderPaymentMethods.length) return;
+  orderPaymentMethods = [];
+  orderPage = 1;
+  renderOrdersPaymentChips();
+  loadOrders();
+});
+
 $('#ordersClearDate')?.addEventListener('click', () => {
   orderBranchFilter = '';
+  orderPaymentMethods = [];
   orderTodayOnly = false;
   orderDateStart = '';
   orderDateEnd = '';
@@ -5461,6 +5620,10 @@ function posGrandTotal() {
 }
 
 function posMethodLabel(method, breakdown = null) {
+  if (method === 'platform') {
+    const prov = platformProviderDisplayName(breakdown);
+    return prov ? `Plataforma · ${prov}` : 'Plataforma';
+  }
   const coreLabel = {
     cash: 'Efectivo',
     card: 'Tarjeta',
@@ -5570,6 +5733,11 @@ function setPosPaymentEditMethod(method) {
   $('#posPaymentEditCashWrap').style.display = showCash ? 'block' : 'none';
   $('#posPaymentEditCardTypeWrap').style.display = ['card', 'mixed'].includes(method) ? 'block' : 'none';
   $('#posPaymentEditCardType').required = method === 'card';
+  const editPlatformWrap = $('#posPaymentEditPlatformWrap');
+  const editPlatformSelect = $('#posPaymentEditPlatformProvider');
+  const platformOptVisible = $('#posPaymentEditMethods [data-method="platform"]')?.style.display !== 'none';
+  if (editPlatformWrap) editPlatformWrap.style.display = ['platform', 'mixed'].includes(method) && platformOptVisible ? 'block' : 'none';
+  if (editPlatformSelect) editPlatformSelect.required = method === 'platform' && platformOptVisible;
   $('#posPaymentEditMixedWrap').style.display = showMixed ? 'block' : 'none';
   updatePosPaymentEditMixedHint();
 }
@@ -5632,6 +5800,9 @@ function openPosPaymentEditModal(id) {
   $('#posPaymentEditMixTransfer').value = String(Number(breakdown.transfer || 0));
   $('#posPaymentEditMixPlatform').value = String(Number(breakdown.platform || 0));
   $('#posPaymentEditCardType').value = breakdown.cardType || breakdown.card_type || '';
+  if ($('#posPaymentEditPlatformProvider')) {
+    $('#posPaymentEditPlatformProvider').value = breakdown.platformProvider || breakdown.platform_provider || '';
+  }
   $('#posPaymentEditMixCashReceived').value = String(sale.cash_received || Number(breakdown.cash || 0) || '');
   setPosPaymentEditMethod(method);
   $('#posPaymentEditModal').classList.add('show');
@@ -5740,7 +5911,7 @@ function setPosPaymentDefaults() {
 
 function resetPosPaymentForm() {
   POS_PAYMENT_METHOD = 'cash';
-  POS_PAYMENT_FORM = { cashReceived: '', cash: '', card: '', cardType: '', transfer: '', platform: '', creditCustomerName: '', creditCustomerPhone: '', notes: '', deliveryAddress: '', deliveryNeighborhood: '', deliveryReference: '' };
+  POS_PAYMENT_FORM = { cashReceived: '', cash: '', card: '', cardType: '', transfer: '', platform: '', platformProvider: '', creditCustomerName: '', creditCustomerPhone: '', notes: '', deliveryAddress: '', deliveryNeighborhood: '', deliveryReference: '' };
   POS_IS_DELIVERY = false;
   POS_DELIVERY_FEE = '';
   POS_CHECKOUT_IDEMPOTENCY_KEY = '';
@@ -5812,11 +5983,13 @@ function buildPosTicketData() {
     const subtotal = posCartTotal();
     const deliveryFee = POS_IS_DELIVERY ? moneyNum(Number(POS_DELIVERY_FEE) || 0) : 0;
     const total = moneyNum(subtotal + deliveryFee);
+    const selectedPlat = POS_PLATFORM_PROVIDERS.find((p) => p.id === POS_PAYMENT_FORM.platformProvider);
     const paymentBreakdown = {
       cash: POS_PAYMENT_METHOD === 'cash' ? total : moneyNum(POS_PAYMENT_FORM.cash || 0),
       card: POS_PAYMENT_METHOD === 'card' ? total : moneyNum(POS_PAYMENT_FORM.card || 0),
       transfer: POS_PAYMENT_METHOD === 'transfer' ? total : moneyNum(POS_PAYMENT_FORM.transfer || 0),
       platform: POS_PAYMENT_METHOD === 'platform' ? total : moneyNum(POS_PAYMENT_FORM.platform || 0),
+      ...(selectedPlat ? { platformProvider: selectedPlat.id, platformLabel: selectedPlat.label } : {}),
     };
     return {
       id: null,
@@ -6384,7 +6557,13 @@ function exportPosClosePdf(closeResult) {
       ['Cobrado efectivo', fmtMoney(collected.cash || 0)],
       ['Cobrado tarjeta', fmtMoney(collected.card || 0)],
       ['Cobrado transferencia', fmtMoney(collected.transfer || 0)],
-      ['Cobrado plataforma', fmtMoney(collected.platform || 0)],
+      ['Cobrado plataforma (Global)', fmtMoney(collected.platform || 0)],
+      ...(totals.platformBreakdown && Number(collected.platform || 0) > 0
+        ? ['uber', 'didi', 'rappi', 'other']
+            .map((key) => totals.platformBreakdown[key])
+            .filter((row) => row && (Number(row.total || 0) > 0 || (row.id !== 'other' && SETTINGS?.chatbot_payment_pickup_platform === '1')))
+            .map((row) => [`   • ${row.label} (${Number(row.tickets || 0)})`, fmtMoney(row.total || 0)])
+        : []),
       ['Ingresos manuales', fmtMoney(movements.income || 0)],
       ['Retiros', fmtMoney(movements.withdrawal || 0)],
       ['Gastos', fmtMoney(movements.expense || 0)],
@@ -6495,7 +6674,14 @@ function printPosCloseReport(closeResult) {
     <tr><td>Cobrado efectivo</td><td>${esc(fmtMoney(collected.cash || 0))}</td></tr>
     <tr><td>Cobrado tarjeta</td><td>${esc(fmtMoney(collected.card || 0))}</td></tr>
     <tr><td>Cobrado transferencia</td><td>${esc(fmtMoney(collected.transfer || 0))}</td></tr>
-    <tr><td>Cobrado plataforma</td><td>${esc(fmtMoney(collected.platform || 0))}</td></tr>
+    <tr><td><b>Cobrado plataforma (Global)</b></td><td><b>${esc(fmtMoney(collected.platform || 0))}</b></td></tr>
+    ${totals.platformBreakdown && Number(collected.platform || 0) > 0
+      ? ['uber', 'didi', 'rappi', 'other']
+          .map((key) => totals.platformBreakdown[key])
+          .filter((row) => row && (Number(row.total || 0) > 0 || (row.id !== 'other' && SETTINGS?.chatbot_payment_pickup_platform === '1')))
+          .map((row) => `<tr><td style="padding-left:20px">• ${esc(row.label)} (${esc(String(row.tickets || 0))})</td><td>${esc(fmtMoney(row.total || 0))}</td></tr>`)
+          .join('')
+      : ''}
     <tr><td>Ingresos</td><td>${esc(fmtMoney(movements.income || 0))}</td></tr>
     <tr><td>Retiros</td><td>${esc(fmtMoney(movements.withdrawal || 0))}</td></tr>
     <tr><td>Gastos</td><td>${esc(fmtMoney(movements.expense || 0))}</td></tr>
@@ -7286,7 +7472,27 @@ function renderPosFinanceStrip() {
     { key: 'card', icon: 'ph-credit-card', title: 'Tarjeta', value: totals.collected.card, tone: 'violet', detail: `Cobros: ${totals.paymentCounts?.card || 0}`, reportMethod: 'card' },
     { key: 'transfer', icon: 'ph-bank', title: 'Transferencia', value: totals.collected.transfer, tone: 'cyan', detail: `Cobros: ${totals.paymentCounts?.transfer || 0}`, reportMethod: 'transfer' },
     ...((SETTINGS?.chatbot_payment_pickup_platform === '1' || Number(totals.collected.platform || 0) > 0)
-      ? [{ key: 'platform', icon: 'ph-device-mobile', title: 'Plataforma', value: totals.collected.platform || 0, tone: 'cyan', detail: `Cobros: ${totals.paymentCounts?.platform || 0}`, reportMethod: 'platform' }] : []),
+      ? (() => {
+          const pb = totals.platformBreakdown || {};
+          const subParts = [
+            { id: 'uber', short: 'Uber', val: Number(pb.uber?.total || 0), tickets: Number(pb.uber?.tickets || 0) },
+            { id: 'didi', short: 'Didi', val: Number(pb.didi?.total || 0), tickets: Number(pb.didi?.tickets || 0) },
+            { id: 'rappi', short: 'Rappi', val: Number(pb.rappi?.total || 0), tickets: Number(pb.rappi?.tickets || 0) },
+          ];
+          const breakdownLine = subParts.map((p) => `${p.short}: ${fmtMoney(p.val)}`).join(' · ');
+          return [
+            {
+              key: 'platform',
+              icon: 'ph-moped',
+              title: 'Plataformas (Global)',
+              value: totals.collected.platform || 0,
+              tone: 'cyan',
+              detail: `Cobros: ${totals.paymentCounts?.platform || 0} · ${breakdownLine}`,
+              reportMethod: 'platform',
+            },
+          ];
+        })()
+      : []),
     ...(totals.customPayments || []).map((method) => ({
       key: 'custom', icon: 'ph-device-mobile', title: method.label, value: method.total, tone: 'cyan', detail: `Cobros: ${method.tickets}`, reportMethod: method.id,
     })),
@@ -7314,13 +7520,19 @@ function renderPosFinanceStrip() {
 
 function renderPosPaymentReport(report) {
   const cardLabels = { debit: 'Tarjeta de débito', credit: 'Tarjeta de crédito', unknown: 'Tarjeta sin tipo registrado' };
-  const groups = (report.groups || []).filter((group) => group.type !== 'unknown' || group.count > 0);
+  const platformLabels = { uber: 'Uber Eats', didi: 'Didi Food', rappi: 'Rappi', other: 'Plataforma general' };
+  const groups = (report.groups || []).filter((group) => (group.type !== 'unknown' && group.type !== 'other') || group.count > 0);
   $('#posPaymentReportSubtitle').textContent = `${report.label} · ${report.branchName} · Caja #${report.sessionId}`;
+  const groupSummaryHtml = report.method === 'card'
+    ? `<div class="pos-payment-method-summary">${groups.map((group) => `<span><b>${esc(cardLabels[group.type] || group.type)}</b> · ${Number(group.count)} · ${fmtMoney(group.total)}</span>`).join('')}</div>`
+    : report.method === 'platform'
+      ? `<div class="pos-payment-method-summary">${groups.map((group) => `<span class="pos-plat-group-pill plat-${esc(group.type)}"><b>${esc(platformLabels[group.type] || group.label || group.type)}</b> · ${Number(group.count)} · ${fmtMoney(group.total)}</span>`).join('')}</div>`
+      : '';
   $('#posPaymentReportBody').innerHTML = `
     <div class="pos-payment-report-total"><div><small>Total de ${esc(report.label)}</small><b>${fmtMoney(report.total)}</b></div><div><small>Transacciones</small><b>${Number(report.count)}</b></div></div>
-    ${report.method === 'card' ? `<div class="pos-payment-method-summary">${groups.map((group) => `<span><b>${esc(cardLabels[group.type] || group.type)}</b> · ${Number(group.count)} · ${fmtMoney(group.total)}</span>`).join('')}</div>` : ''}
+    ${groupSummaryHtml}
     <h4>Detalle de transacciones</h4>
-    ${report.transactions?.length ? `<div class="table-wrap"><table><thead><tr><th>Ticket</th><th>Fecha y hora</th><th>Tipo</th><th>Importe por este medio</th></tr></thead><tbody>${report.transactions.map((row) => `<tr><td>${esc(row.ticket)}</td><td>${esc(row.paidAt || '')}</td><td>${esc(report.method === 'card' ? cardLabels[row.cardType] || 'Tarjeta' : report.label)}${row.mixed ? ' · pago mixto' : ''}</td><td><b>${fmtMoney(row.amount)}</b></td></tr>`).join('')}</tbody></table></div>` : emptyHTML('ph-receipt', 'Sin cobros de este medio', 'No hay transacciones en la caja seleccionada.')}`;
+    ${report.transactions?.length ? `<div class="table-wrap"><table><thead><tr><th>Ticket</th><th>Fecha y hora</th><th>Tipo</th><th>Importe por este medio</th></tr></thead><tbody>${report.transactions.map((row) => `<tr><td>${esc(row.ticket)}</td><td>${esc(row.paidAt || '')}</td><td>${esc(report.method === 'card' ? cardLabels[row.cardType] || 'Tarjeta' : report.method === 'platform' ? (row.platformLabel || platformLabels[row.platformProvider] || 'Plataforma') : report.label)}${row.mixed ? ' · pago mixto' : ''}</td><td><b>${fmtMoney(row.amount)}</b></td></tr>`).join('')}</tbody></table></div>` : emptyHTML('ph-receipt', 'Sin cobros de este medio', 'No hay transacciones en la caja seleccionada.')}`;
 }
 
 async function openPosPaymentReport(method) {
@@ -7600,6 +7812,23 @@ function renderPosCart() {
         <div class="hint">Se utilizará automáticamente como forma de pago al timbrar el CFDI.</div>
       </div>`
     : '';
+  const platformProviders = enabledPosPlatformProviders();
+  if (POS_PAYMENT_METHOD === 'platform' && platformProviders.length === 1 && !POS_PAYMENT_FORM.platformProvider) {
+    POS_PAYMENT_FORM.platformProvider = platformProviders[0].id;
+  }
+  const platformProviderField = platformAvailable && ['platform', 'mixed'].includes(POS_PAYMENT_METHOD)
+    ? `<div class="field pos-platform-picker">
+        <label><i class="ph-bold ph-moped"></i> Plataforma de entrega ${POS_PAYMENT_METHOD === 'mixed' ? '(si se usa plataforma)' : '*'}</label>
+        <div class="pos-platform-chips" id="posPlatformProviderChips">
+          ${platformProviders.map((prov) => `
+            <button type="button" class="pos-platform-chip plat-${prov.id}${POS_PAYMENT_FORM.platformProvider === prov.id ? ' on' : ''}" data-pos-platform-provider="${prov.id}" aria-pressed="${POS_PAYMENT_FORM.platformProvider === prov.id ? 'true' : 'false'}">
+              <i class="ph-bold ${POS_PAYMENT_FORM.platformProvider === prov.id ? 'ph-check-circle' : 'ph-moped'}"></i>
+              <span>${esc(prov.label)}</span>
+            </button>`).join('')}
+        </div>
+        <div class="hint">Suma al total global de Plataformas y se registra en el rubro de ${POS_PAYMENT_FORM.platformProvider ? esc(platformProviderDisplayName({ platformProvider: POS_PAYMENT_FORM.platformProvider })) : 'la plataforma elegida'}.</div>
+      </div>`
+    : '';
   const creditFields = POS_PAYMENT_METHOD === 'credit'
     ? `<div class="pos-credit-customer-fields">
         <div class="field"><label><i class="ph-bold ph-user"></i> Cliente *</label><input id="posCreditCustomerName" maxlength="120" required value="${esc(POS_PAYMENT_FORM.creditCustomerName || '')}" placeholder="Nombre de quien debe" /></div>
@@ -7667,6 +7896,7 @@ function renderPosCart() {
         </div>
         ${cashField}
         ${cardTypeField}
+        ${platformProviderField}
         ${creditFields}
         ${mixedFields}
         ${tableAccount ? '' : `<div class="toggle-row pos-delivery-toggle">
@@ -7751,6 +7981,12 @@ function renderPosCart() {
     updatePosMixedHint();
   });
   $('#posCardType')?.addEventListener('change', (e) => (POS_PAYMENT_FORM.cardType = e.target.value));
+  document.querySelectorAll('[data-pos-platform-provider]').forEach((button) =>
+    button.addEventListener('click', () => {
+      POS_PAYMENT_FORM.platformProvider = button.dataset.posPlatformProvider || '';
+      renderPosCart();
+    })
+  );
   $('#posCreditCustomerName')?.addEventListener('input', (e) => (POS_PAYMENT_FORM.creditCustomerName = e.target.value));
   $('#posCreditCustomerPhone')?.addEventListener('input', (e) => (POS_PAYMENT_FORM.creditCustomerPhone = e.target.value));
   $('#posSarExonerated')?.addEventListener('change', (e) => { POS_SAR_EXONERATION.enabled = e.target.checked; POS_PAYMENT_FORM.cashReceived = ''; renderPosCart(); });
@@ -7796,6 +8032,15 @@ function renderPosCart() {
     e.preventDefault();
     if (POS_CHECKOUT_IN_FLIGHT) return;
     const editingCredit = POS_EDITING_CREDIT_SALE;
+    const mixPlatformVal = Number($('#posMixPlatform')?.value || 0);
+    if (
+      enabledPosPlatformProviders().length > 0
+      && (POS_PAYMENT_METHOD === 'platform' || (POS_PAYMENT_METHOD === 'mixed' && mixPlatformVal > 0))
+      && !POS_PAYMENT_FORM.platformProvider
+    ) {
+      toast('Selecciona la plataforma (Uber Eats, Didi Food o Rappi) antes de cobrar', true);
+      return;
+    }
     POS_CHECKOUT_IN_FLIGHT = true;
     const reservedPrintWindow = directPrintEnabled() ? null : reserveBrowserPrintWindow('width=430,height=760');
     const submitButton = e.submitter || e.currentTarget.querySelector('button[type="submit"]');
@@ -7813,6 +8058,7 @@ function renderPosCart() {
           card: Number($('#posMixCard')?.value || 0),
           transfer: Number($('#posMixTransfer')?.value || 0),
           platform: Number($('#posMixPlatform')?.value || 0),
+          platformProvider: POS_PAYMENT_FORM.platformProvider || '',
           cardType: $('#posCardType')?.value || '',
           creditCustomerName: $('#posCreditCustomerName')?.value || '',
           creditCustomerPhone: $('#posCreditCustomerPhone')?.value || '',
@@ -8534,7 +8780,7 @@ async function loadPosSalesHistory(page = 1) {
           const paymentBreakdown = row.payment_breakdown
             ? Object.entries(row.payment_breakdown)
                 .filter(([method, amount]) => (['cash', 'card', 'transfer', 'platform'].includes(method) || method.startsWith('custom_')) && Number(amount) > 0)
-                .map(([method, amount]) => `${posMethodLabel(method)}${method === 'card' && posCardTypeLabel(row.payment_breakdown) ? ` ${posCardTypeLabel(row.payment_breakdown)}` : ''} ${fmtMoney(amount)}`)
+                .map(([method, amount]) => `${posMethodLabel(method, row.payment_breakdown)}${method === 'card' && posCardTypeLabel(row.payment_breakdown) ? ` ${posCardTypeLabel(row.payment_breakdown)}` : ''} ${fmtMoney(amount)}`)
                 .join(' · ')
             : posMethodLabel(row.payment_method, row.payment_breakdown);
           const noteText = String(row.notes || '').trim();
@@ -9383,6 +9629,7 @@ $('#posPaymentEditForm')?.addEventListener('submit', async (e) => {
       card: Number($('#posPaymentEditMixCard')?.value || 0),
       transfer: Number($('#posPaymentEditMixTransfer')?.value || 0),
       platform: Number($('#posPaymentEditMixPlatform')?.value || 0),
+      platformProvider: $('#posPaymentEditPlatformProvider')?.value || '',
       cardType: $('#posPaymentEditCardType')?.value || '',
     },
     cashReceived: POS_PAYMENT_EDIT_METHOD === 'mixed'
@@ -14137,6 +14384,10 @@ async function fillConfigForm() {
   $('#cfgChatPayPickupTransfer').checked = (SETTINGS.chatbot_payment_pickup_transfer || '0') === '1';
   $('#cfgChatPayPickupCard').checked = (SETTINGS.chatbot_payment_pickup_card || '0') === '1';
   $('#cfgChatPayPickupPlatform').checked = (SETTINGS.chatbot_payment_pickup_platform || '0') === '1';
+  if ($('#cfgPlatformUber')) $('#cfgPlatformUber').checked = (SETTINGS.platform_provider_uber ?? '1') !== '0';
+  if ($('#cfgPlatformDidi')) $('#cfgPlatformDidi').checked = (SETTINGS.platform_provider_didi ?? '1') !== '0';
+  if ($('#cfgPlatformRappi')) $('#cfgPlatformRappi').checked = (SETTINGS.platform_provider_rappi ?? '1') !== '0';
+  syncPlatformProvidersVisibility();
   loadCustomPaymentMethodsFromSettings();
   renderCustomPaymentMethods();
   syncPosCustomPaymentMethods();
@@ -14274,6 +14525,18 @@ $('#bankAccountsList')?.addEventListener('click', (event) => {
 [$('#cfgChatPayDeliveryTransfer'), $('#cfgChatPayPickupTransfer')].forEach((checkbox) => {
   checkbox?.addEventListener('change', syncBankAccountsVisibility);
 });
+function syncPlatformProvidersVisibility() {
+  const box = $('#cfgPlatformProvidersBox');
+  const enabled = Boolean($('#cfgChatPayPickupPlatform')?.checked);
+  if (box) box.hidden = !enabled;
+  if (enabled) {
+    const checks = [$('#cfgPlatformUber'), $('#cfgPlatformDidi'), $('#cfgPlatformRappi')].filter(Boolean);
+    if (checks.length && checks.every((c) => !c.checked)) {
+      checks.forEach((c) => { c.checked = true; });
+    }
+  }
+}
+$('#cfgChatPayPickupPlatform')?.addEventListener('change', syncPlatformProvidersVisibility);
 $('#configForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const fd = new FormData();
@@ -14305,6 +14568,7 @@ $('#operationPolicyForm')?.addEventListener('submit', async (event) => {
   if (pin) fd.append('pos_authorization_pin', pin);
   await api('/api/settings', { method: 'PUT', body: fd });
   SETTINGS = await api('/api/settings');
+  ORDER_PAYMENT_OPTIONS = null;
   fillConfigForm();
   toast('Controles de operación guardados');
 });
@@ -14743,11 +15007,20 @@ $('#contactForm').addEventListener('submit', async (e) => {
   fd.append('chatbot_payment_pickup_transfer', $('#cfgChatPayPickupTransfer').checked ? '1' : '0');
   fd.append('chatbot_payment_pickup_card', $('#cfgChatPayPickupCard').checked ? '1' : '0');
   fd.append('chatbot_payment_pickup_platform', $('#cfgChatPayPickupPlatform').checked ? '1' : '0');
+  const platOn = $('#cfgChatPayPickupPlatform').checked;
+  const uberChecked = $('#cfgPlatformUber')?.checked !== false;
+  const didiChecked = $('#cfgPlatformDidi')?.checked !== false;
+  const rappiChecked = $('#cfgPlatformRappi')?.checked !== false;
+  const noneChecked = platOn && !uberChecked && !didiChecked && !rappiChecked;
+  fd.append('platform_provider_uber', (noneChecked || uberChecked) ? '1' : '0');
+  fd.append('platform_provider_didi', (noneChecked || didiChecked) ? '1' : '0');
+  fd.append('platform_provider_rappi', (noneChecked || rappiChecked) ? '1' : '0');
   fd.append('custom_payment_methods_json', JSON.stringify(CUSTOM_PAYMENT_METHODS));
   fd.append('chatbot_bank_accounts_json', JSON.stringify(BANK_ACCOUNTS));
   await api('/api/settings', { method: 'PUT', body: fd });
   toast('Cuentas y medios de pago guardados');
   SETTINGS = await api('/api/settings');
+  ORDER_PAYMENT_OPTIONS = null;
   fillConfigForm();
 });
 

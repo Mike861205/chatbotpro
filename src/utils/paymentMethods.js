@@ -1,4 +1,30 @@
 const CORE_PAYMENT_METHOD_IDS = new Set(['cash', 'card', 'transfer', 'mixed', 'multiple']);
+const PLATFORM_PROVIDERS = Object.freeze([
+  { id: 'uber', label: 'Uber Eats', shortLabel: 'Uber', color: '#06c167', settingKey: 'platform_provider_uber' },
+  { id: 'didi', label: 'Didi Food', shortLabel: 'Didi', color: '#ff7d20', settingKey: 'platform_provider_didi' },
+  { id: 'rappi', label: 'Rappi', shortLabel: 'Rappi', color: '#ff441f', settingKey: 'platform_provider_rappi' },
+]);
+const PLATFORM_PROVIDER_MAP = new Map(PLATFORM_PROVIDERS.map((p) => [p.id, p]));
+
+function normalizePlatformProvider(value) {
+  const raw = String(value || '').trim().toLowerCase();
+  if (!raw) return '';
+  if (raw === 'uber' || raw === 'uber_eats' || raw === 'ubereats' || raw === 'uber eats') return 'uber';
+  if (raw === 'didi' || raw === 'didi_food' || raw === 'didifood' || raw === 'didi food') return 'didi';
+  if (raw === 'rappi') return 'rappi';
+  return '';
+}
+
+function platformProviderLabel(value) {
+  const id = normalizePlatformProvider(value);
+  return PLATFORM_PROVIDER_MAP.get(id)?.label || '';
+}
+
+function getEnabledPlatformProviders(settings = {}) {
+  if (String(settings?.chatbot_payment_pickup_platform || '0') !== '1') return [];
+  const enabled = PLATFORM_PROVIDERS.filter((provider) => String(settings?.[provider.settingKey] ?? '1') !== '0');
+  return enabled.length ? enabled : [...PLATFORM_PROVIDERS];
+}
 const ACCOUNT_IDENTIFIER_TYPES = new Set(['account', 'clabe', 'card', 'phone', 'document', 'email', 'other']);
 const ACCOUNT_IDENTIFIER_LABELS = { account: 'Número de cuenta', clabe: 'CLABE interbancaria', card: 'Número de tarjeta', phone: 'Teléfono', document: 'Documento / identificación', email: 'Correo electrónico', other: 'Dato para el pago' };
 
@@ -99,8 +125,12 @@ function isCustomPaymentMethod(value) {
 module.exports = {
   ACCOUNT_IDENTIFIER_TYPES,
   CORE_PAYMENT_METHOD_IDS,
+  PLATFORM_PROVIDERS,
+  getEnabledPlatformProviders,
   isCustomPaymentMethod,
   normalizeCustomPaymentMethods,
   normalizePaymentAccounts,
+  normalizePlatformProvider,
   parseCustomPaymentMethods,
+  platformProviderLabel,
 };

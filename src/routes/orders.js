@@ -1,9 +1,11 @@
 const express = require('express');
 const { requireAuth, requireModules } = require('../middleware/auth');
+const { getSetting } = require('../db');
 const { decrypt } = require('../utils/crypto');
 const { ensurePurchasingSchema } = require('../utils/purchasing');
 const { ensureBranchStockSchema, initializeBranchStock, applyBranchSaleStock, restoreBranchSaleStock } = require('../utils/branchStock');
 const { operationalOrderNote } = require('../utils/orderNotes');
+const { PLATFORM_PROVIDERS, parseCustomPaymentMethods, normalizePlatformProvider } = require('../utils/paymentMethods');
 const { localDateBoundary, localDayRange } = require('../utils/queryDates');
 
 const router = express.Router();
@@ -21,6 +23,110 @@ router.use(async (req, res, next) => {
 });
 
 const STATUSES = ['pendiente', 'confirmado', 'preparando', 'enviado', 'entregado', 'cancelado'];
+
+const CORE_ORDER_PAYMENT_METHODS = [
+  { id: 'cash', label: 'Efectivo', icon: 'ph-money' },
+  { id: 'card', label: 'Tarjeta', icon: 'ph-credit-card' },
+  { id: 'transfer', label: 'Transferencia', icon: 'ph-bank' },
+  { id: 'platform', label: 'Plataforma', icon: 'ph-device-mobile' },
+  { id: 'mixed', label: 'Pago mixto', icon: 'ph-arrows-split' },
+];
+
+function parsePaymentMethodsFilter(rawQuery = {}) {
+  const raw = rawQuery.paymentMethods ?? rawQuery.paymentMethod ?? '';
+  const values = Array.isArray(raw) ? raw : String(raw || '').split(',');
+  const out = [];
+  const seen = new Set();
+  for (const item of values) {
+    const clean = String(item || '').trim().toLowerCase();
+    if (!clean || clean === 'all' || !/^[a-z0-9_-]{1,40}$/.test(clean)) continue;
+    const canonical = clean === 'multiple' ? 'mixed' : clean;
+    if (!seen.has(canonical)) {
+      seen.add(canonical);
+      out.push(canonical);
+    }
+  }
+  return out;
+}
+
+function expandPaymentMethodsForSql(methods) {
+  const expanded = new Set(methods);
+  if (expanded.has('mixed')) expanded.add('multiple');
+  return [...expanded];
+}
+
+function buildOrderPaymentMethodOptions(customMethods = [], observedRows = [], platformSettings = {}) {
+  const byId = new Map();
+  for (const core of CORE_ORDER_PAYMENT_METHODS) {
+    byId.set(core.id, { id: core.id, label: core.label, icon: core.icon, type: 'core', active: true });
+  }
+
+  const observedLabels = new Map();
+  const observedIds = new Set();
+  const observedProviders = new Set();
+  for (const row of observedRows || []) {
+    const rawId = String(row?.method || '').trim().toLowerCase();
+    if (!rawId) continue;
+    const id = rawId === 'multiple' ? 'mixed' : rawId;
+    observedIds.add(id);
+    if (row?.platform_provider) {
+      const normalizedProv = normalizePlatformProvider(row.platform_provider);
+      if (normalizedProv) observedProviders.add(normalizedProv);
+    }
+    if (row?.sample_breakdown && !observedLabels.has(id)) {
+      try {
+        const parsed = typeof row.sample_breakdown === 'string'
+          ? JSON.parse(row.sample_breakdown)
+          : row.sample_breakdown;
+        if (parsed?.customLabel) observedLabels.set(id, String(parsed.customLabel).trim());
+        const prov = normalizePlatformProvider(parsed?.platformProvider || parsed?.platform_provider);
+        if (prov) observedProviders.add(prov);
+      } catch {}
+    }
+  }
+
+  const platformEnabled = String(platformSettings?.chatbot_payment_pickup_platform || '0') === '1';
+  if (platformEnabled || observedIds.has('platform') || observedProviders.size > 0) {
+    for (const provider of PLATFORM_PROVIDERS) {
+      const isEnabled = platformEnabled && String(platformSettings?.[provider.settingKey] ?? '1') !== '0';
+      if (isEnabled || observedProviders.has(provider.id)) {
+        byId.set(`platform_${provider.id}`, {
+          id: `platform_${provider.id}`,
+          label: provider.label,
+          icon: 'ph-moped',
+          type: 'platform',
+          active: isEnabled || !platformEnabled,
+        });
+      }
+    }
+  }
+
+  if (observedIds.has('credit')) {
+    byId.set('credit', { id: 'credit', label: 'Crédito / Fiado', icon: 'ph-wallet', type: 'core', active: true });
+  }
+
+  for (const custom of customMethods || []) {
+    if (!custom?.id || !custom?.label) continue;
+    const id = String(custom.id).trim().toLowerCase();
+    if (custom.active === false && !observedIds.has(id)) continue;
+    byId.set(id, {
+      id,
+      label: custom.label,
+      icon: 'ph-wallet',
+      type: 'custom',
+      active: custom.active !== false,
+    });
+  }
+
+  for (const id of observedIds) {
+    if (byId.has(id)) continue;
+    const label = observedLabels.get(id)
+      || id.replace(/^custom_/, '').replace(/[_-]+/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
+    byId.set(id, { id, label, icon: 'ph-wallet', type: 'custom', active: false });
+  }
+
+  return [...byId.values()];
+}
 
 function decorate(o, customers) {
   const customer = customers.get(Number(o.customer_id)) || null;
@@ -61,9 +167,40 @@ router.get('/branches', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+router.get('/payment-methods', async (req, res, next) => {
+  try {
+    const [customRaw, platformFlag, uberFlag, didiFlag, rappiFlag, observedRows] = await Promise.all([
+      getSetting(req.tdb, 'custom_payment_methods_json', '[]'),
+      getSetting(req.tdb, 'chatbot_payment_pickup_platform', '0'),
+      getSetting(req.tdb, 'platform_provider_uber', '1'),
+      getSetting(req.tdb, 'platform_provider_didi', '1'),
+      getSetting(req.tdb, 'platform_provider_rappi', '1'),
+      req.tdb.all(
+        `SELECT LOWER(TRIM(COALESCE(payment_method, ''))) AS method,
+                CASE WHEN payment_breakdown ~ '^\\s*\\{.*\\}\\s*$'
+                  THEN LOWER(COALESCE(payment_breakdown::jsonb ->> 'platformProvider', ''))
+                  ELSE '' END AS platform_provider,
+                MAX(CASE WHEN payment_breakdown IS NOT NULL AND payment_breakdown <> '' THEN payment_breakdown ELSE NULL END) AS sample_breakdown
+         FROM {s}.orders
+         WHERE channel <> 'table_account'
+           AND COALESCE(TRIM(payment_method), '') <> ''
+         GROUP BY 1, 2`
+      ),
+    ]);
+    const customMethods = parseCustomPaymentMethods(customRaw);
+    res.json(buildOrderPaymentMethodOptions(customMethods, observedRows, {
+      chatbot_payment_pickup_platform: platformFlag,
+      platform_provider_uber: uberFlag,
+      platform_provider_didi: didiFlag,
+      platform_provider_rappi: rappiFlag,
+    }));
+  } catch (e) { next(e); }
+});
+
 router.get('/', async (req, res, next) => {
   try {
     const { status, limit, todayOnly, startDate, endDate, scheduled, branchId } = req.query;
+    const paymentMethods = parsePaymentMethodsFilter(req.query);
     let sql = `SELECT id, customer_id, items, subtotal::float AS subtotal, total::float AS total,
       delivery_fee::float AS delivery_fee, delivery_zone_name, receiving_mode_label, receiving_mode_behavior, delivery_address, delivery_neighborhood, delivery_reference, cancel_note, status, channel, source_channel, self_service_device_id, self_service_folio, delivery, notes, order_notes, payment_method, payment_breakdown,
         pickup_branch_name, service_branch_name, customer_location_lat, customer_location_lng, customer_location_text, scheduled_for,
@@ -86,6 +223,32 @@ router.get('/', async (req, res, next) => {
     if (status && STATUSES.includes(status)) {
       params.push(status);
       where.push(`status = $${params.length}`);
+    }
+
+    if (paymentMethods.length) {
+      const platformSubProviders = paymentMethods
+        .filter((m) => /^platform_(uber|didi|rappi)$/.test(m))
+        .map((m) => m.replace(/^platform_/, ''));
+      const regularMethods = paymentMethods.filter((m) => !/^platform_(uber|didi|rappi)$/.test(m));
+      const payClauses = [];
+      if (regularMethods.length) {
+        params.push(expandPaymentMethodsForSql(regularMethods));
+        payClauses.push(`LOWER(TRIM(COALESCE(payment_method, ''))) = ANY($${params.length}::text[])`);
+      }
+      if (platformSubProviders.length) {
+        params.push(platformSubProviders);
+        payClauses.push(
+          `((LOWER(TRIM(COALESCE(payment_method, ''))) = 'platform'
+             OR (LOWER(TRIM(COALESCE(payment_method, ''))) IN ('mixed', 'multiple')
+               AND payment_breakdown ~ '^\\s*\\{.*\\}\\s*$'
+               AND COALESCE((payment_breakdown::jsonb ->> 'platform')::numeric, 0) > 0))
+            AND payment_breakdown ~ '^\\s*\\{.*\\}\\s*$'
+            AND LOWER(COALESCE(payment_breakdown::jsonb ->> 'platformProvider', payment_breakdown::jsonb ->> 'platform_provider', '')) = ANY($${params.length}::text[]))`
+        );
+      }
+      if (payClauses.length) {
+        where.push(`(${payClauses.join(' OR ')})`);
+      }
     }
 
     if (req.user?.role !== 'cashier') {
@@ -286,5 +449,9 @@ router.get('/:id/comanda-areas', async (req, res, next) => {
     res.json({ areas: activeAreas, items });
   } catch (e) { next(e); }
 });
+
+router.parsePaymentMethodsFilter = parsePaymentMethodsFilter;
+router.expandPaymentMethodsForSql = expandPaymentMethodsForSql;
+router.buildOrderPaymentMethodOptions = buildOrderPaymentMethodOptions;
 
 module.exports = router;

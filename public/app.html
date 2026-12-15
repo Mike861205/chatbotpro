@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/fill/style.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/duotone/style.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="/static/css/styles.css?v=20261215-inv-count-pdf" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261215-platforms" />
   <link rel="stylesheet" href="/static/css/sar.css?v=20260929-tabs-1" />
   <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261204-1" />
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
@@ -52,6 +52,7 @@
         <a href="#gastos" data-view="gastos" data-color="amber"><span class="nav-ic"><i class="ph-duotone ph-receipt"></i></span><span>Gastos</span></a>
         <a href="#ventas" data-view="ventas" data-color="blue"><span class="nav-ic"><i class="ph-duotone ph-chart-line-up"></i></span><span>Ventas</span></a>
         <a href="#ventas-productos" data-view="ventas-productos" data-color="violet"><span class="nav-ic"><i class="ph-duotone ph-chart-bar"></i></span><span>Ventas por producto</span></a>
+        <a href="#plataformas" data-view="plataformas" data-color="emerald"><span class="nav-ic"><i class="ph-duotone ph-moped"></i></span><span>Plataformas</span></a>
         <a href="#sar" data-view="sar" data-honduras-only="true" data-owner-only data-color="emerald" hidden><span class="nav-ic"><i class="ph-duotone ph-receipt"></i></span><span>Facturación Honduras</span></a>
         <a href="#facturacion" data-view="facturacion" data-mexico-only="true" data-color="emerald"><span class="nav-ic"><i class="ph-duotone ph-file-text"></i></span><span>Facturación MX</span></a>
         <a href="#cfdi" data-view="cfdi" data-mexico-only="true" data-color="cyan"><span class="nav-ic"><i class="ph-duotone ph-files"></i></span><span>CFDI emitidos</span></a>
@@ -194,6 +195,20 @@
               </div>
               <button class="btn btn-ghost" id="ordersApplyDate"><i class="ph-bold ph-funnel"></i> Aplicar fechas</button>
               <button class="btn btn-ghost" id="ordersClearDate"><i class="ph-bold ph-x-circle"></i> Limpiar</button>
+            </div>
+            <div class="orders-payment-filter" id="ordersPaymentFilterBar">
+              <div class="orders-payment-head">
+                <div class="orders-payment-title">
+                  <i class="ph-bold ph-credit-card"></i>
+                  <span>Medios de pago</span>
+                  <small>Selecciona uno o varios para filtrar</small>
+                </div>
+                <div class="orders-payment-meta">
+                  <span class="orders-payment-summary" id="ordersPaymentSummary">Todos los medios</span>
+                  <button class="btn btn-ghost btn-sm" id="ordersPaymentClear" type="button" hidden><i class="ph-bold ph-x"></i> Quitar filtro</button>
+                </div>
+              </div>
+              <div class="orders-payment-chips" id="ordersPaymentChips" role="group" aria-label="Filtrar pedidos por medio de pago"></div>
             </div>
           </div>
           <div class="table-wrap" id="ordersTable"></div>
@@ -494,6 +509,138 @@
               </thead>
               <tbody id="sbpTbody"></tbody>
               <tfoot id="sbpTfoot"></tfoot>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ──────── Plataformas (Uber Eats · Didi Food · Rappi) ──────── -->
+      <section class="section" id="view-plataformas">
+        <div class="plat-hero">
+          <div>
+            <span class="plat-kicker"><i class="ph-bold ph-moped"></i> Control de plataformas de entrega</span>
+            <h2>Ventas por plataforma: Uber Eats, Didi Food y Rappi</h2>
+            <p>Visualiza el total global en plataformas y el desglose por rubro para saber qué plataforma vende más por fecha y sucursal.</p>
+          </div>
+          <div class="plat-hero-actions">
+            <button type="button" class="btn btn-ghost" id="platPdfBtn"><i class="ph-bold ph-file-pdf"></i> PDF</button>
+            <button type="button" class="btn btn-ghost" id="platExcelBtn"><i class="ph-bold ph-file-xls"></i> Excel</button>
+            <button type="button" class="btn btn-primary" id="platRefreshBtn"><i class="ph-bold ph-arrows-clockwise"></i> Actualizar</button>
+          </div>
+        </div>
+
+        <div class="card plat-toolbar">
+          <div class="plat-toolbar-row">
+            <div class="segmented" id="platPeriodFilter" aria-label="Filtro por periodo de plataformas">
+              <button type="button" class="on" data-plat-period="day">Hoy</button>
+              <button type="button" data-plat-period="week">Semana</button>
+              <button type="button" data-plat-period="month">Mes</button>
+              <button type="button" data-plat-period="custom">Rango</button>
+            </div>
+            <div class="plat-custom-dates" id="platCustomDates" hidden>
+              <input type="date" id="platStartDate" aria-label="Fecha inicial" />
+              <input type="date" id="platEndDate" aria-label="Fecha final" />
+              <button type="button" class="btn btn-ghost btn-sm" id="platApplyRangeBtn"><i class="ph-bold ph-funnel"></i> Aplicar</button>
+            </div>
+            <div class="field plat-select-field">
+              <label for="platBranchFilter">Sucursal</label>
+              <select id="platBranchFilter"><option value="all">Todas las sucursales (General)</option></select>
+            </div>
+            <div class="field plat-select-field">
+              <label for="platProviderFilter">Plataforma</label>
+              <select id="platProviderFilter">
+                <option value="all">Todas las plataformas</option>
+                <option value="uber">Uber Eats</option>
+                <option value="didi">Didi Food</option>
+                <option value="rappi">Rappi</option>
+                <option value="other">Plataforma general</option>
+              </select>
+            </div>
+          </div>
+          <div class="plat-toolbar-foot">
+            <span class="plat-scope-badge" id="platScopeBadge">Todas las sucursales (General) · Hoy</span>
+            <span class="plat-leader-banner" id="platLeaderBanner" hidden></span>
+          </div>
+        </div>
+
+        <div class="plat-kpi-grid" id="platKpiGrid"></div>
+
+        <div class="plat-charts-grid">
+          <div class="card plat-chart-card">
+            <div class="plat-section-head">
+              <div>
+                <h3><i class="ph-bold ph-trophy"></i> ¿Qué plataforma vende más?</h3>
+                <p>Participación y ranking por monto vendido entre Uber Eats, Didi Food y Rappi.</p>
+              </div>
+            </div>
+            <div class="plat-share-layout">
+              <div class="plat-donut-wrap">
+                <canvas id="platShareChart" aria-label="Gráfica de participación por plataforma" role="img"></canvas>
+              </div>
+              <div class="plat-ranking-list" id="platRankingList"></div>
+            </div>
+          </div>
+
+          <div class="card plat-chart-card">
+            <div class="plat-section-head">
+              <div>
+                <h3><i class="ph-bold ph-chart-bar"></i> Evolución por fecha</h3>
+                <p>Comparativa diaria de ventas por plataforma en el periodo seleccionado.</p>
+              </div>
+            </div>
+            <div class="plat-trend-wrap">
+              <canvas id="platTrendChart" aria-label="Gráfica de evolución de ventas por plataforma" role="img"></canvas>
+            </div>
+          </div>
+        </div>
+
+        <div class="card plat-branch-card" id="platBranchCard" hidden>
+          <div class="plat-section-head">
+            <div>
+              <h3><i class="ph-bold ph-storefront"></i> Desglose por sucursal y plataforma</h3>
+              <p>Haz clic en una sucursal para filtrar el reporte completo.</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="plat-table" id="platBranchTable">
+              <thead>
+                <tr>
+                  <th>Sucursal</th>
+                  <th class="num">Uber Eats</th>
+                  <th class="num">Didi Food</th>
+                  <th class="num">Rappi</th>
+                  <th class="num">General</th>
+                  <th class="num">Pedidos</th>
+                  <th class="num">Total plataformas</th>
+                  <th class="num">% del total</th>
+                </tr>
+              </thead>
+              <tbody id="platBranchTbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card plat-orders-card">
+          <div class="plat-section-head">
+            <div>
+              <h3><i class="ph-bold ph-receipt"></i> Detalle de pedidos en plataformas</h3>
+              <p id="platOrdersCountHint">0 pedidos en el filtro actual.</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="plat-table" id="platOrdersTable">
+              <thead>
+                <tr>
+                  <th>Pedido</th>
+                  <th>Fecha</th>
+                  <th>Sucursal</th>
+                  <th>Plataforma</th>
+                  <th>Productos</th>
+                  <th class="num">Cobro plataforma</th>
+                  <th class="num">Total pedido</th>
+                </tr>
+              </thead>
+              <tbody id="platOrdersTbody"></tbody>
             </table>
           </div>
         </div>
@@ -2101,6 +2248,17 @@
                     <label class="pay-method-chip"><input type="checkbox" id="cfgChatPayPickupTransfer" /> <span><i class="ph-bold ph-bank"></i> Transferencia</span></label>
                     <label class="pay-method-chip"><input type="checkbox" id="cfgChatPayPickupCard" /> <span><i class="ph-bold ph-credit-card"></i> Tarjeta</span></label>
                     <label class="pay-method-chip"><input type="checkbox" id="cfgChatPayPickupPlatform" /> <span><i class="ph-bold ph-device-mobile"></i> Plataforma</span></label>
+                  </div>
+                  <div class="platform-providers-box" id="cfgPlatformProvidersBox" hidden>
+                    <div class="platform-providers-head">
+                      <b><i class="ph-bold ph-moped"></i> Rubros de plataforma habilitados en Punto de Venta</b>
+                      <small>Se agrupan en el total global de Plataformas y se reportan por separado en POS, Cortes y el módulo Plataformas.</small>
+                    </div>
+                    <div class="pay-method-grid">
+                      <label class="pay-method-chip plat-chip-uber"><input type="checkbox" id="cfgPlatformUber" checked /> <span><i class="ph-bold ph-moped"></i> Uber Eats</span></label>
+                      <label class="pay-method-chip plat-chip-didi"><input type="checkbox" id="cfgPlatformDidi" checked /> <span><i class="ph-bold ph-moped"></i> Didi Food</span></label>
+                      <label class="pay-method-chip plat-chip-rappi"><input type="checkbox" id="cfgPlatformRappi" checked /> <span><i class="ph-bold ph-moped"></i> Rappi</span></label>
+                    </div>
                   </div>
                 </div>
                 <section class="custom-payment-panel">
@@ -3942,6 +4100,16 @@
           </select>
           <div class="hint">Esta forma se aplicará automáticamente cuando se facture el ticket.</div>
         </div>
+        <div class="field" id="posPaymentEditPlatformWrap" style="display:none">
+          <label><i class="ph-bold ph-moped"></i> Plataforma de entrega</label>
+          <select id="posPaymentEditPlatformProvider">
+            <option value="">Selecciona Uber Eats, Didi Food o Rappi</option>
+            <option value="uber">Uber Eats</option>
+            <option value="didi">Didi Food</option>
+            <option value="rappi">Rappi</option>
+          </select>
+          <div class="hint">Se acumula en el total global de Plataformas y en su rubro individual.</div>
+        </div>
         <div id="posPaymentEditMixedWrap" style="display:none">
           <div class="row-2">
             <div class="field"><label><i class="ph-bold ph-money"></i> Efectivo</label><input type="number" id="posPaymentEditMixCash" min="0" step="0.01" /></div>
@@ -4727,9 +4895,10 @@
   <script src="/static/vendor/qz-tray.js?v=2.3.0"></script>
   <script src="/static/js/whatsapp.js?v=20261009-whatsapp-inbox-app"></script>
   <script src="/static/js/whatsapp-bot.js?v=20261101-activity-inbox-1"></script>
-  <script src="/static/js/app.js?v=20261215-inv-count-pdf"></script>
+  <script src="/static/js/app.js?v=20261215-platforms"></script>
   <script src="/static/js/insumos.js?v=20261214-cost-kardex"></script>
   <script src="/static/js/sales-products.js?v=20261214-ventas-productos"></script>
+  <script src="/static/js/platforms.js?v=20261215-platforms"></script>
   <script src="/static/js/sar.js?v=20260929-tabs-1"></script>
   <script src="/static/js/checador.js?v=20261204-identity"></script>
 </body>
