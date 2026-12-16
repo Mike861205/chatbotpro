@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/fill/style.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/duotone/style.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="/static/css/styles.css?v=20261215-platforms" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261216-print-inpage" />
   <link rel="stylesheet" href="/static/css/sar.css?v=20260929-tabs-1" />
   <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261204-1" />
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
@@ -63,7 +63,7 @@
         <a href="/notificaciones" target="_blank" data-color="violet" style="color:#a78bfa"><span class="nav-ic"><i class="ph-duotone ph-broadcast"></i></span><span>Pedidos en vivo</span> <span style="font-size:9px;background:#6c47ff;color:#fff;padding:2px 6px;border-radius:10px;margin-left:auto">PWA</span></a>
         <div class="nav-label nav-label-inventario"><i class="ph-fill ph-package"></i> Inventario</div>
         <a href="#productos" data-view="productos" data-color="rose"><span class="nav-ic"><i class="ph-duotone ph-cooking-pot"></i></span><span>Productos</span></a>
-        <a href="#insumos" data-view="insumos" data-color="amber"><span class="nav-ic"><i class="ph-duotone ph-cubes"></i></span><span>Insumos</span></a>
+        <a href="#insumos" data-view="insumos" data-color="amber"><span class="nav-ic"><i class="ph-duotone ph-cube"></i></span><span>Insumos</span></a>
         <a href="#promociones" data-view="promociones" data-color="emerald"><span class="nav-ic"><i class="ph-duotone ph-tag"></i></span><span>Promociones</span></a>
         <a href="#costos" data-view="costos" data-color="amber"><span class="nav-ic"><i class="ph-duotone ph-chart-pie-slice"></i></span><span>Costo de ventas</span></a>
         <a href="#inventarios" data-view="inventarios" data-color="teal"><span class="nav-ic"><i class="ph-duotone ph-package"></i></span><span>Inventarios</span></a>
@@ -122,30 +122,150 @@
 
       <!-- ──────── Dashboard ──────── -->
       <section class="section active" id="view-dashboard">
-        <div class="dashboard-toolbar">
-          <div class="segmented" id="dashboardPeriodFilter">
-            <button data-period="day" class="on">Día</button>
-            <button data-period="week">Semana</button>
-            <button data-period="month">Mes</button>
-            <button data-period="year">Año</button>
+        <div class="dashboard-toolbar dash-toolbar-modern">
+          <div class="dash-toolbar-left">
+            <div class="segmented" id="dashboardPeriodFilter" aria-label="Periodo del dashboard">
+              <button data-period="day" class="on">Día</button>
+              <button data-period="week">Semana</button>
+              <button data-period="month">Mes</button>
+              <button data-period="year">Año</button>
+            </div>
+            <span class="dash-scope-pill" id="dashboardScopePill"><i class="ph-bold ph-storefront"></i> Todas las sucursales</span>
           </div>
-          <div class="dashboard-toolbar-copy">Consulta tus reportes por día, semana, mes o año.</div>
+          <div class="dash-toolbar-right">
+            <div class="dash-branch-select-wrap" id="dashboardBranchWrap">
+              <i class="ph-bold ph-storefront"></i>
+              <select id="dashboardBranchFilter" aria-label="Filtrar dashboard por sucursal">
+                <option value="all">Todas las sucursales (General)</option>
+              </select>
+            </div>
+            <button type="button" class="btn btn-ghost btn-sm dash-refresh-btn" id="dashboardRefreshBtn" title="Actualizar dashboard">
+              <i class="ph-bold ph-arrows-clockwise"></i> <span>Actualizar</span>
+            </button>
+          </div>
         </div>
+
         <div class="dashboard-subscription-card" id="dashboardSubscriptionCard" hidden></div>
-        <div class="grid-stats">
-          <div class="card stat"><div class="ic g1"><i class="ph-bold ph-currency-dollar"></i></div><div><div class="val" id="stSalesToday">—</div><div class="lbl" id="stSalesLabel">Ventas de hoy</div></div></div>
-          <div class="card stat"><div class="ic g2"><i class="ph-bold ph-receipt"></i></div><div><div class="val" id="stOrdersToday">—</div><div class="lbl" id="stOrdersLabel">Pedidos de hoy</div></div></div>
-          <div class="card stat"><div class="ic g3"><i class="ph-bold ph-hourglass-medium"></i></div><div><div class="val" id="stPending">—</div><div class="lbl" id="stPendingLabel">Pedidos pendientes</div></div></div>
-          <div class="card stat"><div class="ic g4"><i class="ph-bold ph-chart-line-up"></i></div><div><div class="val" id="stAvgTicket">—</div><div class="lbl">Ticket promedio</div></div></div>
+
+        <div class="grid-stats dash-kpi-grid">
+          <div class="card stat dash-kpi-card tone-emerald">
+            <div class="dash-kpi-head">
+              <div class="ic g1"><i class="ph-bold ph-currency-dollar"></i></div>
+              <span class="dash-kpi-tag" id="stSalesBadge">Cobrado</span>
+            </div>
+            <div class="dash-kpi-body">
+              <div class="lbl" id="stSalesLabel">Ventas de hoy</div>
+              <div class="val" id="stSalesToday">—</div>
+              <div class="dash-kpi-sub" id="stSalesSub">Acumulado del periodo</div>
+            </div>
+          </div>
+
+          <div class="card stat dash-kpi-card tone-blue">
+            <div class="dash-kpi-head">
+              <div class="ic g2"><i class="ph-bold ph-receipt"></i></div>
+              <span class="dash-kpi-tag">Pagados</span>
+            </div>
+            <div class="dash-kpi-body">
+              <div class="lbl" id="stOrdersLabel">Pedidos de hoy</div>
+              <div class="val" id="stOrdersToday">—</div>
+              <div class="dash-kpi-sub" id="stOrdersSub">Tickets completados</div>
+            </div>
+          </div>
+
+          <div class="card stat dash-kpi-card tone-amber">
+            <div class="dash-kpi-head">
+              <div class="ic g3"><i class="ph-bold ph-hourglass-medium"></i></div>
+              <span class="dash-kpi-tag">En cola</span>
+            </div>
+            <div class="dash-kpi-body">
+              <div class="lbl" id="stPendingLabel">Pedidos pendientes</div>
+              <div class="val" id="stPending">—</div>
+              <div class="dash-kpi-sub" id="stPendingSub">Por atender ahora</div>
+            </div>
+          </div>
+
+          <div class="card stat dash-kpi-card tone-violet">
+            <div class="dash-kpi-head">
+              <div class="ic g4"><i class="ph-bold ph-chart-line-up"></i></div>
+              <span class="dash-kpi-tag">Promedio</span>
+            </div>
+            <div class="dash-kpi-body">
+              <div class="lbl">Ticket promedio</div>
+              <div class="val" id="stAvgTicket">—</div>
+              <div class="dash-kpi-sub" id="stAvgTicketSub">Por pedido cobrado</div>
+            </div>
+          </div>
         </div>
-        <div class="grid-2">
-          <div class="card"><h3 id="dashboardSalesTitle"><i class="ph-bold ph-trend-up"></i> Ventas por hora</h3><canvas id="salesChart" height="225"></canvas></div>
-          <div class="card"><h3 id="dashboardTopTitle"><i class="ph-bold ph-trophy"></i> Más vendidos de hoy</h3><canvas id="topChart" height="225"></canvas></div>
+
+        <div class="grid-2 dash-charts-grid">
+          <div class="card dash-chart-card">
+            <div class="dash-card-head">
+              <div>
+                <h3 id="dashboardSalesTitle"><i class="ph-bold ph-trend-up"></i> Ventas por hora</h3>
+                <p class="dash-card-sub" id="dashboardSalesMeta">Tendencia de ventas en el periodo seleccionado.</p>
+              </div>
+              <div class="segmented dash-chart-mode" id="dashboardChartMode" aria-label="Tipo de gráfica">
+                <button type="button" class="on" data-chart-type="line" title="Vista de línea"><i class="ph-bold ph-chart-line-up"></i></button>
+                <button type="button" data-chart-type="bar" title="Vista de barras"><i class="ph-bold ph-chart-bar"></i></button>
+              </div>
+            </div>
+            <div class="dash-chart-box">
+              <canvas id="salesChart"></canvas>
+            </div>
+          </div>
+
+          <div class="card dash-chart-card">
+            <div class="dash-card-head">
+              <div>
+                <h3 id="dashboardTopTitle"><i class="ph-bold ph-trophy"></i> Más vendidos de hoy</h3>
+                <p class="dash-card-sub" id="dashboardTopMeta">Top 5 artículos con mayor demanda.</p>
+              </div>
+            </div>
+            <div class="dash-top-layout">
+              <div class="dash-donut-box">
+                <canvas id="topChart"></canvas>
+                <div class="dash-donut-center" id="dashboardTopCenter">
+                  <b>0</b>
+                  <span>uds</span>
+                </div>
+              </div>
+              <div class="dash-top-list" id="dashboardTopList"></div>
+            </div>
+          </div>
         </div>
-        <div class="card" style="margin-top:16px">
-          <h3><i class="ph-bold ph-clock-counter-clockwise"></i> <span id="recentOrdersTitle">Pedidos recientes</span>
-            <a href="#pedidos" class="right" style="font-size:13px;font-weight:700" onclick="navigate('pedidos');return false;">Ver todos →</a>
-          </h3>
+
+        <div class="dash-insights-grid" id="dashboardInsightsGrid" hidden>
+          <div class="card dash-insight-card" id="dashboardBranchesCard" hidden>
+            <div class="dash-card-head">
+              <div>
+                <h3><i class="ph-bold ph-buildings"></i> Ventas por sucursal</h3>
+                <p class="dash-card-sub">Haz clic en una sucursal para filtrar todo el Dashboard.</p>
+              </div>
+              <button type="button" class="btn btn-ghost btn-sm" id="dashboardBranchResetBtn" hidden>Ver todas</button>
+            </div>
+            <div class="dash-branch-bars" id="dashboardBranchBars"></div>
+          </div>
+
+          <div class="card dash-insight-card" id="dashboardPaymentsCard" hidden>
+            <div class="dash-card-head">
+              <div>
+                <h3><i class="ph-bold ph-credit-card"></i> Medios de cobro del periodo</h3>
+                <p class="dash-card-sub">Distribución de ingresos cobrados por medio de pago.</p>
+              </div>
+            </div>
+            <div class="dash-pay-bar-track" id="dashboardPayTrack"></div>
+            <div class="dash-pay-legend" id="dashboardPayLegend"></div>
+          </div>
+        </div>
+
+        <div class="card dash-recent-card" style="margin-top:16px">
+          <div class="dash-card-head">
+            <div>
+              <h3><i class="ph-bold ph-clock-counter-clockwise"></i> <span id="recentOrdersTitle">Pedidos recientes</span></h3>
+              <p class="dash-card-sub" id="recentOrdersSub">Últimos movimientos registrados en el filtro actual.</p>
+            </div>
+            <a href="#pedidos" class="btn btn-ghost btn-sm" onclick="navigate('pedidos');return false;">Ver todos →</a>
+          </div>
           <div class="table-wrap" id="recentOrders"></div>
         </div>
       </section>
@@ -648,11 +768,17 @@
 
       <section class="section" id="view-cancelaciones">
         <div class="audit-hero">
-          <div><span><i class="ph-bold ph-shield-check"></i> Trazabilidad operativa</span><h2>Auditoría de ventas</h2><p>Revisa cada cancelación, corrección de mesa y cambio de pago con responsable y autorización.</p></div>
+          <div><span><i class="ph-bold ph-shield-check"></i> Trazabilidad operativa</span><h2>Auditoría de ventas</h2><p>Revisa cada cancelación, corrección de mesa, cambio de pago y reimpresión con responsable y autorización.</p></div>
           <div class="audit-hero-mark"><i class="ph-duotone ph-file-magnifying-glass"></i></div>
         </div>
         <div class="audit-summary-grid" id="auditSummaryCards"></div>
         <div class="card operations-report-card audit-report-card">
+          <div class="audit-tabs" id="auditTabs" role="group" aria-label="Tipo de evento">
+            <button type="button" class="on" data-audit-tab="all"><i class="ph-bold ph-list-magnifying-glass"></i> Todo <b>0</b></button>
+            <button type="button" data-audit-tab="cancellations"><i class="ph-bold ph-x-circle"></i> Cancelaciones y correcciones <b>0</b></button>
+            <button type="button" data-audit-tab="payments"><i class="ph-bold ph-credit-card"></i> Cambios de pago <b>0</b></button>
+            <button type="button" data-audit-tab="reprints"><i class="ph-bold ph-printer"></i> Reimpresiones <b>0</b></button>
+          </div>
           <div class="audit-period-bar">
             <div class="segmented" id="auditPeriodFilter"><button type="button" data-audit-period="today">Hoy</button><button type="button" data-audit-period="week">Semana</button><button type="button" class="on" data-audit-period="month">Mes</button><button type="button" data-audit-period="custom">Rango</button></div>
             <div class="audit-custom-range" id="auditCustomRange" hidden><div class="field"><label for="auditStartDate">Desde</label><input type="date" id="auditStartDate" /></div><div class="field"><label for="auditEndDate">Hasta</label><input type="date" id="auditEndDate" /></div><button class="btn btn-primary" type="button" id="auditApplyRange"><i class="ph-bold ph-funnel"></i> Aplicar</button></div>
@@ -748,6 +874,7 @@
             </div>
             <button type="button" class="btn btn-ghost" id="addCatBtn" aria-label="Nueva categoría"><i class="ph-bold ph-folder-plus"></i><span class="prod-action-label-full">Categoría</span><span class="prod-action-label-short" aria-hidden="true">Categoría</span></button>
             <button type="button" class="btn btn-ghost" id="aiImportBtn" aria-label="Cargar productos por IA"><i class="ph-bold ph-magic-wand"></i><span class="prod-action-label-full">Cargar por IA</span><span class="prod-action-label-short" aria-hidden="true">Por IA</span></button>
+            <button type="button" class="btn btn-ghost" id="prodBulkRecipesBtn" aria-label="Ligar insumos y recetas masivamente"><i class="ph-bold ph-sparkle"></i><span class="prod-action-label-full">Recetas masivas</span><span class="prod-action-label-short" aria-hidden="true">Recetas</span></button>
             <button type="button" class="btn btn-ai-images" id="generateCatalogImagesBtn" aria-label="Crear imágenes faltantes con inteligencia artificial" hidden><i class="ph-bold ph-sparkle"></i><span class="prod-action-label-full">Crear imágenes con IA</span><span class="prod-action-label-short" aria-hidden="true">Fotos IA</span></button>
             <button type="button" class="btn btn-primary" id="addProdBtn" aria-label="Nuevo producto"><i class="ph-bold ph-plus-circle"></i><span class="prod-action-label-full">Nuevo producto</span><span class="prod-action-label-short" aria-hidden="true">Nuevo</span></button>
           </div>
@@ -760,11 +887,12 @@
       <section class="section" id="view-insumos">
         <div class="insumos-hero">
           <div>
-            <span class="insumos-kicker"><i class="ph-bold ph-cubes"></i> Materia prima, congelados y empaques</span>
+            <span class="insumos-kicker"><i class="ph-bold ph-cube"></i> Materia prima, congelados y empaques</span>
             <h2>Catálogo de insumos y control de recetas</h2>
             <p>Administra productos congelados, abarrotes, desechables y productos no terminados. Vincúlalos en la receta de cada producto terminado para calcular costos reales y descontar existencias automáticamente en cada venta.</p>
           </div>
           <div class="insumos-hero-actions">
+            <button type="button" class="btn btn-ghost" id="insumosBulkRecipesBtn"><i class="ph-bold ph-sparkle"></i> Autoligar recetas</button>
             <button type="button" class="btn btn-ghost" id="insumosGoPurchasesBtn"><i class="ph-bold ph-shopping-bag-open"></i> Compras</button>
             <button type="button" class="btn btn-ghost" id="insumosGoInvBtn"><i class="ph-bold ph-package"></i> Ver inventarios</button>
             <button type="button" class="btn btn-primary" id="addSupplyBtn"><i class="ph-bold ph-plus-circle"></i> Nuevo insumo</button>
@@ -800,11 +928,11 @@
                   <th>Insumo</th>
                   <th>Unidad</th>
                   <th class="num">Costo unitario</th>
-                  <th class="num">Existencia</th>
+                  <th>Existencia</th>
                   <th class="num">Stock mín.</th>
                   <th class="num">Valor inventario</th>
                   <th>Recetas</th>
-                  <th>Acciones</th>
+                  <th style="text-align:right">Acciones</th>
                 </tr>
               </thead>
               <tbody id="insumosTbody"></tbody>
@@ -827,7 +955,7 @@
             <div class="segmented costing-scope-switch" id="costingScope" aria-label="Alcance contable de costos">
               <button type="button" class="on" data-cost-scope="all"><i class="ph-bold ph-stack"></i> General (Productos + Insumos)</button>
               <button type="button" data-cost-scope="product"><i class="ph-bold ph-cooking-pot"></i> Solo productos</button>
-              <button type="button" data-cost-scope="supply"><i class="ph-bold ph-cubes"></i> Solo insumos</button>
+              <button type="button" data-cost-scope="supply"><i class="ph-bold ph-cube"></i> Solo insumos</button>
             </div>
             <span class="costing-scope-hint" id="costingScopeHint">Margen de venta calculado solo sobre productos terminados (sin doble conteo con insumos).</span>
           </div>
@@ -2068,171 +2196,240 @@
       </section>
 
       <section class="section" id="view-config">
-        <div class="grid-2">
-          <div class="card">
-            <h3><i class="ph-bold ph-identification-card"></i> Identidad del negocio</h3>
-            <form id="configForm">
-              <div class="field">
-                <label><i class="ph-bold ph-storefront"></i> Nombre del negocio</label>
-                <input type="text" id="cfgName" />
-              </div>
-              <div class="field">
-                <label><i class="ph-bold ph-image"></i> Logo</label>
-                <div class="logo-upload">
-                  <div class="preview" id="logoPreview"><i class="ph ph-image"></i></div>
-                  <div style="flex:1">
-                    <input type="file" id="cfgLogo" accept="image/*" />
-                    <div class="hint">PNG, JPG o WebP. Máximo 8 MB. Se muestra en tu chatbot y panel.</div>
-                  </div>
+        <div class="cfg">
+          <nav class="cfg-tabs" id="cfgTabs" aria-label="Secciones de Mi negocio">
+            <button type="button" class="cfg-tab on" data-cfg-tab="marca" aria-current="true"><i class="ph-bold ph-identification-card"></i><span><b>Identidad</b><small>Nombre, logo, color y giro</small></span></button>
+            <button type="button" class="cfg-tab" data-cfg-tab="equipo"><i class="ph-bold ph-users-three"></i><span><b>Sucursales y equipo</b><small>Sucursales, cajeros y usuarios</small></span></button>
+            <button type="button" class="cfg-tab" data-cfg-tab="horarios"><i class="ph-bold ph-clock"></i><span><b>Horarios y ubicación</b><small>Dirección, horario y menú en línea</small></span></button>
+            <button type="button" class="cfg-tab" data-cfg-tab="pagos"><i class="ph-bold ph-credit-card"></i><span><b>Cobros y moneda</b><small>Moneda, formas de pago y cuentas</small></span></button>
+            <button type="button" class="cfg-tab" data-cfg-tab="pos"><i class="ph-bold ph-cash-register"></i><span><b>Punto de venta</b><small>Caja, lector y pantallas visibles</small></span></button>
+            <button type="button" class="cfg-tab" data-cfg-tab="tickets"><i class="ph-bold ph-printer"></i><span><b>Tickets e impresoras</b><small>Formato y dónde se imprime</small></span></button>
+            <button type="button" class="cfg-tab" data-cfg-tab="seguridad"><i class="ph-bold ph-shield-check"></i><span><b>Autorizaciones</b><small>Cancelar, reimprimir y NIP</small></span></button>
+            <button type="button" class="cfg-tab" data-cfg-tab="autoservicio"><i class="ph-bold ph-device-tablet-camera"></i><span><b>Autoservicio</b><small>Tabletas para que el cliente pida</small></span></button>
+          </nav>
+          <p class="cfg-tab-hint" id="cfgTabHint"></p>
+
+          <!-- Identidad -->
+          <div class="cfg-panel" data-cfg-panel="marca">
+            <div class="card">
+              <div class="cfg-card-head">
+                <div>
+                  <h3><i class="ph-bold ph-identification-card"></i> Identidad del negocio</h3>
+                  <p>Así te reconocen tus clientes en el chatbot y tu equipo en el panel.</p>
                 </div>
               </div>
-              <div class="field">
-                <label><i class="ph-bold ph-palette"></i> Color de tu marca</label>
-                <div class="swatches" id="swatches"></div>
-                <input type="hidden" id="cfgColor" value="#ff6b35" />
+              <form id="configForm" data-cfg-tabs="marca" data-cfg-track="marca">
+                <div class="cfg-fields">
+                  <div class="field">
+                    <label><i class="ph-bold ph-storefront"></i> Nombre del negocio</label>
+                    <input type="text" id="cfgName" />
+                  </div>
+                  <div class="field">
+                    <label><i class="ph-bold ph-image"></i> Logo</label>
+                    <div class="logo-upload">
+                      <div class="preview" id="logoPreview"><i class="ph ph-image"></i></div>
+                      <div style="flex:1">
+                        <input type="file" id="cfgLogo" accept="image/*" />
+                        <div class="hint">PNG, JPG o WebP. Máximo 8 MB. Se muestra en tu chatbot y panel.</div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div class="field">
+                  <label><i class="ph-bold ph-palette"></i> Color de tu marca</label>
+                  <div class="swatches" id="swatches"></div>
+                  <input type="hidden" id="cfgColor" value="#ff6b35" />
+                </div>
+                <div class="cfg-savebar">
+                  <p class="cfg-savebar-state"><i class="ph-bold ph-info"></i><span><b class="cfg-dirty-label">Tienes cambios sin guardar.</b> <span class="cfg-savebar-what">Este botón guarda el nombre, el logo y el color.</span></span></p>
+                  <div class="cfg-savebar-actions">
+                    <button class="btn btn-ghost cfg-discard" type="button" data-cfg-discard>Descartar</button>
+                    <button class="btn btn-primary" type="submit"><i class="ph-bold ph-floppy-disk"></i> Guardar identidad</button>
+                  </div>
+                </div>
+              </form>
+            </div>
+            <div class="card">
+              <div class="cfg-card-head">
+                <div>
+                  <h3><i class="ph-bold ph-storefront"></i> Modelo de negocio</h3>
+                  <p>Elige el giro que mejor describe tu negocio. El asistente, el catálogo y los títulos se adaptan al lenguaje de tus clientes; ventas, punto de venta, clientes y pagos se conservan.</p>
+                </div>
+                <span class="hint" id="bizModelCurrentLabel" style="font-weight:700"></span>
               </div>
-              <button class="btn btn-primary" type="submit"><i class="ph-bold ph-floppy-disk"></i> Guardar identidad</button>
-            </form>
-            <hr style="margin:18px 0;border:none;border-top:1px solid var(--line)" />
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-              <h3><i class="ph-bold ph-buildings"></i> Sucursales</h3>
-              <button class="btn btn-primary" id="addBranchBtn"><i class="ph-bold ph-plus-circle"></i> Nueva sucursal</button>
+              <form id="businessTypeForm" data-cfg-tabs="marca" data-cfg-track="marca">
+                <div class="biz-model-grid" id="bizModelGrid"></div>
+                <input type="hidden" id="cfgBusinessType" value="restaurant" />
+                <div class="cfg-savebar">
+                  <p class="cfg-savebar-state"><i class="ph-bold ph-info"></i><span><b class="cfg-dirty-label">Tienes cambios sin guardar.</b> <span class="cfg-savebar-what">Este botón guarda el modelo de negocio elegido.</span></span></p>
+                  <div class="cfg-savebar-actions">
+                    <button class="btn btn-ghost cfg-discard" type="button" data-cfg-discard>Descartar</button>
+                    <button class="btn btn-primary" type="submit"><i class="ph-bold ph-floppy-disk"></i> Guardar modelo de negocio</button>
+                  </div>
+                </div>
+              </form>
             </div>
-            <div class="hint" style="margin-top:8px">Crea las sucursales que usarás para asignar cajeros, administrar cajas y recibir pedidos.</div>
-            <div class="table-wrap" id="branchTable" style="margin-top:14px"></div>
-            <hr style="margin:18px 0;border:none;border-top:1px solid var(--line)" />
-            <div data-owner-only style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-              <h3><i class="ph-bold ph-users-three"></i> Cajeros y cajas</h3>
-              <button class="btn btn-primary" id="addCashierBtn"><i class="ph-bold ph-plus-circle"></i> Nuevo cajero</button>
+          </div>
+
+          <!-- Sucursales y equipo -->
+          <div class="cfg-panel" data-cfg-panel="equipo">
+            <div class="card">
+              <div class="cfg-card-head">
+                <div>
+                  <h3><i class="ph-bold ph-buildings"></i> Sucursales</h3>
+                  <p>Crea las sucursales que usarás para asignar cajeros, administrar cajas y recibir pedidos.</p>
+                </div>
+                <button class="btn btn-primary" id="addBranchBtn"><i class="ph-bold ph-plus-circle"></i> Nueva sucursal</button>
+              </div>
+              <div class="table-wrap" id="branchTable"></div>
             </div>
-            <div class="hint" data-owner-only style="margin-top:8px">Crea un cajero por sucursal y comparte su liga directa de caja para abrir el POS en esa sucursal.</div>
-            <div class="table-wrap" data-owner-only id="cashiersTable" style="margin-top:14px"></div>
-            <hr style="margin:18px 0;border:none;border-top:1px solid var(--line)" />
-            <section class="access-config" data-owner-only>
-              <div class="access-config-head">
-                <div><h3><i class="ph-bold ph-user-gear"></i> Usuarios y permisos</h3><p class="hint">Crea accesos para gerencia, auxiliares o personal administrativo y elige exactamente qué módulos puede usar cada persona.</p></div>
+            <div class="card" data-owner-only>
+              <div class="cfg-card-head">
+                <div>
+                  <h3><i class="ph-bold ph-users-three"></i> Cajeros y cajas</h3>
+                  <p>Crea un cajero por sucursal y comparte su liga directa de caja para abrir el POS en esa sucursal.</p>
+                </div>
+                <button class="btn btn-primary" id="addCashierBtn"><i class="ph-bold ph-plus-circle"></i> Nuevo cajero</button>
+              </div>
+              <div class="table-wrap" id="cashiersTable"></div>
+            </div>
+            <div class="card" data-owner-only>
+              <div class="cfg-card-head">
+                <div>
+                  <h3><i class="ph-bold ph-user-gear"></i> Usuarios y permisos</h3>
+                  <p>Crea accesos para gerencia, auxiliares o personal administrativo y elige exactamente qué módulos puede usar cada persona.</p>
+                </div>
                 <button class="btn btn-primary" type="button" id="addInternalUserBtn"><i class="ph-bold ph-user-plus"></i> Nuevo usuario</button>
               </div>
               <div class="table-wrap" id="internalUsersTable"></div>
-            </section>
-            <hr data-owner-only style="margin:18px 0;border:none;border-top:1px solid var(--line)" />
-            <section class="access-config" data-owner-only>
-              <div class="access-config-head"><div><h3><i class="ph-bold ph-layout"></i> Módulos visibles en mi panel</h3><p class="hint">Oculta accesos que no utilizas. Esto sólo ordena tu menú de administrador y no cambia los permisos del equipo.</p></div></div>
-              <form id="moduleVisibilityForm">
-                <div class="module-permission-grid compact" id="moduleVisibilityGrid"></div>
-                <button class="btn btn-primary" type="submit"><i class="ph-bold ph-floppy-disk"></i> Guardar módulos visibles</button>
-              </form>
-            </section>
-            <hr data-owner-only style="margin:18px 0;border:none;border-top:1px solid var(--line)" />
-            <section class="access-config" data-owner-only>
-              <div class="access-config-head"><div><h3><i class="ph-bold ph-cash-register"></i> Tarjetas visibles en el POS</h3><p class="hint">Elige qué indicadores verá el cajero en la parte superior del punto de venta. El dueño conserva la vista completa y el corte sigue incluyendo todos los importes.</p></div></div>
-              <form id="posCardVisibilityForm">
-                <div class="module-permission-grid compact" id="posCardVisibilityGrid"></div>
-                <button class="btn btn-primary" type="submit"><i class="ph-bold ph-floppy-disk"></i> Guardar tarjetas visibles</button>
-              </form>
-            </section>
-            <hr style="margin:18px 0;border:none;border-top:1px solid var(--line)" />
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-              <h3><i class="ph-bold ph-storefront"></i> Modelo de negocio</h3>
-              <span class="hint" id="bizModelCurrentLabel" style="font-weight:700"></span>
             </div>
-            <div class="hint" style="margin-top:8px">
-              Elige el giro que mejor describe tu negocio. El asistente, el catálogo y los títulos operativos se adaptarán al lenguaje de tus clientes;
-              la estructura de ventas, punto de venta, clientes y pagos se conserva.
-            </div>
-            <form id="businessTypeForm">
-              <div class="biz-model-grid" id="bizModelGrid"></div>
-              <input type="hidden" id="cfgBusinessType" value="restaurant" />
-              <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px">
-                <button class="btn btn-primary" type="submit"><i class="ph-bold ph-floppy-disk"></i> Guardar modelo de negocio</button>
-              </div>
-            </form>
           </div>
-          <div class="card">
-            <h3><i class="ph-bold ph-map-pin"></i> Horarios y Medios de pagos</h3>
-            <form id="contactForm">
-              <div class="field">
-                <label><i class="ph-bold ph-map-pin"></i> Dirección</label>
-                <input type="text" id="cfgAddress" placeholder="Av. Principal 123, Col. Centro" />
-              </div>
-              <div class="field">
-                <label><i class="ph-bold ph-clock"></i> Horario</label>
-                <input type="text" id="cfgHours" placeholder="Lun-Dom · 12:00 — 22:00" />
-                <div class="hint">Este texto se muestra como referencia en tu información comercial.</div>
-              </div>
-              <section class="business-hours-panel">
-                <div class="toggle-row">
-                  <div class="t-info"><i class="ph-bold ph-calendar-check"></i><div><b>Usar horario semanal</b><span>El asistente identificará automáticamente si el negocio está abierto o cerrado.</span></div></div>
-                  <label class="switch"><input type="checkbox" id="cfgBusinessHoursEnabled" /><span class="track"></span></label>
-                </div>
-                <div id="cfgBusinessHoursFields" hidden>
-                  <div class="business-hours-head"><span>Día</span><span>Abre</span><span>Cierra</span></div>
-                  <div class="business-hours-grid" id="cfgBusinessHoursGrid"></div>
-                  <div class="toggle-row preorder-toggle">
-                    <div class="t-info"><i class="ph-bold ph-clock-countdown"></i><div><b>Aceptar pedidos anticipados</b><span>Cuando esté cerrado, el cliente podrá elegir un día y hora dentro del horario activo.</span></div></div>
-                    <label class="switch"><input type="checkbox" id="cfgChatbotPreordersEnabled" /><span class="track"></span></label>
+
+          <!-- Horarios, ubicación, cobros y moneda comparten un solo formulario y un solo guardado -->
+          <form id="contactForm" data-cfg-tabs="horarios pagos">
+            <div class="cfg-panel" data-cfg-panel="horarios" data-cfg-track="horarios">
+              <div class="card">
+                <div class="cfg-card-head">
+                  <div>
+                    <h3><i class="ph-bold ph-map-pin"></i> Ubicación y zona horaria</h3>
+                    <p>La dirección es la que ve tu cliente; la zona horaria define la fecha y hora de tus ventas.</p>
                   </div>
                 </div>
-              </section>
-              <section class="business-hours-panel menu-display-panel">
-                <div class="toggle-row">
-                  <div class="t-info"><i class="ph-bold ph-squares-four"></i><div><b>Mostrar el menú completo</b><span>“Ver menú” mostrará todos los productos directamente. Desactivado conserva la navegación por categorías.</span></div></div>
-                  <label class="switch"><input type="checkbox" id="cfgChatbotFullMenu" /><span class="track"></span></label>
-                </div>
-              </section>
-              <div class="field">
-                <label><i class="ph-bold ph-coins"></i> Moneda</label>
-                <select id="cfgCurrency">
-                  <option value="MXN">🇲🇽 MXN — Peso mexicano</option>
-                  <option value="USD">🇺🇸 USD — Dólar americano</option>
-                  <option value="COP">🇨🇴 COP — Peso colombiano</option>
-                  <option value="ARS">🇦🇷 ARS — Peso argentino</option>
-                  <option value="PEN">🇵🇪 PEN — Sol peruano</option>
-                  <option value="EUR">🇪🇺 EUR — Euro</option>
-                </select>
-              </div>
-              <section class="currency-conversion-panel">
-                <div class="toggle-row">
-                  <div class="t-info"><i class="ph-bold ph-arrows-left-right"></i><div><b>Mostrar conversión de moneda</b><span>Conserva la moneda principal para cobrar y muestra una segunda moneda sólo como referencia.</span></div></div>
-                  <label class="switch"><input type="checkbox" id="cfgCurrencyConversionEnabled" /><span class="track"></span></label>
-                </div>
-                <div id="cfgCurrencyConversionFields" hidden>
+                <div class="cfg-fields">
                   <div class="field">
-                    <label><i class="ph-bold ph-coins"></i> Convertir a</label>
-                    <select id="cfgCurrencyConversionTarget"></select>
+                    <label><i class="ph-bold ph-map-pin"></i> Dirección</label>
+                    <input type="text" id="cfgAddress" placeholder="Av. Principal 123, Col. Centro" />
                   </div>
                   <div class="field">
-                    <label><i class="ph-bold ph-gauge"></i> Tipo de cambio</label>
-                    <div class="segmented" id="cfgCurrencyConversionMode">
-                      <button type="button" data-conversion-mode="manual">Manual</button>
-                      <button type="button" data-conversion-mode="automatic">Automático</button>
+                    <label><i class="ph-bold ph-globe-hemisphere-west"></i> Zona horaria local</label>
+                    <select id="cfgTimezone"></select>
+                    <div class="hint" id="cfgTimezoneNow">Se asigna automáticamente según el país y puedes cambiarla cuando lo necesites.</div>
+                  </div>
+                </div>
+              </div>
+              <div class="card">
+                <div class="cfg-card-head">
+                  <div>
+                    <h3><i class="ph-bold ph-clock"></i> Horario de atención</h3>
+                    <p>El texto que ve tu cliente y, si lo activas, el horario semanal con el que el asistente sabe si estás abierto.</p>
+                  </div>
+                </div>
+                <div class="field">
+                  <label><i class="ph-bold ph-clock"></i> Horario</label>
+                  <input type="text" id="cfgHours" placeholder="Lun-Dom · 12:00 — 22:00" />
+                  <div class="hint">Este texto se muestra como referencia en tu información comercial.</div>
+                </div>
+                <section class="business-hours-panel">
+                  <div class="toggle-row">
+                    <div class="t-info"><i class="ph-bold ph-calendar-check"></i><div><b>Usar horario semanal</b><span>El asistente identificará automáticamente si el negocio está abierto o cerrado.</span></div></div>
+                    <label class="switch"><input type="checkbox" id="cfgBusinessHoursEnabled" /><span class="track"></span></label>
+                  </div>
+                  <div id="cfgBusinessHoursFields" hidden>
+                    <div class="business-hours-head"><span>Día</span><span>Abre</span><span>Cierra</span></div>
+                    <div class="business-hours-grid" id="cfgBusinessHoursGrid"></div>
+                    <div class="toggle-row preorder-toggle">
+                      <div class="t-info"><i class="ph-bold ph-clock-countdown"></i><div><b>Aceptar pedidos anticipados</b><span>Cuando esté cerrado, el cliente podrá elegir un día y hora dentro del horario activo.</span></div></div>
+                      <label class="switch"><input type="checkbox" id="cfgChatbotPreordersEnabled" /><span class="track"></span></label>
                     </div>
                   </div>
-                  <div class="field">
-                    <label id="cfgCurrencyConversionRateLabel">1 moneda principal equivale a</label>
-                    <input type="number" id="cfgCurrencyConversionRate" min="0.000001" step="0.000001" inputmode="decimal" placeholder="750" />
-                    <div class="hint" id="cfgCurrencyConversionStatus"></div>
-                  </div>
-                  <div class="pay-method-group">
-                    <b><i class="ph-bold ph-eye"></i> Mostrar en</b>
-                    <div class="pay-method-grid">
-                      <label class="pay-method-chip"><input type="checkbox" id="cfgCurrencyConversionChatbot" /> <span><i class="ph-bold ph-chats-circle"></i> Asistente en línea</span></label>
-                      <label class="pay-method-chip"><input type="checkbox" id="cfgCurrencyConversionPos" /> <span><i class="ph-bold ph-cash-register"></i> Punto de venta</span></label>
-                    </div>
-                  </div>
-                  <div class="currency-conversion-preview" id="cfgCurrencyConversionPreview"></div>
-                  <button class="btn btn-ghost btn-sm" type="button" id="refreshCurrencyConversionBtn" hidden><i class="ph-bold ph-arrows-clockwise"></i> Actualizar tasa ahora</button>
-                  <div class="hint" id="cfgCurrencyConversionAttribution" hidden>Tasas automáticas por <a href="https://www.exchangerate-api.com" target="_blank" rel="noopener noreferrer">ExchangeRate-API</a>.</div>
-                </div>
-              </section>
-              <div class="field">
-                <label><i class="ph-bold ph-globe-hemisphere-west"></i> Zona horaria local</label>
-                <select id="cfgTimezone"></select>
-                <div class="hint" id="cfgTimezoneNow">Se asigna automáticamente según el país y puedes cambiarla cuando lo necesites.</div>
+                </section>
               </div>
-              <div class="field">
-                <label><i class="ph-bold ph-credit-card"></i> Medios de pago en chatbot</label>
-                <div class="hint" style="margin-bottom:8px">Configura por separado los pagos para domicilio y sucursal. Plataforma también se habilita en el punto de venta y se registra como cobro digital en los cortes.</div>
+              <div class="card">
+                <div class="cfg-card-head">
+                  <div>
+                    <h3><i class="ph-bold ph-squares-four"></i> Menú del chatbot</h3>
+                    <p>Cómo ve el cliente tus productos.</p>
+                  </div>
+                </div>
+                <section class="business-hours-panel menu-display-panel">
+                  <div class="toggle-row">
+                    <div class="t-info"><i class="ph-bold ph-squares-four"></i><div><b>Mostrar el menú completo</b><span>“Ver menú” mostrará todos los productos directamente. Desactivado conserva la navegación por categorías.</span></div></div>
+                    <label class="switch"><input type="checkbox" id="cfgChatbotFullMenu" /><span class="track"></span></label>
+                  </div>
+                </section>
+              </div>
+            </div>
+            <div class="cfg-panel" data-cfg-panel="pagos" data-cfg-track="pagos">
+              <div class="card">
+                <div class="cfg-card-head">
+                  <div>
+                    <h3><i class="ph-bold ph-coins"></i> Moneda</h3>
+                    <p>La moneda con la que cobras y, si quieres, una conversión de referencia.</p>
+                  </div>
+                </div>
+                <div class="field">
+                  <label><i class="ph-bold ph-coins"></i> Moneda</label>
+                  <select id="cfgCurrency">
+                    <option value="MXN">🇲🇽 MXN — Peso mexicano</option>
+                    <option value="USD">🇺🇸 USD — Dólar americano</option>
+                    <option value="COP">🇨🇴 COP — Peso colombiano</option>
+                    <option value="ARS">🇦🇷 ARS — Peso argentino</option>
+                    <option value="PEN">🇵🇪 PEN — Sol peruano</option>
+                    <option value="EUR">🇪🇺 EUR — Euro</option>
+                  </select>
+                </div>
+                <section class="currency-conversion-panel">
+                  <div class="toggle-row">
+                    <div class="t-info"><i class="ph-bold ph-arrows-left-right"></i><div><b>Mostrar conversión de moneda</b><span>Conserva la moneda principal para cobrar y muestra una segunda moneda sólo como referencia.</span></div></div>
+                    <label class="switch"><input type="checkbox" id="cfgCurrencyConversionEnabled" /><span class="track"></span></label>
+                  </div>
+                  <div id="cfgCurrencyConversionFields" hidden>
+                    <div class="field">
+                      <label><i class="ph-bold ph-coins"></i> Convertir a</label>
+                      <select id="cfgCurrencyConversionTarget"></select>
+                    </div>
+                    <div class="field">
+                      <label><i class="ph-bold ph-gauge"></i> Tipo de cambio</label>
+                      <div class="segmented" id="cfgCurrencyConversionMode">
+                        <button type="button" data-conversion-mode="manual">Manual</button>
+                        <button type="button" data-conversion-mode="automatic">Automático</button>
+                      </div>
+                    </div>
+                    <div class="field">
+                      <label id="cfgCurrencyConversionRateLabel">1 moneda principal equivale a</label>
+                      <input type="number" id="cfgCurrencyConversionRate" min="0.000001" step="0.000001" inputmode="decimal" placeholder="750" />
+                      <div class="hint" id="cfgCurrencyConversionStatus"></div>
+                    </div>
+                    <div class="pay-method-group">
+                      <b><i class="ph-bold ph-eye"></i> Mostrar en</b>
+                      <div class="pay-method-grid">
+                        <label class="pay-method-chip"><input type="checkbox" id="cfgCurrencyConversionChatbot" /> <span><i class="ph-bold ph-chats-circle"></i> Asistente en línea</span></label>
+                        <label class="pay-method-chip"><input type="checkbox" id="cfgCurrencyConversionPos" /> <span><i class="ph-bold ph-cash-register"></i> Punto de venta</span></label>
+                      </div>
+                    </div>
+                    <div class="currency-conversion-preview" id="cfgCurrencyConversionPreview"></div>
+                    <button class="btn btn-ghost btn-sm" type="button" id="refreshCurrencyConversionBtn" hidden><i class="ph-bold ph-arrows-clockwise"></i> Actualizar tasa ahora</button>
+                    <div class="hint" id="cfgCurrencyConversionAttribution" hidden>Tasas automáticas por <a href="https://www.exchangerate-api.com" target="_blank" rel="noopener noreferrer">ExchangeRate-API</a>.</div>
+                  </div>
+                </section>
+              </div>
+              <div class="card">
+                <div class="cfg-card-head">
+                  <div>
+                    <h3><i class="ph-bold ph-credit-card"></i> Formas de pago en el chatbot</h3>
+                    <p>Configura por separado los pagos para domicilio y sucursal. Plataforma también se habilita en el punto de venta y se registra como cobro digital en los cortes.</p>
+                  </div>
+                </div>
                 <div class="pay-method-group">
                   <b><i class="ph-bold ph-moped"></i> Servicio a domicilio</b>
                   <div class="pay-method-grid">
@@ -2261,6 +2458,15 @@
                     </div>
                   </div>
                 </div>
+                <div class="hint">El chatbot mostrará solo estas opciones al cliente según el tipo de entrega que elija.</div>
+              </div>
+              <div class="card">
+                <div class="cfg-card-head">
+                  <div>
+                    <h3><i class="ph-bold ph-wallet"></i> Medios de pago propios y cuentas</h3>
+                    <p>Los datos que verá tu cliente para pagar. Las cuentas para transferencias aparecen al activar Transferencia.</p>
+                  </div>
+                </div>
                 <section class="custom-payment-panel">
                   <div class="bank-accounts-head">
                     <div>
@@ -2285,160 +2491,264 @@
                   </div>
                   <div class="bank-accounts-list" id="bankAccountsList"></div>
                 </section>
-                <div class="bank-accounts-save-row">
-                  <button class="btn btn-primary" type="submit" id="savePaymentAccountsBtn">
-                    <i class="ph-bold ph-floppy-disk"></i> Guardar cuentas y medios de pago
-                  </button>
-                  <span class="hint">Guarda aquí los cambios realizados en tus cuentas bancarias y métodos de pago.</span>
-                </div>
-                <div class="hint">El chatbot mostrará solo estas opciones al cliente según el tipo de entrega que elija.</div>
-              </div>
-            </form>
-            <div class="toggle-row" style="margin-top:12px">
-              <div class="t-info"><i class="ph-bold ph-cash-register"></i><div><b>Integrar pedidos de chatbot al punto de venta</b><span>Permite al cajero importar pedidos chatbot al ticket para cobrarlos y sumarlos al corte de caja. El cambio se guarda automáticamente.</span></div></div>
-              <label class="switch"><input type="checkbox" id="cfgPosChatIntegration" /><span class="track"></span></label>
-            </div>
-            <div class="toggle-row" style="margin-top:12px">
-              <div class="t-info"><i class="ph-bold ph-barcode"></i><div><b>Usar códigos de barras en el POS</b><span>Activa un campo de escaneo para pistola USB/Bluetooth. Los productos pueden tener código manual o detectado por IA.</span></div></div>
-              <label class="switch"><input type="checkbox" id="cfgBarcodeEnabled" /><span class="track"></span></label>
-            </div>
-            <hr style="margin:18px 0;border:none;border-top:1px solid var(--line)" />
-            <h3 style="margin-bottom:14px"><i class="ph-bold ph-printer"></i> Impresión de tickets</h3>
-            <form id="ticketForm">
-              <div class="row-2">
-                <div class="field">
-                  <label><i class="ph-bold ph-printer"></i> Tipo de impresión</label>
-                  <select id="cfgTicketPrintMode">
-                    <option value="thermal">Ticket térmico</option>
-                    <option value="bluetooth">Móvil / diálogo de impresión</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label><i class="ph-bold ph-magnifying-glass-plus"></i> Zoom móvil</label>
-                  <input type="number" id="cfgTicketMobileZoom" min="80" max="120" step="5" value="100" />
-                  <div class="hint">80% a 120%. 100% es el tamaño natural.</div>
-                </div>
-              </div>
-              <div class="hint" style="margin-bottom:16px"><i class="ph-bold ph-info"></i> En tablet Android, el POS abre el diálogo de impresión. Vincular una impresora por Bluetooth no basta: debe aparecer en un servicio de impresión compatible instalado y habilitado en la tablet. Prueba primero desde aquí; QZ Tray solo funciona en computadora.</div>
-              <div class="row-2">
-                <div class="field">
-                  <label><i class="ph-bold ph-ruler"></i> Ancho del ticket</label>
-                  <select id="cfgTicketWidth">
-                    <option value="58">58 mm</option>
-                    <option value="80">80 mm</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label><i class="ph-bold ph-text-aa"></i> Tamaño de letra</label>
-                  <input type="number" id="cfgTicketFont" min="10" max="24" step="1" value="14" />
-                </div>
-              </div>
-              <div class="row-2">
-                <div class="field">
-                  <label><i class="ph-bold ph-line-segment"></i> Interlineado</label>
-                  <input type="number" id="cfgTicketLineHeight" min="1.1" max="2" step="0.05" value="1.45" />
-                </div>
-                <div class="field">
-                  <label><i class="ph-bold ph-image"></i> Mostrar logo en ticket</label>
-                  <select id="cfgTicketShowLogo">
-                    <option value="1">Sí</option>
-                    <option value="0">No</option>
-                  </select>
-                </div>
-              </div>
-              <section class="direct-print-panel" data-owner-only>
-                <div class="direct-print-heading">
-                  <div>
-                    <span class="direct-print-kicker"><i class="ph-bold ph-printer"></i> Impresión directa múltiple</span>
-                    <h4>Cobra una vez e imprime en cada área</h4>
-                    <p>Configúralo una sola vez. Después, cada cobro del POS enviará automáticamente el ticket y las comandas a las impresoras asignadas.</p>
-                  </div>
-                  <span class="direct-print-status" id="directPrintStatus"><i class="ph-bold ph-circle"></i> Sin conectar</span>
-                </div>
-                <div class="direct-print-steps" aria-label="Cómo configurar la impresión directa">
-                  <div><span>1</span><p><b>Instala QZ Tray</b>Descárgalo en la computadora Windows, macOS o Linux donde están instaladas las impresoras y déjalo abierto.</p></div>
-                  <div><span>2</span><p><b>Conecta tus impresoras</b>USB, red o Bluetooth deben aparecer primero como impresoras instaladas en esa computadora.</p></div>
-                  <div><span>3</span><p><b>Asigna cada destino</b>Busca las impresoras y elige cuál imprime Caja, Cocina, Barra u otra área.</p></div>
-                </div>
-                <div class="row-2 direct-print-mode-row">
-                  <div class="field">
-                    <label for="cfgDirectPrintMode"><i class="ph-bold ph-arrows-split"></i> Forma de imprimir</label>
-                    <select id="cfgDirectPrintMode">
-                      <option value="browser">Diálogo del navegador (actual)</option>
-                      <option value="qz">Directa a una o varias impresoras</option>
-                    </select>
-                  </div>
-                  <div class="direct-print-bridge">
-                    <div><b>Primero descarga QZ Tray en la computadora</b><span>No se instala en iPad ni en tablet Android. El POS y QZ Tray deben usarse en la computadora de impresión para esta conexión directa.</span></div>
-                    <a class="btn btn-ghost btn-sm" href="https://qz.io/download/" target="_blank" rel="noopener noreferrer"><i class="ph-bold ph-download-simple"></i> Descargar QZ Tray</a>
-                  </div>
-                </div>
-                <div id="directPrintControls" hidden>
-                  <div class="direct-print-toolbar">
-                    <button class="btn btn-primary btn-sm" type="button" id="connectPrintBridgeBtn"><i class="ph-bold ph-plugs-connected"></i> Conectar puente</button>
-                    <button class="btn btn-ghost btn-sm" type="button" id="refreshPrinterListBtn"><i class="ph-bold ph-arrows-clockwise"></i> Buscar impresoras</button>
-                    <button class="btn btn-ghost btn-sm" type="button" id="addDirectPrinterBtn"><i class="ph-bold ph-plus"></i> Agregar impresora</button>
-                  </div>
-                  <datalist id="qzPrinterNames"></datalist>
-                  <div class="direct-printer-list" id="directPrinterList"></div>
-                  <div class="direct-print-example"><i class="ph-bold ph-receipt"></i><span><b>Ejemplo con 3 impresoras:</b> al cobrar una sola vez, Caja recibe el ticket del cliente, Cocina recibe solo los platillos y Barra recibe solo las bebidas. Si asignas el mismo destino a varias impresoras, todas recibirán esa impresión.</span></div>
-                  <div class="direct-print-note"><i class="ph-bold ph-info"></i><span>QZ Tray debe permanecer abierto. Sin certificado de firma puede mostrar una confirmación; con la firma configurada, la impresión es automática y silenciosa.</span></div>
-                </div>
-              </section>
-              <button class="btn btn-primary" type="submit"><i class="ph-bold ph-floppy-disk"></i> Guardar ticket</button>
-              <button class="btn btn-ghost" type="button" id="testBrowserTicketBtn"><i class="ph-bold ph-printer"></i> Probar impresión en este dispositivo</button>
-            </form>
-          </div>
-        </div>
-        <div class="card self-service-config-card" style="margin-top:16px">
-          <div class="operations-report-head">
-            <div><h3><i class="ph-bold ph-device-tablet-camera"></i> Autoservicio en tabletas</h3><p>El cliente arma su pedido. Tarjeta se autocobra con Mercado Pago Point; efectivo y transferencia continúan en caja.</p></div>
-            <label class="switch"><input type="checkbox" id="cfgSelfServiceEnabled" /><span class="track"></span></label>
-          </div>
-          <div class="self-service-config-actions">
-            <div class="field"><label>Sucursal de la tableta</label><select id="selfServiceBranch"></select></div>
-            <div class="field"><label>Nombre del dispositivo</label><input id="selfServiceDeviceName" maxlength="80" placeholder="Ej. Tableta entrada" /></div>
-            <button class="btn btn-primary" type="button" id="selfServiceAddDevice"><i class="ph-bold ph-plus-circle"></i> Crear acceso</button>
-          </div>
-          <div class="self-service-payment-config">
-            <div><b><i class="ph-bold ph-wallet"></i> Formas de pago visibles en autoservicio</b><span>Débito y crédito usan la terminal Point. Efectivo y transferencia mantienen la confirmación actual en el POS.</span></div>
-            <div class="pay-method-grid">
-              <label class="pay-method-chip"><input type="checkbox" id="cfgSelfServicePayCash" /> <span><i class="ph-bold ph-money"></i> Efectivo</span></label>
-              <label class="pay-method-chip"><input type="checkbox" id="cfgSelfServicePayDebit" /> <span><i class="ph-bold ph-credit-card"></i> Débito</span></label>
-              <label class="pay-method-chip"><input type="checkbox" id="cfgSelfServicePayCredit" /> <span><i class="ph-bold ph-credit-card"></i> Crédito</span></label>
-              <label class="pay-method-chip"><input type="checkbox" id="cfgSelfServicePayTransfer" /> <span><i class="ph-bold ph-bank"></i> Transferencia</span></label>
-            </div>
-          </div>
-          <div class="toggle-row self-service-auto-print-row">
-            <div class="t-info"><i class="ph-bold ph-printer"></i><div><b>Imprimir ticket desde la tableta</b><span>Los pagos Point aprobados siempre imprimen el ticket final; para los demás medios controla el comprobante previo.</span></div></div>
-            <label class="switch"><input type="checkbox" id="cfgSelfServiceAutoPrint" /><span class="track"></span></label>
-          </div>
-          <div id="selfServiceDevices" class="table-wrap"></div>
-          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:14px"><button class="btn btn-primary" type="button" id="selfServiceSave"><i class="ph-bold ph-floppy-disk"></i> Guardar autoservicio</button><span class="hint">Desactivar autoservicio invalida temporalmente todas las ligas.</span></div>
-        </div>
-        <div class="card operation-policy-card" style="margin-top:16px">
-          <div class="operations-report-head">
-            <div><h3><i class="ph-bold ph-shield-check"></i> Control de operaciones sensibles</h3><p>Define qué correcciones permite el POS y si requieren autorización.</p></div>
-            <span class="status" id="posAuthorizationPinStatus">NIP no configurado</span>
-          </div>
-          <form id="operationPolicyForm">
-            <div class="grid-2">
-              <div>
-                <div class="toggle-row"><div class="t-info"><i class="ph-bold ph-pencil-simple"></i><div><b>Editar productos de rondas enviadas</b><span>Permite corregir cantidades o eliminar productos antes de cobrar la mesa.</span></div></div><label class="switch"><input type="checkbox" id="cfgRoundEditEnabled" /><span class="track"></span></label></div>
-                <div class="toggle-row"><div class="t-info"><i class="ph-bold ph-password"></i><div><b>Solicitar NIP al editar rondas</b><span>Exige autorización para cada corrección.</span></div></div><label class="switch"><input type="checkbox" id="cfgRoundEditRequirePin" /><span class="track"></span></label></div>
-              </div>
-              <div>
-                <div class="toggle-row"><div class="t-info"><i class="ph-bold ph-x-circle"></i><div><b>Cancelar ventas del mismo día</b><span>Las ventas de días anteriores siempre quedan protegidas.</span></div></div><label class="switch"><input type="checkbox" id="cfgSameDayCancelEnabled" /><span class="track"></span></label></div>
-                <div class="toggle-row"><div class="t-info"><i class="ph-bold ph-password"></i><div><b>Solicitar NIP al cancelar ventas</b><span>Exige autorización antes de devolver inventario y cancelar.</span></div></div><label class="switch"><input type="checkbox" id="cfgCancelRequirePin" /><span class="track"></span></label></div>
-                <div class="toggle-row" data-owner-only><div class="t-info"><i class="ph-bold ph-lock-key"></i><div><b>Autorizar cierre de caja con enlace</b><span>El cajero comparte el corte con el dueño. El dueño lo revisa y aprueba con el NIP antes de que el cajero cierre.</span></div></div><label class="switch"><input type="checkbox" id="cfgCloseRequireApproval" /><span class="track"></span></label></div>
-                <div class="toggle-row" data-owner-only><div class="t-info"><i class="ph-bold ph-trash"></i><div><b>Solicitar NIP al borrar operaciones de caja</b><span>Protege ingresos, retiros y gastos borrados desde Punto de venta.</span></div></div><label class="switch"><input type="checkbox" id="cfgMovementDeleteRequirePin" /><span class="track"></span></label></div>
               </div>
             </div>
-            <div class="row-2" style="align-items:end;margin-top:14px">
-              <div class="field" style="margin:0"><label><i class="ph-bold ph-key"></i> Nuevo NIP de autorización</label><input type="password" id="cfgAuthorizationPin" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" placeholder="Dejar vacío para conservar el actual" /><div class="hint">De 4 a 8 dígitos. Se almacena cifrado como hash.</div></div>
-              <button class="btn btn-primary" type="submit"><i class="ph-bold ph-floppy-disk"></i> Guardar controles</button>
+            <div class="cfg-savebar" data-cfg-panel="horarios pagos">
+              <p class="cfg-savebar-state"><i class="ph-bold ph-info"></i><span><b class="cfg-dirty-label">Tienes cambios sin guardar.</b> <span class="cfg-savebar-what">Este botón guarda las secciones «Horarios y ubicación» y «Cobros y moneda».</span></span></p>
+              <div class="cfg-savebar-actions">
+                <button class="btn btn-ghost cfg-discard" type="button" data-cfg-discard>Descartar</button>
+                <button class="btn btn-primary" type="submit" id="savePaymentAccountsBtn"><i class="ph-bold ph-floppy-disk"></i> Guardar horarios y pagos</button>
+              </div>
             </div>
           </form>
+
+          <!-- Punto de venta -->
+          <div class="cfg-panel" data-cfg-panel="pos">
+            <div class="card">
+              <div class="cfg-card-head">
+                <div>
+                  <h3><i class="ph-bold ph-cash-register"></i> Funciones de la caja</h3>
+                  <p>Se aplican en cuanto mueves el interruptor.</p>
+                </div>
+                <span class="cfg-autosave"><i class="ph-bold ph-check-circle"></i> Se guarda solo</span>
+              </div>
+              <div class="cfg-pair">
+                <div class="toggle-row">
+                  <div class="t-info"><i class="ph-bold ph-cash-register"></i><div><b>Integrar pedidos de chatbot al punto de venta</b><span>Permite al cajero importar pedidos chatbot al ticket para cobrarlos y sumarlos al corte de caja. El cambio se guarda automáticamente.</span></div></div>
+                  <label class="switch"><input type="checkbox" id="cfgPosChatIntegration" /><span class="track"></span></label>
+                </div>
+                <div class="toggle-row">
+                  <div class="t-info"><i class="ph-bold ph-barcode"></i><div><b>Usar códigos de barras en el POS</b><span>Activa un campo de escaneo para pistola USB/Bluetooth. Los productos pueden tener código manual o detectado por IA.</span></div></div>
+                  <label class="switch"><input type="checkbox" id="cfgBarcodeEnabled" /><span class="track"></span></label>
+                </div>
+              </div>
+            </div>
+            <div class="card" data-owner-only>
+              <div class="cfg-card-head">
+                <div>
+                  <h3><i class="ph-bold ph-layout"></i> Tarjetas visibles en el POS</h3>
+                  <p>Elige qué indicadores verá el cajero en la parte superior del punto de venta. Tú conservas la vista completa y el corte sigue incluyendo todos los importes.</p>
+                </div>
+              </div>
+              <form id="posCardVisibilityForm" data-cfg-tabs="pos" data-cfg-track="pos">
+                <div class="module-permission-grid" id="posCardVisibilityGrid"></div>
+                <div class="cfg-savebar">
+                  <p class="cfg-savebar-state"><i class="ph-bold ph-info"></i><span><b class="cfg-dirty-label">Tienes cambios sin guardar.</b> <span class="cfg-savebar-what">Este botón guarda las tarjetas que ve el cajero.</span></span></p>
+                  <div class="cfg-savebar-actions">
+                    <button class="btn btn-ghost cfg-discard" type="button" data-cfg-discard>Descartar</button>
+                    <button class="btn btn-primary" type="submit"><i class="ph-bold ph-floppy-disk"></i> Guardar tarjetas visibles</button>
+                  </div>
+                </div>
+              </form>
+            </div>
+            <div class="card" data-owner-only>
+              <div class="cfg-card-head">
+                <div>
+                  <h3><i class="ph-bold ph-sidebar-simple"></i> Módulos visibles en mi panel</h3>
+                  <p>Oculta accesos que no utilizas. Solo ordena tu menú de administrador y no cambia los permisos del equipo.</p>
+                </div>
+              </div>
+              <form id="moduleVisibilityForm" data-cfg-tabs="pos" data-cfg-track="pos">
+                <div class="module-permission-grid" id="moduleVisibilityGrid"></div>
+                <div class="cfg-savebar">
+                  <p class="cfg-savebar-state"><i class="ph-bold ph-info"></i><span><b class="cfg-dirty-label">Tienes cambios sin guardar.</b> <span class="cfg-savebar-what">Este botón guarda los módulos de tu menú.</span></span></p>
+                  <div class="cfg-savebar-actions">
+                    <button class="btn btn-ghost cfg-discard" type="button" data-cfg-discard>Descartar</button>
+                    <button class="btn btn-primary" type="submit"><i class="ph-bold ph-floppy-disk"></i> Guardar módulos visibles</button>
+                  </div>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          <!-- Tickets e impresoras -->
+          <div class="cfg-panel" data-cfg-panel="tickets">
+            <div class="card">
+              <div class="cfg-card-head">
+                <div>
+                  <h3><i class="ph-bold ph-printer"></i> Impresión de tickets</h3>
+                  <p>Cómo se ve el ticket y a qué impresoras se manda.</p>
+                </div>
+              </div>
+              <form id="ticketForm" data-cfg-tabs="tickets" data-cfg-track="tickets">
+                <div class="cfg-fields cfg-fields-3">
+                  <div class="field">
+                    <label><i class="ph-bold ph-printer"></i> Tipo de impresión</label>
+                    <select id="cfgTicketPrintMode">
+                      <option value="thermal">Ticket térmico</option>
+                      <option value="bluetooth">Móvil / diálogo de impresión</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label><i class="ph-bold ph-ruler"></i> Ancho del ticket</label>
+                    <select id="cfgTicketWidth">
+                      <option value="58">58 mm</option>
+                      <option value="80">80 mm</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label><i class="ph-bold ph-text-aa"></i> Tamaño de letra</label>
+                    <input type="number" id="cfgTicketFont" min="10" max="24" step="1" value="14" />
+                  </div>
+                  <div class="field">
+                    <label><i class="ph-bold ph-line-segment"></i> Interlineado</label>
+                    <input type="number" id="cfgTicketLineHeight" min="1.1" max="2" step="0.05" value="1.45" />
+                  </div>
+                  <div class="field">
+                    <label><i class="ph-bold ph-image"></i> Mostrar logo en ticket</label>
+                    <select id="cfgTicketShowLogo">
+                      <option value="1">Sí</option>
+                      <option value="0">No</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label><i class="ph-bold ph-magnifying-glass-plus"></i> Zoom móvil</label>
+                    <input type="number" id="cfgTicketMobileZoom" min="80" max="120" step="5" value="100" />
+                    <div class="hint">80% a 120%. 100% es el tamaño natural.</div>
+                  </div>
+                </div>
+                <div class="hint" style="margin-bottom:16px"><i class="ph-bold ph-info"></i> En tablet Android, el POS abre el diálogo de impresión. Vincular una impresora por Bluetooth no basta: debe aparecer en un servicio de impresión compatible instalado y habilitado en la tablet. Prueba primero desde aquí; QZ Tray solo funciona en computadora.</div>
+                <div class="cfg-test-print"><button class="btn btn-ghost" type="button" id="testBrowserTicketBtn"><i class="ph-bold ph-printer"></i> Probar impresión en este dispositivo</button></div>
+                <section class="direct-print-panel" data-owner-only>
+                  <div class="direct-print-heading">
+                    <div>
+                      <span class="direct-print-kicker"><i class="ph-bold ph-printer"></i> Impresión directa múltiple</span>
+                      <h4>Cobra una vez e imprime en cada área</h4>
+                      <p>Configúralo una sola vez. Después, cada cobro del POS enviará automáticamente el ticket y las comandas a las impresoras asignadas.</p>
+                    </div>
+                    <span class="direct-print-status" id="directPrintStatus"><i class="ph-bold ph-circle"></i> Sin conectar</span>
+                  </div>
+                  <div class="direct-print-steps" aria-label="Cómo configurar la impresión directa">
+                    <div><span>1</span><p><b>Instala QZ Tray</b>Descárgalo en la computadora Windows, macOS o Linux donde están instaladas las impresoras y déjalo abierto.</p></div>
+                    <div><span>2</span><p><b>Conecta tus impresoras</b>USB, red o Bluetooth deben aparecer primero como impresoras instaladas en esa computadora.</p></div>
+                    <div><span>3</span><p><b>Asigna cada destino</b>Busca las impresoras y elige cuál imprime Caja, Cocina, Barra u otra área.</p></div>
+                  </div>
+                  <div class="row-2 direct-print-mode-row">
+                    <div class="field">
+                      <label for="cfgDirectPrintMode"><i class="ph-bold ph-arrows-split"></i> Forma de imprimir</label>
+                      <select id="cfgDirectPrintMode">
+                        <option value="browser">Diálogo del navegador (actual)</option>
+                        <option value="qz">Directa a una o varias impresoras</option>
+                      </select>
+                    </div>
+                    <div class="direct-print-bridge">
+                      <div><b>Primero descarga QZ Tray en la computadora</b><span>No se instala en iPad ni en tablet Android. El POS y QZ Tray deben usarse en la computadora de impresión para esta conexión directa.</span></div>
+                      <a class="btn btn-ghost btn-sm" href="https://qz.io/download/" target="_blank" rel="noopener noreferrer"><i class="ph-bold ph-download-simple"></i> Descargar QZ Tray</a>
+                    </div>
+                  </div>
+                  <div id="directPrintControls" hidden>
+                    <div class="direct-print-toolbar">
+                      <button class="btn btn-primary btn-sm" type="button" id="connectPrintBridgeBtn"><i class="ph-bold ph-plugs-connected"></i> Conectar puente</button>
+                      <button class="btn btn-ghost btn-sm" type="button" id="refreshPrinterListBtn"><i class="ph-bold ph-arrows-clockwise"></i> Buscar impresoras</button>
+                      <button class="btn btn-ghost btn-sm" type="button" id="addDirectPrinterBtn"><i class="ph-bold ph-plus"></i> Agregar impresora</button>
+                    </div>
+                    <datalist id="qzPrinterNames"></datalist>
+                    <div class="direct-printer-list" id="directPrinterList"></div>
+                    <div class="direct-print-example"><i class="ph-bold ph-receipt"></i><span><b>Ejemplo con 3 impresoras:</b> al cobrar una sola vez, Caja recibe el ticket del cliente, Cocina recibe solo los platillos y Barra recibe solo las bebidas. Si asignas el mismo destino a varias impresoras, todas recibirán esa impresión.</span></div>
+                    <div class="direct-print-note"><i class="ph-bold ph-info"></i><span>QZ Tray debe permanecer abierto. Sin certificado de firma puede mostrar una confirmación; con la firma configurada, la impresión es automática y silenciosa.</span></div>
+                  </div>
+                </section>
+                <div class="cfg-savebar">
+                  <p class="cfg-savebar-state"><i class="ph-bold ph-info"></i><span><b class="cfg-dirty-label">Tienes cambios sin guardar.</b> <span class="cfg-savebar-what">Este botón guarda el formato del ticket y las impresoras.</span></span></p>
+                  <div class="cfg-savebar-actions">
+                    <button class="btn btn-ghost cfg-discard" type="button" data-cfg-discard>Descartar</button>
+                    <button class="btn btn-primary" type="submit"><i class="ph-bold ph-floppy-disk"></i> Guardar ticket</button>
+                  </div>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          <!-- Autorizaciones -->
+          <div class="cfg-panel" data-cfg-panel="seguridad">
+            <div class="card operation-policy-card">
+              <div class="cfg-card-head">
+                <div>
+                  <h3><i class="ph-bold ph-shield-check"></i> Control de operaciones sensibles</h3>
+                  <p>Define qué correcciones permite el POS y si requieren autorización.</p>
+                </div>
+                <span class="status" id="posAuthorizationPinStatus">NIP no configurado</span>
+              </div>
+              <form id="operationPolicyForm" data-cfg-tabs="seguridad" data-cfg-track="seguridad">
+                <div class="cfg-group">
+                  <h4>Rondas de mesa</h4>
+                  <div class="cfg-pair">
+                    <div class="toggle-row"><div class="t-info"><i class="ph-bold ph-pencil-simple"></i><div><b>Editar productos de rondas enviadas</b><span>Permite corregir cantidades o eliminar productos antes de cobrar la mesa.</span></div></div><label class="switch"><input type="checkbox" id="cfgRoundEditEnabled" /><span class="track"></span></label></div>
+                    <div class="toggle-row" data-depends-on="cfgRoundEditEnabled"><div class="t-info"><i class="ph-bold ph-password"></i><div><b>Solicitar NIP al editar rondas</b><span>Exige autorización para cada corrección.</span><em class="cfg-inactive-note">Sin efecto mientras la opción principal esté apagada.</em></div></div><label class="switch"><input type="checkbox" id="cfgRoundEditRequirePin" /><span class="track"></span></label></div>
+                  </div>
+                </div>
+                <div class="cfg-group">
+                  <h4>Cancelaciones</h4>
+                  <div class="cfg-pair">
+                    <div class="toggle-row"><div class="t-info"><i class="ph-bold ph-x-circle"></i><div><b>Cancelar ventas del mismo día</b><span>Las ventas de días anteriores siempre quedan protegidas.</span></div></div><label class="switch"><input type="checkbox" id="cfgSameDayCancelEnabled" /><span class="track"></span></label></div>
+                    <div class="toggle-row" data-depends-on="cfgSameDayCancelEnabled"><div class="t-info"><i class="ph-bold ph-password"></i><div><b>Solicitar NIP al cancelar ventas</b><span>Exige autorización antes de devolver inventario y cancelar.</span><em class="cfg-inactive-note">Sin efecto mientras la opción principal esté apagada.</em></div></div><label class="switch"><input type="checkbox" id="cfgCancelRequirePin" /><span class="track"></span></label></div>
+                  </div>
+                </div>
+                <div class="cfg-group" data-owner-only>
+                  <h4>Reimpresión de tickets</h4>
+                  <div class="cfg-pair">
+                    <div class="toggle-row" data-owner-only><div class="t-info"><i class="ph-bold ph-printer"></i><div><b>Permitir reimprimir tickets</b><span>Apagado: cada ticket, comanda y ronda se imprime una sola vez. Encendido: se permiten copias y quedan registradas.</span></div></div><label class="switch"><input type="checkbox" id="cfgReprintEnabled" /><span class="track"></span></label></div>
+                    <div class="toggle-row" data-depends-on="cfgReprintEnabled" data-owner-only><div class="t-info"><i class="ph-bold ph-password"></i><div><b>Solicitar NIP para reimprimir</b><span>Exige autorización para cada copia en Punto de venta, Pedidos e historial de ventas.</span><em class="cfg-inactive-note">Sin efecto mientras la opción principal esté apagada.</em></div></div><label class="switch"><input type="checkbox" id="cfgReprintRequirePin" /><span class="track"></span></label></div>
+                  </div>
+                </div>
+                <div class="cfg-group" data-owner-only>
+                  <h4>Caja y cobros</h4>
+                  <div class="cfg-pair">
+                    <div class="toggle-row" data-owner-only><div class="t-info"><i class="ph-bold ph-lock-key"></i><div><b>Autorizar cierre de caja con enlace</b><span>El cajero comparte el corte con el dueño. El dueño lo revisa y aprueba con el NIP antes de que el cajero cierre.</span></div></div><label class="switch"><input type="checkbox" id="cfgCloseRequireApproval" /><span class="track"></span></label></div>
+                    <div class="toggle-row" data-owner-only><div class="t-info"><i class="ph-bold ph-trash"></i><div><b>Solicitar NIP al borrar operaciones de caja</b><span>Protege ingresos, retiros y gastos borrados desde Punto de venta.</span></div></div><label class="switch"><input type="checkbox" id="cfgMovementDeleteRequirePin" /><span class="track"></span></label></div>
+                    <div class="toggle-row" data-owner-only><div class="t-info"><i class="ph-bold ph-credit-card"></i><div><b>Solicitar NIP al cambiar medio de pago</b><span>Protege las correcciones de pago de ventas ya cobradas.</span></div></div><label class="switch"><input type="checkbox" id="cfgPaymentChangeRequirePin" /><span class="track"></span></label></div>
+                  </div>
+                </div>
+                <div class="cfg-pin">
+                  <div class="field" style="margin:0"><label><i class="ph-bold ph-key"></i> Nuevo NIP de autorización</label><input type="password" data-pin id="cfgAuthorizationPin" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" placeholder="Dejar vacío para conservar el actual" /><div class="hint">De 4 a 8 dígitos. Se almacena cifrado como hash.</div></div>
+                </div>
+                <div class="cfg-savebar">
+                  <p class="cfg-savebar-state"><i class="ph-bold ph-info"></i><span><b class="cfg-dirty-label">Tienes cambios sin guardar.</b> <span class="cfg-savebar-what">Este botón guarda los interruptores de esta sección y el NIP.</span></span></p>
+                  <div class="cfg-savebar-actions">
+                    <button class="btn btn-ghost cfg-discard" type="button" data-cfg-discard>Descartar</button>
+                    <button class="btn btn-primary" type="submit"><i class="ph-bold ph-floppy-disk"></i> Guardar controles</button>
+                  </div>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          <!-- Autoservicio -->
+          <div class="cfg-panel" data-cfg-panel="autoservicio">
+            <div class="card self-service-config-card">
+              <div class="cfg-card-head">
+                <div>
+                  <h3><i class="ph-bold ph-device-tablet-camera"></i> Autoservicio en tabletas</h3>
+                  <p>El cliente arma su pedido. Tarjeta se autocobra con Mercado Pago Point; efectivo y transferencia continúan en caja.</p>
+                </div>
+                <span class="cfg-autosave"><i class="ph-bold ph-check-circle"></i> Se guarda solo</span>
+              </div>
+              <div class="toggle-row">
+                <div class="t-info"><i class="ph-bold ph-power"></i><div><b>Activar autoservicio</b><span>Al desactivarlo, todas las ligas de tableta dejan de funcionar temporalmente.</span></div></div>
+                <label class="switch"><input type="checkbox" id="cfgSelfServiceEnabled" /><span class="track"></span></label>
+              </div>
+              <div class="self-service-payment-config">
+                <div><b><i class="ph-bold ph-wallet"></i> Formas de pago visibles en autoservicio</b><span>Débito y crédito usan la terminal Point. Efectivo y transferencia mantienen la confirmación actual en el POS.</span></div>
+                <div class="pay-method-grid">
+                  <label class="pay-method-chip"><input type="checkbox" id="cfgSelfServicePayCash" /> <span><i class="ph-bold ph-money"></i> Efectivo</span></label>
+                  <label class="pay-method-chip"><input type="checkbox" id="cfgSelfServicePayDebit" /> <span><i class="ph-bold ph-credit-card"></i> Débito</span></label>
+                  <label class="pay-method-chip"><input type="checkbox" id="cfgSelfServicePayCredit" /> <span><i class="ph-bold ph-credit-card"></i> Crédito</span></label>
+                  <label class="pay-method-chip"><input type="checkbox" id="cfgSelfServicePayTransfer" /> <span><i class="ph-bold ph-bank"></i> Transferencia</span></label>
+                </div>
+              </div>
+              <div class="toggle-row self-service-auto-print-row">
+                <div class="t-info"><i class="ph-bold ph-printer"></i><div><b>Imprimir ticket desde la tableta</b><span>Los pagos Point aprobados siempre imprimen el ticket final; para los demás medios controla el comprobante previo.</span></div></div>
+                <label class="switch"><input type="checkbox" id="cfgSelfServiceAutoPrint" /><span class="track"></span></label>
+              </div>
+              <h4 class="cfg-subtitle">Tabletas</h4>
+              <div class="self-service-config-actions">
+                <div class="field"><label>Sucursal de la tableta</label><select id="selfServiceBranch"></select></div>
+                <div class="field"><label>Nombre del dispositivo</label><input id="selfServiceDeviceName" maxlength="80" placeholder="Ej. Tableta entrada" /></div>
+                <button class="btn btn-primary" type="button" id="selfServiceAddDevice"><i class="ph-bold ph-plus-circle"></i> Crear acceso</button>
+              </div>
+              <div id="selfServiceDevices" class="table-wrap"></div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -3255,7 +3565,7 @@
         <button type="button" data-prod-tab="fiscal" data-mexico-only="true"><i class="ph-bold ph-barcode"></i> Datos SAT</button>
         <button type="button" data-prod-tab="variants"><i class="ph-bold ph-stack"></i> Variantes de precio</button>
         <button type="button" data-prod-tab="modifiers" id="prodModifiersTab"><i class="ph-bold ph-sliders"></i> Ingredientes / Opciones</button>
-        <button type="button" data-prod-tab="recipe" id="prodRecipeTab"><i class="ph-bold ph-cubes"></i> Receta / Insumos</button>
+        <button type="button" data-prod-tab="recipe" id="prodRecipeTab"><i class="ph-bold ph-cube"></i> Receta / Insumos</button>
       </div>
       <form id="prodForm">
         <input type="hidden" id="pId" />
@@ -3366,7 +3676,9 @@
           </div>
           <div class="recipe-quick-links">
             <button type="button" class="btn btn-ghost btn-sm" id="prodRecipeQuickNewSupply"><i class="ph-bold ph-plus-circle"></i> Crear nuevo insumo</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="prodRecipeOpenBulkBtn"><i class="ph-bold ph-sparkle"></i> Asistente masivo</button>
           </div>
+          <div class="recipe-guardrail-box" id="prodRecipeGuardrailBox" hidden></div>
           <div id="prodRecipeList" class="recipe-items-list"></div>
         </div>
         <div class="modal-actions">
@@ -3374,6 +3686,190 @@
           <button type="submit" class="btn btn-primary" id="prodSave"><i class="ph-bold ph-check"></i> Guardar producto</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- ════════ Modal: Centro de Recetas y Autoligado Masivo ════════ -->
+  <div class="modal-bg" id="recipeBulkModal">
+    <div class="modal recipe-bulk-modal">
+      <div class="rb-modal-head">
+        <div>
+          <span class="rb-kicker"><i class="ph-bold ph-sparkle"></i> Costeo e inventario preciso al 99.9%</span>
+          <h3><i class="ph-bold ph-git-branch"></i> Centro de Recetas y Autoligado Masivo</h3>
+          <p class="hint" style="margin:3px 0 0">Autoliga combos por nombre (Reglas + IA), asigna insumos en bloque por categoría, clona recetas base (×1/×2/×3) y simula el descuento exacto antes de vender.</p>
+        </div>
+        <button type="button" class="modal-close" id="recipeBulkClose" aria-label="Cerrar"><i class="ph-bold ph-x"></i></button>
+      </div>
+
+      <div class="rb-coverage-bar" id="rbCoverageBar">
+        <div class="rb-coverage-copy">
+          <b id="rbCoverageText">Cobertura de recetas: 0 / 0 productos (0%)</b>
+          <span id="rbCoverageSub">Cargando catálogo y recetas…</span>
+        </div>
+        <div class="rb-coverage-track"><div class="rb-coverage-fill" id="rbCoverageFill" style="width:0%"></div></div>
+      </div>
+
+      <div class="rb-tabs" id="rbTabs" role="tablist">
+        <button type="button" class="on" data-rb-tab="auto" role="tab" aria-selected="true"><i class="ph-bold ph-magic-wand"></i> 1. Autoligar por nombre (Reglas + IA)</button>
+        <button type="button" data-rb-tab="batch" role="tab" aria-selected="false"><i class="ph-bold ph-checks"></i> 2. Asignar por lote / categoría</button>
+        <button type="button" data-rb-tab="clone" role="tab" aria-selected="false"><i class="ph-bold ph-copy"></i> 3. Clonar receta y Simulador</button>
+      </div>
+
+      <div class="rb-body">
+        <!-- TAB 1: Autoligar por nombre -->
+        <div class="rb-panel" id="rbPanelAuto">
+          <div class="rb-toolbar">
+            <div class="field" style="margin:0;min-width:170px">
+              <label for="rbAutoCategory">Categoría</label>
+              <select id="rbAutoCategory"><option value="0">Todas las categorías</option></select>
+            </div>
+            <label class="rb-check-pill"><input type="checkbox" id="rbAutoOnlyMissing" checked /> <span>Solo sin receta</span></label>
+            <button type="button" class="btn btn-primary" id="rbRunRulesBtn"><i class="ph-bold ph-lightning"></i> Analizar por reglas (Instantáneo)</button>
+            <button type="button" class="btn btn-ghost" id="rbRunAiBtn"><i class="ph-bold ph-sparkle"></i> Analizar con IA + Reglas</button>
+            <span class="rb-status-note" id="rbAutoStatusNote"></span>
+          </div>
+
+          <div class="rb-auto-summary" id="rbAutoSummary" hidden></div>
+
+          <div class="rb-table-wrap">
+            <table class="rb-table">
+              <thead>
+                <tr>
+                  <th style="width:36px"><input type="checkbox" id="rbAutoCheckAll" aria-label="Seleccionar todos" /></th>
+                  <th>Producto terminado</th>
+                  <th>Confianza</th>
+                  <th>Componentes sugeridos (editables)</th>
+                  <th>Descuento real al vender 1</th>
+                  <th class="num">Costo / Margen</th>
+                </tr>
+              </thead>
+              <tbody id="rbAutoTbody">
+                <tr><td colspan="6" class="empty-cell">Presiona <b>Analizar por reglas</b> o <b>Analizar con IA + Reglas</b> para generar las sugerencias automáticas.</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="rb-sticky-foot">
+            <span id="rbAutoSelectedLabel">0 recetas seleccionadas para guardar</span>
+            <div class="rb-foot-actions">
+              <button type="button" class="btn btn-ghost btn-sm" id="rbSelectHighBtn" title="Marca como seguras y selecciona todas las filas que tienen insumos sugeridos"><i class="ph-bold ph-check-circle"></i> Marcar como 🟢 Seguras</button>
+              <button type="button" class="btn btn-primary" id="rbAutoSaveBtn" disabled><i class="ph-bold ph-floppy-disk"></i> Guardar recetas seleccionadas</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 2: Asignar por lote / categoría -->
+        <div class="rb-panel" id="rbPanelBatch" hidden>
+          <div class="rb-batch-grid">
+            <div class="rb-batch-left">
+              <div class="rb-toolbar" style="margin-bottom:10px">
+                <div class="inv-search-wrap" style="flex:1;min-width:150px">
+                  <i class="ph-bold ph-magnifying-glass"></i>
+                  <input type="text" id="rbBatchSearch" placeholder="Buscar producto…" autocomplete="off" />
+                </div>
+                <select id="rbBatchCategory" style="max-width:190px"><option value="0">Todas las categorías</option></select>
+                <select id="rbBatchStatus" style="max-width:150px">
+                  <option value="all">Todos</option>
+                  <option value="missing">Solo sin receta</option>
+                  <option value="with">Con receta</option>
+                  <option value="alerts">Con alertas</option>
+                </select>
+              </div>
+              <div class="rb-batch-select-bar">
+                <label class="rb-check-pill"><input type="checkbox" id="rbBatchCheckAll" /> <span>Seleccionar visibles</span></label>
+                <span id="rbBatchSelectedCount">0 productos seleccionados</span>
+              </div>
+              <div class="rb-batch-product-list" id="rbBatchProductList"></div>
+            </div>
+
+            <div class="rb-batch-right">
+              <h4><i class="ph-bold ph-cube"></i> Insumos / productos a agregar en bloque</h4>
+              <p class="hint" style="margin:0 0 10px">Ejemplo: selecciona tus 6 hamburguesas y agrégales <b>1 Pan + 1 Carne + 1 Caja</b> en un solo clic.</p>
+              <div class="rb-add-row">
+                <select id="rbBatchCompSelect"><option value="">Selecciona insumo o producto…</option></select>
+                <input type="number" id="rbBatchCompQty" min="0.0001" step="any" placeholder="Cant." value="1" />
+                <button type="button" class="btn btn-ghost" id="rbBatchAddItemBtn"><i class="ph-bold ph-plus"></i></button>
+              </div>
+              <div class="rb-draft-chips" id="rbBatchItemsList"></div>
+              <div class="field" style="margin-top:10px">
+                <label for="rbBatchMode">Si el producto ya tiene ese insumo:</label>
+                <select id="rbBatchMode">
+                  <option value="replace_component">Reemplazar su cantidad por la nueva</option>
+                  <option value="add">Sumar a la cantidad existente</option>
+                </select>
+              </div>
+              <button type="button" class="btn btn-primary" id="rbBatchApplyBtn" style="width:100%;margin-top:8px" disabled>
+                <i class="ph-bold ph-checks"></i> Aplicar a productos seleccionados
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 3: Clonar receta y Simulador -->
+        <div class="rb-panel" id="rbPanelClone" hidden>
+          <div class="rb-clone-grid">
+            <div class="rb-card-box">
+              <h4><i class="ph-bold ph-copy"></i> Clonar receta base con multiplicador</h4>
+              <p class="hint" style="margin:0 0 12px">Clona una receta ya configurada (ej. <b>Papas con pollo mediano</b>) con <b>×2</b> o <b>×3</b> y agrega un complemento extra (ej. <b>+1 Coca 1L</b>).</p>
+              <div class="field">
+                <label for="rbCloneSource">Receta origen (debe tener insumos)</label>
+                <select id="rbCloneSource"><option value="">Selecciona producto origen…</option></select>
+              </div>
+              <div id="rbCloneSourcePreview" class="rb-source-preview" hidden></div>
+              <div class="row-2">
+                <div class="field">
+                  <label>Multiplicador</label>
+                  <div class="segmented" id="rbCloneMultBtns">
+                    <button type="button" class="on" data-mult="1">×1</button>
+                    <button type="button" data-mult="2">×2</button>
+                    <button type="button" data-mult="3">×3</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="rbCloneMultInput">O personalizado</label>
+                  <input type="number" id="rbCloneMultInput" min="0.1" max="100" step="0.1" value="1" />
+                </div>
+              </div>
+              <div class="row-2">
+                <div class="field">
+                  <label for="rbCloneExtraComp">Complemento extra (opcional)</label>
+                  <select id="rbCloneExtraComp"><option value="">Ninguno</option></select>
+                </div>
+                <div class="field">
+                  <label for="rbCloneExtraQty">Cantidad extra</label>
+                  <input type="number" id="rbCloneExtraQty" min="0.0001" step="any" value="1" />
+                </div>
+              </div>
+              <div class="field">
+                <label>Productos destino (marca uno o varios)</label>
+                <input type="text" id="rbCloneTargetSearch" placeholder="Filtrar productos destino…" style="margin-bottom:6px" />
+                <div class="rb-clone-targets" id="rbCloneTargets"></div>
+              </div>
+              <button type="button" class="btn btn-primary" id="rbCloneRunBtn" style="width:100%" disabled>
+                <i class="ph-bold ph-copy"></i> Clonar receta en seleccionados
+              </button>
+            </div>
+
+            <div class="rb-card-box">
+              <h4><i class="ph-bold ph-flask"></i> Simulador de venta ("Prueba en seco")</h4>
+              <p class="hint" style="margin:0 0 12px">Verifica con 99.9% de certeza exactamente qué insumos, cantidades y costos descontará el POS/Chatbot al vender cualquier producto.</p>
+              <div class="row-2">
+                <div class="field">
+                  <label for="rbSimProduct">Producto a simular</label>
+                  <select id="rbSimProduct"><option value="">Selecciona un producto…</option></select>
+                </div>
+                <div class="field">
+                  <label for="rbSimQty">Unidades vendidas</label>
+                  <input type="number" id="rbSimQty" min="1" max="500" step="1" value="1" />
+                </div>
+              </div>
+              <div id="rbSimResult" class="rb-sim-result">
+                <div class="rb-sim-empty">Selecciona un producto para ver el desglose exacto de descuento en inventario y rentabilidad.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -3791,7 +4287,7 @@
       <form id="posMovementSecurityForm" class="pos-movement-security" hidden>
         <h4><i class="ph-bold ph-shield-check"></i> Seguridad de borrado</h4>
         <label><input type="checkbox" id="posMovementRequirePin" /> Solicitar NIP para borrar ingresos, retiros y gastos</label>
-        <div class="row-2"><div class="field"><label for="posMovementNewPin">Nuevo NIP (opcional)</label><input type="password" id="posMovementNewPin" inputmode="numeric" autocomplete="off" pattern="[0-9]{4,8}" maxlength="8" placeholder="4 a 8 dígitos" /><small id="posMovementPinStatus" class="hint"></small></div><button class="btn btn-ghost" type="submit">Guardar seguridad</button></div>
+        <div class="row-2"><div class="field"><label for="posMovementNewPin">Nuevo NIP (opcional)</label><input type="password" data-pin id="posMovementNewPin" inputmode="numeric" autocomplete="off" pattern="[0-9]{4,8}" maxlength="8" placeholder="4 a 8 dígitos" /><small id="posMovementPinStatus" class="hint"></small></div><button class="btn btn-ghost" type="submit">Guardar seguridad</button></div>
       </form>
     </div>
   </div>
@@ -3801,7 +4297,7 @@
       <h3><i class="ph-bold ph-trash"></i> Borrar operación de caja</h3>
       <p id="posMovementDeleteDetail"></p>
       <form id="posMovementDeleteForm">
-        <div class="field" id="posMovementDeletePinWrap" hidden><label for="posMovementDeletePin">NIP de autorización</label><input id="posMovementDeletePin" type="password" inputmode="numeric" autocomplete="off" pattern="[0-9]{4,8}" maxlength="8" /></div>
+        <div class="field" id="posMovementDeletePinWrap" hidden><label for="posMovementDeletePin">NIP de autorización</label><input id="posMovementDeletePin" type="password" data-pin inputmode="numeric" autocomplete="off" pattern="[0-9]{4,8}" maxlength="8" /></div>
         <div class="modal-actions"><button type="button" class="btn btn-ghost" id="posMovementDeleteCancel">Cancelar</button><button type="submit" class="btn btn-danger" id="posMovementDeleteConfirm">Borrar operación</button></div>
       </form>
     </div>
@@ -4122,6 +4618,10 @@
           </div>
           <div class="hint" id="posPaymentEditMixedHint"></div>
         </div>
+        <div class="field" id="posPaymentEditPinWrap" hidden>
+          <label><i class="ph-bold ph-password"></i> NIP de autorización</label>
+          <input type="password" data-pin id="posPaymentEditPin" inputmode="numeric" maxlength="8" autocomplete="off" />
+        </div>
         <div class="modal-actions">
           <button type="button" class="btn btn-ghost" id="posPaymentEditCancel">Cancelar</button>
           <button class="btn btn-primary" type="submit"><i class="ph-bold ph-floppy-disk"></i> Guardar cambio</button>
@@ -4146,12 +4646,29 @@
         </div>
         <div class="field" id="posCancelSalePinWrap" hidden>
           <label><i class="ph-bold ph-password"></i> NIP de autorización</label>
-          <input type="password" id="posCancelSalePin" inputmode="numeric" maxlength="8" />
+          <input type="password" data-pin id="posCancelSalePin" inputmode="numeric" maxlength="8" />
         </div>
         <div class="hint">Los motivos se registran con fecha y hora para auditoría.</div>
         <div class="modal-actions">
           <button type="button" class="btn btn-ghost" id="posCancelSaleCancel">No cancelar</button>
           <button class="btn btn-danger" type="submit"><i class="ph-bold ph-x-circle"></i> Confirmar cancelación</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ════════ Modal reimpresión de ticket ════════ -->
+  <div class="modal-bg" id="ticketReprintModal">
+    <div class="modal" style="max-width:480px">
+      <h3><i class="ph-bold ph-printer"></i> Reimprimir ticket</h3>
+      <form id="ticketReprintForm">
+        <div class="field"><label><i class="ph-bold ph-receipt"></i> Documento</label><input type="text" id="ticketReprintRef" readonly /></div>
+        <div class="hint" id="ticketReprintInfo" style="margin-bottom:12px"></div>
+        <div class="field"><label><i class="ph-bold ph-note-pencil"></i> Motivo (opcional)</label><input type="text" id="ticketReprintReason" maxlength="180" placeholder="Ej. El papel se atoró" /></div>
+        <div class="field" id="ticketReprintPinWrap" hidden><label><i class="ph-bold ph-password"></i> NIP de autorización</label><input type="password" data-pin id="ticketReprintPin" inputmode="numeric" maxlength="8" autocomplete="off" /></div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" id="ticketReprintCancel">No imprimir</button>
+          <button class="btn btn-primary" type="submit"><i class="ph-bold ph-printer"></i> Reimprimir</button>
         </div>
       </form>
     </div>
@@ -4164,7 +4681,7 @@
         <input type="hidden" id="posRoundEditId" />
         <div id="posRoundEditItems" class="round-edit-items"></div>
         <div class="field"><label><i class="ph-bold ph-note-pencil"></i> Motivo de la corrección</label><textarea id="posRoundEditReason" rows="3" maxlength="180" required></textarea></div>
-        <div class="field" id="posRoundEditPinWrap" hidden><label><i class="ph-bold ph-password"></i> NIP de autorización</label><input type="password" id="posRoundEditPin" inputmode="numeric" maxlength="8" /></div>
+        <div class="field" id="posRoundEditPinWrap" hidden><label><i class="ph-bold ph-password"></i> NIP de autorización</label><input type="password" data-pin id="posRoundEditPin" inputmode="numeric" maxlength="8" /></div>
         <div class="hint">Las cantidades en cero eliminan el producto. Si todos quedan en cero, se elimina la ronda.</div>
         <div class="modal-actions"><button type="button" class="btn btn-ghost" id="posRoundEditCancel">Cancelar</button><button class="btn btn-danger" type="submit"><i class="ph-bold ph-floppy-disk"></i> Guardar corrección</button></div>
       </form>
@@ -4525,7 +5042,7 @@
       <p id="costingDeleteExpenseDetail" class="hint"></p>
       <form id="costingDeleteExpenseForm">
         <input type="hidden" id="costingDeleteExpenseId" />
-        <div class="field" id="costingDeleteExpensePinWrap" hidden><label for="costingDeleteExpensePin">NIP de autorización de Mi negocio</label><input type="password" id="costingDeleteExpensePin" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" autocomplete="off" /></div>
+        <div class="field" id="costingDeleteExpensePinWrap" hidden><label for="costingDeleteExpensePin">NIP de autorización de Mi negocio</label><input type="password" data-pin id="costingDeleteExpensePin" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" autocomplete="off" /></div>
         <p class="hint">El gasto saldrá de los totales y quedará registrado en Gastos borrados. Los gastos de caja también actualizan su corte.</p>
         <div class="modal-actions"><button type="button" class="btn btn-ghost" id="costingDeleteExpenseCancel">Cancelar</button><button type="submit" class="btn btn-danger" id="costingDeleteExpenseConfirm"><i class="ph-bold ph-trash"></i> Borrar gasto</button></div>
       </form>
@@ -4660,7 +5177,7 @@
           <div class="field"><label><i class="ph-bold ph-phone"></i> Teléfono</label><input type="text" id="chkEmpPhone" maxlength="30" /></div>
           <div class="field"><label><i class="ph-bold ph-envelope"></i> Correo</label><input type="email" id="chkEmpEmail" maxlength="100" /></div>
         </div>
-        <div class="field"><label><i class="ph-bold ph-password"></i> NIP del checador</label><input type="password" id="chkEmpPin" inputmode="numeric" maxlength="8" autocomplete="new-password" placeholder="4 a 8 dígitos" /><div class="hint" id="chkEmpPinHint">El empleado usará este NIP junto con su número para checar.</div></div>
+        <div class="field"><label><i class="ph-bold ph-password"></i> NIP del checador</label><input type="password" data-pin id="chkEmpPin" inputmode="numeric" maxlength="8" autocomplete="new-password" placeholder="4 a 8 dígitos" /><div class="hint" id="chkEmpPinHint">El empleado usará este NIP junto con su número para checar.</div></div>
         <div class="chk-identity-setup">
           <h4><i class="ph-bold ph-identification-card"></i> Identificación en el checador</h4>
           <div class="field"><label for="chkEmpExternalBioId">ID del lector de huella externo</label><input type="text" id="chkEmpExternalBioId" maxlength="64" autocomplete="off" placeholder="ID asignado al empleado en el lector" /><div class="hint">El lector valida la huella y envía este ID por la integración HTTP. Debe ser único por empleado.</div></div>
@@ -4790,7 +5307,7 @@
       <form id="supplyForm">
         <input type="hidden" id="supplyId" />
         <div class="field">
-          <label for="supplyName"><i class="ph-bold ph-cubes"></i> Nombre del insumo *</label>
+          <label for="supplyName"><i class="ph-bold ph-cube"></i> Nombre del insumo *</label>
           <input type="text" id="supplyName" required maxlength="140" placeholder="Ej. Plato chico desechable, Pollo congelado, Papa francesa" />
         </div>
         <div class="row-2">
@@ -4895,8 +5412,9 @@
   <script src="/static/vendor/qz-tray.js?v=2.3.0"></script>
   <script src="/static/js/whatsapp.js?v=20261009-whatsapp-inbox-app"></script>
   <script src="/static/js/whatsapp-bot.js?v=20261101-activity-inbox-1"></script>
-  <script src="/static/js/app.js?v=20261215-platforms"></script>
-  <script src="/static/js/insumos.js?v=20261214-cost-kardex"></script>
+  <script src="/static/js/app.js?v=20261216-print-inpage"></script>
+  <script src="/static/js/insumos.js?v=20261216-rb-replace"></script>
+  <script src="/static/js/recipe-bulk.js?v=20261216-rb-replace"></script>
   <script src="/static/js/sales-products.js?v=20261214-ventas-productos"></script>
   <script src="/static/js/platforms.js?v=20261215-platforms"></script>
   <script src="/static/js/sar.js?v=20260929-tabs-1"></script>

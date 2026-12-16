@@ -72,6 +72,9 @@ try {
   if ([10, 20, 50, 100].includes(savedBranchStockPageSize)) BRANCH_STOCK_PAGE_SIZE = savedBranchStockPageSize;
 } catch {}
 let DASHBOARD_PERIOD = 'day';
+let DASHBOARD_BRANCH = 'all';
+let DASHBOARD_CHART_TYPE = 'line';
+let DASHBOARD_LAST_STATS = null;
 let orderStatusFilter = '';
 let orderScheduledOnly = false;
 let orderPage = 1;
@@ -1085,7 +1088,7 @@ const VIEW_META = {
   cancelaciones: ['Cancelaciones', 'Auditoría de ventas y correcciones', 'ph-file-magnifying-glass'],
   cortes: ['Cortes', 'Aperturas, cierres y diferencias de caja', 'ph-safe'],
   productos: ['Productos', 'Tu menú visible en el chatbot', 'ph-hamburger'],
-  insumos: ['Insumos', 'Congelados, abarrotes, empaques y materia prima para recetas', 'ph-cubes'],
+  insumos: ['Insumos', 'Congelados, abarrotes, empaques y materia prima para recetas', 'ph-cube'],
   promociones: ['Promociones', 'Ofertas programadas para POS y asistente virtual', 'ph-tag'],
   costos: ['Costo de ventas', 'Costos, precios y márgenes por producto', 'ph-coins'],
   inventarios: ['Inventarios', 'Control de stock, entradas, mermas y conteo físico', 'ph-package'],
@@ -1096,7 +1099,7 @@ const VIEW_META = {
   chatbot: ['Mi chatbot', 'Configura el flujo y comparte tu liga', 'ph-chat-circle-dots'],
   whatsapp: ['WhatsApp', 'Conecta Zernio y atiende pedidos desde WhatsApp', 'ph-whatsapp-logo'],
   'whatsapp-bot': ['WhatsApp Bot QR', 'Conecta por QR y administra plantillas de pedidos', 'ph-qr-code'],
-  config: ['Mi negocio', 'Identidad, branding y contacto', 'ph-storefront'],
+  config: ['Mi negocio', 'Elige una sección para ver y cambiar su configuración', 'ph-storefront'],
   suscripciones: ['Suscripciones', 'Planes, beneficios y pago seguro', 'ph-crown'],
   instrucciones: ['Instrucciones', 'Guía rápida para configurar y probar tu sistema', 'ph-book-open-text'],
 };
@@ -1329,6 +1332,7 @@ $('#openChatLink')?.addEventListener('click', () => trackModuleUsage('chatbot'))
 $('#configureTimezoneBtn')?.addEventListener('click', async () => {
   if (isCashierUser()) return;
   await navigate('config');
+  await openConfigTab('horarios');
   const select = $('#cfgTimezone');
   const field = select?.closest('.field');
   field?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1611,84 +1615,355 @@ function renderDashboardSubscription(subscription) {
   card.hidden = false;
 }
 
-async function loadDashboard() {
-  const s = await api(`/api/dashboard/stats?period=${encodeURIComponent(DASHBOARD_PERIOD)}`);
+function populateDashboardBranchFilter(branches = [], currentScope = 'all') {
+  const select = $('#dashboardBranchFilter');
+  const wrap = $('#dashboardBranchWrap');
+  if (!select) return;
+  const list = Array.isArray(branches) ? branches : [];
+  const options = ['<option value="all">Todas las sucursales (General)</option>'];
+  for (const b of list) {
+    options.push(`<option value="${b.id}">${esc(b.name)}${b.active ? '' : ' (inactiva)'}</option>`);
+  }
+  if (list.length) {
+    options.push('<option value="general">Sin sucursal asignada</option>');
+  }
+  select.innerHTML = options.join('');
+  select.value = currentScope || DASHBOARD_BRANCH || 'all';
+  if (select.value !== (currentScope || DASHBOARD_BRANCH)) {
+    DASHBOARD_BRANCH = 'all';
+    select.value = 'all';
+  }
+  if (wrap) wrap.hidden = !list.length;
+}
+
+function renderDashboardSalesChart(s) {
+  const canvas = $('#salesChart');
+  if (!canvas || !s) return;
   const periodMeta = s.period || {};
-  const periodKey = periodMeta.key || DASHBOARD_PERIOD;
-  const periodSuffix = DASHBOARD_PERIOD_LABELS[periodKey] || 'de hoy';
-  $('#stSalesToday').textContent = fmtMoney(s.today.sales);
-  $('#stOrdersToday').textContent = s.today.count;
-  $('#stPending').textContent = s.pending;
-  $('#stAvgTicket').textContent = fmtMoney(s.avgTicket);
-  $('#stSalesLabel').textContent = periodMeta.salesLabel || `Ventas ${periodSuffix}`;
-  const ui = businessUi();
-  $('#stOrdersLabel').textContent = `${ui.orders} ${periodSuffix}`;
-  $('#stPendingLabel').textContent = `Pendientes ${periodSuffix}`;
-  $('#dashboardSalesTitle').innerHTML = `<i class="ph-bold ph-trend-up"></i> ${periodMeta.chartTitle || 'Ventas'}`;
-  $('#dashboardTopTitle').innerHTML = `<i class="ph-bold ph-trophy"></i> ${ui.itemPlural} con mayor movimiento`;
-  renderDashboardSubscription(s.subscription);
-  document.querySelectorAll('#dashboardPeriodFilter button').forEach((button) => {
-    button.classList.toggle('on', button.dataset.period === periodKey);
-  });
-  refreshPendingOrdersMonitor({ allowSound: false });
+  const primary = ME?.tenant?.primaryColor || '#16a34a';
+  const series = Array.isArray(s.last7) ? s.last7 : [];
 
-  const primary = ME.tenant.primaryColor || '#ff6b35';
+  if (salesChart) { salesChart.destroy(); salesChart = null; }
+  const ctx = canvas.getContext('2d');
+  const isBar = DASHBOARD_CHART_TYPE === 'bar';
 
-  if (salesChart) salesChart.destroy();
-  const ctx = $('#salesChart').getContext('2d');
-  const grad = ctx.createLinearGradient(0, 0, 0, 240);
-  grad.addColorStop(0, primary + '55');
-  grad.addColorStop(1, primary + '06');
+  const grad = ctx.createLinearGradient(0, 0, 0, 260);
+  grad.addColorStop(0, `${primary}44`);
+  grad.addColorStop(0.75, `${primary}12`);
+  grad.addColorStop(1, `${primary}00`);
+
+  const maxSales = Math.max(0, ...series.map((d) => Number(d.sales || 0)));
+
   salesChart = new Chart(ctx, {
-    type: 'line',
+    type: isBar ? 'bar' : 'line',
     data: {
-      labels: s.last7.map((d) => d.day),
+      labels: series.map((d) => d.day),
       datasets: [{
         label: periodMeta.salesLabel || 'Ventas',
-        data: s.last7.map((d) => d.sales),
+        data: series.map((d) => Number(d.sales || 0)),
         borderColor: primary,
-        backgroundColor: grad,
-        fill: true,
-        tension: 0.42,
-        borderWidth: 3,
-        pointRadius: 4,
+        backgroundColor: isBar ? `${primary}cc` : grad,
+        hoverBackgroundColor: primary,
+        fill: !isBar,
+        tension: 0.38,
+        borderWidth: isBar ? 0 : 2.8,
+        borderRadius: isBar ? 8 : 0,
+        maxBarThickness: 28,
+        pointRadius: series.map((d) => (Number(d.sales || 0) > 0 ? 4.5 : 0)),
+        pointHoverRadius: 6,
         pointBackgroundColor: '#fff',
         pointBorderColor: primary,
         pointBorderWidth: 2.5,
       }],
     },
     options: {
-      plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => ' ' + fmtMoney(c.parsed.y) } } },
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: { mode: 'index', intersect: false },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          backgroundColor: '#0f172a',
+          titleColor: '#f8fafc',
+          bodyColor: '#e2e8f0',
+          padding: 10,
+          cornerRadius: 10,
+          displayColors: false,
+          callbacks: {
+            label(c) {
+              const row = series[c.dataIndex] || {};
+              const ordersCount = Number(row.count || 0);
+              return [
+                `Ventas: ${fmtMoney(c.parsed.y || 0)}`,
+                `Pedidos: ${ordersCount}`,
+              ];
+            },
+          },
+        },
+      },
       scales: {
-        y: { beginAtZero: true, grid: { color: '#eef0f6' }, ticks: { font: { family: 'Plus Jakarta Sans' } } },
-        x: { grid: { display: false }, ticks: { font: { family: 'Plus Jakarta Sans', weight: 600 } } },
+        y: {
+          beginAtZero: true,
+          suggestedMax: maxSales > 0 ? undefined : 100,
+          border: { display: false },
+          grid: { color: '#edf2f7', drawTicks: false },
+          ticks: {
+            padding: 8,
+            maxTicksLimit: 5,
+            color: '#64748b',
+            font: { family: 'Plus Jakarta Sans', size: 11, weight: 600 },
+            callback: (v) => fmtMoney(v),
+          },
+        },
+        x: {
+          border: { display: false },
+          grid: { display: false },
+          ticks: {
+            padding: 6,
+            autoSkip: true,
+            maxTicksLimit: periodMeta.key === 'day' ? 8 : 10,
+            maxRotation: 0,
+            color: '#64748b',
+            font: { family: 'Plus Jakarta Sans', size: 11, weight: 600 },
+          },
+        },
       },
     },
   });
+}
 
-  if (topChart) topChart.destroy();
-  topChart = new Chart($('#topChart'), {
-    type: 'doughnut',
-    data: {
-      labels: s.topProducts.length ? s.topProducts.map((p) => p.name) : ['Sin ventas aún'],
-      datasets: [{
-        data: s.topProducts.length ? s.topProducts.map((p) => p.qty) : [1],
-        backgroundColor: s.topProducts.length ? [primary, '#2563eb', '#16a34a', '#d97706', '#7c3aed'] : ['#e8ebf3'],
-        borderWidth: 3,
-        borderColor: '#fff',
-        hoverOffset: 8,
-      }],
-    },
-    options: {
-      cutout: '68%',
-      plugins: { legend: { position: 'bottom', labels: { font: { family: 'Plus Jakarta Sans', weight: 600 }, usePointStyle: true, pointStyle: 'circle', padding: 14 } } },
-    },
+function renderDashboardTopProducts(s) {
+  const canvas = $('#topChart');
+  const listEl = $('#dashboardTopList');
+  const centerEl = $('#dashboardTopCenter');
+  const primary = ME?.tenant?.primaryColor || '#16a34a';
+  const palette = [primary, '#2563eb', '#f59e0b', '#7c3aed', '#ec4899'];
+  const items = Array.isArray(s?.topProducts) ? s.topProducts : [];
+  const totalQty = items.reduce((sum, p) => sum + Number(p.qty || 0), 0);
+
+  if (centerEl) {
+    centerEl.innerHTML = `<b>${Number(totalQty.toFixed(1))}</b><span>uds</span>`;
+  }
+
+  if (canvas) {
+    if (topChart) { topChart.destroy(); topChart = null; }
+    topChart = new Chart(canvas, {
+      type: 'doughnut',
+      data: {
+        labels: items.length ? items.map((p) => p.name) : ['Sin ventas'],
+        datasets: [{
+          data: items.length ? items.map((p) => Number(p.qty || 0)) : [1],
+          backgroundColor: items.length ? items.map((_, i) => palette[i % palette.length]) : ['#e2e8f0'],
+          borderWidth: 2,
+          borderColor: '#ffffff',
+          hoverOffset: 6,
+        }],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        cutout: '72%',
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            enabled: items.length > 0,
+            backgroundColor: '#0f172a',
+            padding: 10,
+            cornerRadius: 10,
+            callbacks: {
+              label(c) {
+                const p = items[c.dataIndex];
+                if (!p) return '';
+                const pct = totalQty > 0 ? ((Number(p.qty || 0) / totalQty) * 100).toFixed(1) : '0.0';
+                return ` ${p.qty} uds (${pct}%)${p.revenue ? ` · ${fmtMoney(p.revenue)}` : ''}`;
+              },
+            },
+          },
+        },
+      },
+    });
+  }
+
+  if (listEl) {
+    if (!items.length) {
+      listEl.innerHTML = '<div class="dash-empty-inline"><i class="ph-bold ph-package"></i> Sin productos vendidos en este filtro.</div>';
+    } else {
+      const maxQty = Math.max(1, ...items.map((p) => Number(p.qty || 0)));
+      listEl.innerHTML = items.map((p, idx) => {
+        const color = palette[idx % palette.length];
+        const qty = Number(p.qty || 0);
+        const pct = totalQty > 0 ? ((qty / totalQty) * 100).toFixed(1) : '0.0';
+        const barWidth = Math.max(6, Math.round((qty / maxQty) * 100));
+        return `<div class="dash-top-row">
+          <div class="dash-top-row-head">
+            <span class="dash-top-name">
+              <span class="dash-rank-num">#${idx + 1}</span>
+              <span class="dash-color-dot" style="background:${color}"></span>
+              <b title="${esc(p.name)}">${esc(p.name)}</b>
+            </span>
+            <span class="dash-top-metric"><b>${qty}</b> <small>${pct}%</small></span>
+          </div>
+          <div class="dash-mini-track"><div class="dash-mini-fill" style="width:${barWidth}%;background:${color}"></div></div>
+          ${p.revenue ? `<div class="dash-top-rev">${fmtMoney(p.revenue)}</div>` : ''}
+        </div>`;
+      }).join('');
+    }
+  }
+}
+
+function renderDashboardInsights(s) {
+  const grid = $('#dashboardInsightsGrid');
+  const branchesCard = $('#dashboardBranchesCard');
+  const branchBars = $('#dashboardBranchBars');
+  const branchResetBtn = $('#dashboardBranchResetBtn');
+  const paymentsCard = $('#dashboardPaymentsCard');
+  const payTrack = $('#dashboardPayTrack');
+  const payLegend = $('#dashboardPayLegend');
+
+  const branchRows = Array.isArray(s?.branchComparison) ? s.branchComparison : [];
+  const showBranches = (s?.branches?.length || 0) > 1 || branchRows.length > 1;
+  if (branchesCard && branchBars) {
+    branchesCard.hidden = !showBranches;
+    if (branchResetBtn) branchResetBtn.hidden = DASHBOARD_BRANCH === 'all';
+    if (showBranches) {
+      if (!branchRows.length) {
+        branchBars.innerHTML = '<div class="dash-empty-inline">Sin ventas registradas por sucursal en este periodo.</div>';
+      } else {
+        const maxBranchSales = Math.max(1, ...branchRows.map((r) => Number(r.sales || 0)));
+        branchBars.innerHTML = branchRows.map((row) => {
+          const bKey = row.branchId > 0 ? String(row.branchId) : 'general';
+          const isSelected = String(DASHBOARD_BRANCH) === bKey;
+          const width = Math.max(5, Math.round((Number(row.sales || 0) / maxBranchSales) * 100));
+          return `<button type="button" class="dash-branch-row${isSelected ? ' is-selected' : ''}" data-dash-branch="${esc(bKey)}">
+            <div class="dash-branch-row-head">
+              <span class="dash-branch-name"><i class="ph-bold ph-storefront"></i> <b>${esc(row.branchName)}</b> <small>${row.orders} ped.</small></span>
+              <span class="dash-branch-val"><b>${fmtMoney(row.sales)}</b> <small>${row.sharePercent}%</small></span>
+            </div>
+            <div class="dash-mini-track"><div class="dash-mini-fill" style="width:${width}%;background:${isSelected ? '#16a34a' : '#2563eb'}"></div></div>
+          </button>`;
+        }).join('');
+        branchBars.querySelectorAll('[data-dash-branch]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const next = btn.dataset.dashBranch || 'all';
+            DASHBOARD_BRANCH = DASHBOARD_BRANCH === next ? 'all' : next;
+            loadDashboard();
+          });
+        });
+      }
+    }
+  }
+
+  const mix = s?.paymentMix || {};
+  const payItems = [
+    { key: 'cash', label: 'Efectivo', color: '#16a34a', value: Number(mix.cash || 0) },
+    { key: 'card', label: 'Tarjeta', color: '#2563eb', value: Number(mix.card || 0) },
+    { key: 'transfer', label: 'Transferencia', color: '#0ea5e9', value: Number(mix.transfer || 0) },
+    { key: 'platform', label: 'Plataformas', color: '#f97316', value: Number(mix.platform || 0) },
+    { key: 'other', label: 'Otros', color: '#7c3aed', value: Number(mix.other || 0) },
+  ].filter((p) => p.value > 0);
+  const totalPay = payItems.reduce((sum, p) => sum + p.value, 0);
+  const showPayments = totalPay > 0;
+
+  if (paymentsCard && payTrack && payLegend) {
+    paymentsCard.hidden = !showPayments;
+    if (showPayments) {
+      payTrack.innerHTML = payItems.map((p) => {
+        const pct = (p.value / totalPay) * 100;
+        return `<span class="dash-pay-seg" style="width:${pct.toFixed(2)}%;background:${p.color}" title="${esc(p.label)}: ${fmtMoney(p.value)} (${pct.toFixed(1)}%)"></span>`;
+      }).join('');
+      payLegend.innerHTML = payItems.map((p) => {
+        const pct = ((p.value / totalPay) * 100).toFixed(1);
+        return `<div class="dash-pay-pill">
+          <span class="dash-color-dot" style="background:${p.color}"></span>
+          <span>${esc(p.label)}</span>
+          <b>${fmtMoney(p.value)}</b>
+          <small>${pct}%</small>
+        </div>`;
+      }).join('');
+    }
+  }
+
+  if (grid) {
+    grid.hidden = !showBranches && !showPayments;
+    grid.classList.toggle('is-single', (showBranches ? 1 : 0) + (showPayments ? 1 : 0) === 1);
+  }
+}
+
+async function loadDashboard() {
+  const params = new URLSearchParams({ period: DASHBOARD_PERIOD });
+  if (DASHBOARD_BRANCH && DASHBOARD_BRANCH !== 'all') params.set('branch', DASHBOARD_BRANCH);
+  const s = await api(`/api/dashboard/stats?${params.toString()}`);
+  DASHBOARD_LAST_STATS = s;
+
+  const periodMeta = s.period || {};
+  const periodKey = periodMeta.key || DASHBOARD_PERIOD;
+  const periodSuffix = DASHBOARD_PERIOD_LABELS[periodKey] || 'de hoy';
+  const branchName = s.scope?.branchName || 'Todas las sucursales (General)';
+  const ui = businessUi();
+
+  populateDashboardBranchFilter(s.branches, s.scope?.branch || DASHBOARD_BRANCH);
+
+  const scopePill = $('#dashboardScopePill');
+  if (scopePill) {
+    scopePill.innerHTML = `<i class="ph-bold ph-storefront"></i> ${esc(branchName)}`;
+  }
+
+  $('#stSalesToday').textContent = fmtMoney(s.today.sales);
+  $('#stOrdersToday').textContent = s.today.count;
+  $('#stPending').textContent = s.pending;
+  $('#stAvgTicket').textContent = fmtMoney(s.avgTicket);
+  $('#stSalesLabel').textContent = periodMeta.salesLabel || `Ventas ${periodSuffix}`;
+  $('#stOrdersLabel').textContent = `${ui.orders} ${periodSuffix}`;
+  $('#stPendingLabel').textContent = `Pendientes ${periodSuffix}`;
+
+  const peak = s.peakBucket;
+  if ($('#stSalesSub')) {
+    $('#stSalesSub').textContent = peak ? `Pico: ${peak.day} (${fmtMoney(peak.sales)})` : 'Sin ventas en este periodo';
+  }
+  if ($('#stOrdersSub')) {
+    $('#stOrdersSub').textContent = s.today.count ? `Histórico acumulado: ${s.totals?.count || 0}` : 'Sin pedidos pagados aún';
+  }
+  if ($('#stPendingSub')) {
+    $('#stPendingSub').textContent = s.pending > 0 ? 'Requieren atención en Pedidos' : 'Todo al día';
+  }
+  if ($('#stAvgTicketSub')) {
+    $('#stAvgTicketSub').textContent = s.scope?.branch !== 'all' ? branchName : 'Promedio general cobrado';
+  }
+
+  $('#dashboardSalesTitle').innerHTML = `<i class="ph-bold ph-trend-up"></i> ${periodMeta.chartTitle || 'Ventas'}`;
+  if ($('#dashboardSalesMeta')) {
+    $('#dashboardSalesMeta').textContent = peak
+      ? `Total: ${fmtMoney(s.today.sales)} · Mayor actividad: ${peak.day} (${peak.count} pedido${peak.count === 1 ? '' : 's'})`
+      : `${branchName} · Sin ventas registradas en este periodo.`;
+  }
+  $('#dashboardTopTitle').innerHTML = `<i class="ph-bold ph-trophy"></i> ${ui.itemPlural} con mayor movimiento`;
+  if ($('#dashboardTopMeta')) {
+    $('#dashboardTopMeta').textContent = s.topProducts?.length
+      ? `Top ${s.topProducts.length} más vendidos ${periodSuffix} · ${branchName}`
+      : `Aún sin movimiento ${periodSuffix}.`;
+  }
+
+  renderDashboardSubscription(s.subscription);
+  document.querySelectorAll('#dashboardPeriodFilter button').forEach((button) => {
+    button.classList.toggle('on', button.dataset.period === periodKey);
   });
+  refreshPendingOrdersMonitor({ allowSound: false });
 
-  const recent = await api('/api/orders?limit=5');
+  renderDashboardSalesChart(s);
+  renderDashboardTopProducts(s);
+  renderDashboardInsights(s);
+
+  const recentParams = new URLSearchParams({ limit: '5' });
+  if (DASHBOARD_BRANCH && DASHBOARD_BRANCH !== 'all') {
+    recentParams.set('branchId', DASHBOARD_BRANCH === 'general' ? 'none' : DASHBOARD_BRANCH);
+  }
+  const recent = await api(`/api/orders?${recentParams.toString()}`);
+  if ($('#recentOrdersSub')) {
+    $('#recentOrdersSub').textContent = `${branchName} · Mostrando los últimos ${recent.length} pedido${recent.length === 1 ? '' : 's'}.`;
+  }
   $('#recentOrders').innerHTML = recent.length
     ? ordersTableHTML(recent, false)
-    : emptyHTML('ph-receipt', 'Aún no hay pedidos', 'Comparte tu liga del chatbot para empezar a vender.');
+    : emptyHTML('ph-receipt', 'Aún no hay pedidos', DASHBOARD_BRANCH !== 'all' ? `Sin pedidos recientes en ${branchName}.` : 'Comparte tu liga del chatbot para empezar a vender.');
 }
 
 /* ===== Reporte de ventas ===== */
@@ -2430,7 +2705,7 @@ function renderCostingStats() {
   const explanation = $('#costingExplanation');
   if (scope === 'supply') {
     host.innerHTML = `
-      <div class="card costing-stat"><i class="ph-bold ph-cubes"></i><div><small>Insumos costeados</small><strong>${analysis.supplyConfiguredCount} / ${analysis.supplyActiveCount}</strong></div></div>
+      <div class="card costing-stat"><i class="ph-bold ph-cube"></i><div><small>Insumos costeados</small><strong>${analysis.supplyConfiguredCount} / ${analysis.supplyActiveCount}</strong></div></div>
       <div class="card costing-stat"><i class="ph-bold ph-warehouse"></i><div><small>Valor en almacén (CPP)</small><strong>${fmtMoney(analysis.supplyStockValue)}</strong></div></div>
       <div class="card costing-stat"><i class="ph-bold ph-link"></i><div><small>Vinculados a recetas</small><strong>${analysis.supplyLinkedCount} / ${analysis.supplyActiveCount}</strong></div></div>
       <div class="card costing-stat ${analysis.supplyMissingCostCount ? 'danger' : ''}"><i class="ph-bold ph-clock"></i><div><small>Insumos sin costo</small><strong>${analysis.supplyMissingCostCount}</strong></div></div>`;
@@ -2467,7 +2742,7 @@ function renderCostingStats() {
     ? ` (${analysis.recipeConfiguredCount} costeado${analysis.recipeConfiguredCount === 1 ? '' : 's'} automáticamente por receta de insumos)`
     : '';
   const supplyAuditNote = scope === 'all' && analysis.supplyActiveCount > 0
-    ? `<div class="costing-explanation-supplies"><i class="ph-bold ph-cubes"></i><span><strong>Separación contable (sin doble conteo):</strong> el margen anterior se calcula solo sobre tus ${analysis.configuredCount} productos terminados${recipeNote}. Tus <strong>${analysis.supplyConfiguredCount}/${analysis.supplyActiveCount} insumos activos</strong> se valúan por separado en almacén por <strong>${fmtMoney(analysis.supplyStockValue)}</strong> al costo promedio (CPP)${analysis.supplyMissingCostCount ? ` · faltan costos en ${analysis.supplyMissingCostCount} insumo${analysis.supplyMissingCostCount === 1 ? '' : 's'}` : ''}.</span></div>`
+    ? `<div class="costing-explanation-supplies"><i class="ph-bold ph-cube"></i><span><strong>Separación contable (sin doble conteo):</strong> el margen anterior se calcula solo sobre tus ${analysis.configuredCount} productos terminados${recipeNote}. Tus <strong>${analysis.supplyConfiguredCount}/${analysis.supplyActiveCount} insumos activos</strong> se valúan por separado en almacén por <strong>${fmtMoney(analysis.supplyStockValue)}</strong> al costo promedio (CPP)${analysis.supplyMissingCostCount ? ` · faltan costos en ${analysis.supplyMissingCostCount} insumo${analysis.supplyMissingCostCount === 1 ? '' : 's'}` : ''}.</span></div>`
     : '';
   explanation.innerHTML = `
     <div class="costing-explanation-heading"><i class="ph-bold ph-calculator"></i><div><span>Tu cálculo explicado</span><h3>Por cada ${fmtMoney(100)} que cobras</h3></div></div>
@@ -2624,7 +2899,7 @@ function costingProductCardHtml(product) {
   }
   const tone = costingMarginTone(metrics.margin);
   const recipeBadge = product.hasRecipe
-    ? `<button type="button" class="costing-recipe-pill" data-open-recipe="${product.id}" title="Costo calculado automáticamente por receta (${product.recipeCount} componentes). Haz clic para editar la receta."><i class="ph-bold ph-cubes"></i> Receta (${product.recipeCount})</button>`
+    ? `<button type="button" class="costing-recipe-pill" data-open-recipe="${product.id}" title="Costo calculado automáticamente por receta (${product.recipeCount} componentes). Haz clic para editar la receta."><i class="ph-bold ph-cube"></i> Receta (${product.recipeCount})</button>`
     : `<button type="button" class="costing-recipe-pill is-add" data-open-recipe="${product.id}" title="Vincular insumos o receta para costeo y descuento automático"><i class="ph-bold ph-plus"></i> Receta</button>`;
   const recipePreview = product.hasRecipe && product.recipeItems?.length
     ? `<small class="costing-recipe-sub">${product.recipeItems.slice(0, 3).map((r) => `${r.quantity} ${esc(r.unit)} ${esc(r.componentName)}`).join(' + ')}${product.recipeItems.length > 3 ? ` +${product.recipeItems.length - 3}` : ''}</small>`
@@ -2730,7 +3005,7 @@ function renderCostingProducts() {
     const tone = costingMarginTone(metrics.margin);
     const recipeTip = (product.recipeItems || []).map((r) => `${r.quantity} ${r.unit} ${r.componentName}`).join(' + ');
     const recipeBtn = product.hasRecipe
-      ? `<button type="button" class="costing-recipe-pill" data-open-recipe="${product.id}" title="${esc(recipeTip)}"><i class="ph-bold ph-cubes"></i> Receta (${product.recipeCount})</button>`
+      ? `<button type="button" class="costing-recipe-pill" data-open-recipe="${product.id}" title="${esc(recipeTip)}"><i class="ph-bold ph-cube"></i> Receta (${product.recipeCount})</button>`
       : `<button type="button" class="costing-recipe-pill is-add" data-open-recipe="${product.id}" title="Configurar receta / insumos"><i class="ph-bold ph-plus"></i> Receta</button>`;
     const recipePreview = product.hasRecipe && product.recipeItems?.length
       ? `<small class="costing-recipe-sub">${product.recipeItems.slice(0, 3).map((r) => `${r.quantity} ${esc(r.unit)} ${esc(r.componentName)}`).join(' + ')}${product.recipeItems.length > 3 ? ` +${product.recipeItems.length - 3}` : ''}</small>`
@@ -4561,6 +4836,100 @@ async function loadDirectPrintDestinations() {
   renderDirectPrinterConfig();
 }
 
+// ── Control de impresiones: cada ticket, comanda o ronda sale una sola vez ──
+const TICKET_PRINT_IN_FLIGHT = new Set();
+let REPRINT_REQUEST = null;
+
+function requestTicketPrint(docType, refId, source, extra = {}) {
+  return api('/api/printing/tickets', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ docType, refId, source, ...extra }),
+  });
+}
+
+// `print(ventana, { reprint, copy })` sólo corre si el servidor autoriza la impresión.
+async function controlledPrint({ docType, refId, source, label, needsWindow = true, reservedWindow = null }, print) {
+  const key = `${docType}:${refId}`;
+  if (TICKET_PRINT_IN_FLIGHT.has(key)) return reservedWindow?.close();
+  // La ventana se abre antes de esperar al servidor para que el navegador no la bloquee,
+  // y si está bloqueada no se consume la única impresión.
+  const printWindow = reservedWindow || (needsWindow ? reserveBrowserPrintWindow('width=430,height=760') : null);
+  if (needsWindow && !printWindow) return undefined;
+  TICKET_PRINT_IN_FLIGHT.add(key);
+  try {
+    const grant = await requestTicketPrint(docType, refId, source);
+    await print(printWindow, grant);
+  } catch (error) {
+    printWindow?.close();
+    if (error.data?.code === 'REPRINT_CONFIRM') {
+      openReprintModal({ docType, refId, source, label, needsWindow, print }, error.data);
+    } else {
+      toast(error.message, true);
+    }
+  } finally {
+    TICKET_PRINT_IN_FLIGHT.delete(key);
+  }
+  return undefined;
+}
+
+function openReprintModal(request, info) {
+  REPRINT_REQUEST = request;
+  $('#ticketReprintRef').value = request.label || `#${request.refId}`;
+  $('#ticketReprintInfo').textContent = `Máximo una impresión por ticket. Este ya se imprimió el ${info.firstPrintedAt || '—'} por ${info.firstPrintedBy || '—'}. La reimpresión quedará registrada.`;
+  $('#ticketReprintReason').value = '';
+  $('#ticketReprintPin').value = '';
+  $('#ticketReprintPinWrap').hidden = !info.requirePin;
+  $('#ticketReprintModal').classList.add('show');
+}
+
+function closeReprintModal() {
+  REPRINT_REQUEST = null;
+  $('#ticketReprintModal').classList.remove('show');
+}
+
+$('#ticketReprintCancel')?.addEventListener('click', closeReprintModal);
+$('#ticketReprintForm')?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const request = REPRINT_REQUEST;
+  if (!request) return;
+  const submit = $('#ticketReprintForm button[type="submit"]');
+  if (submit.disabled) return;
+  const printWindow = request.needsWindow ? reserveBrowserPrintWindow('width=430,height=760') : null;
+  if (request.needsWindow && !printWindow) return;
+  submit.disabled = true;
+  try {
+    const grant = await requestTicketPrint(request.docType, request.refId, request.source, {
+      confirmReprint: true,
+      pin: $('#ticketReprintPin').value.trim(),
+      reason: $('#ticketReprintReason').value.trim(),
+    });
+    closeReprintModal();
+    await request.print(printWindow, grant);
+  } catch (error) {
+    printWindow?.close();
+    toast(error.message, true);
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+// Las comandas automáticas del cobro cuentan como la impresión de esa comanda.
+async function claimComandaPrint(order, ticket) {
+  const branchId = printOutputBranchId(order, ticket);
+  const hasAreaPrinter = parseDirectPrintConfig().printers.some((printer) => (
+    (!printer.branchId || Number(printer.branchId) === branchId)
+    && printer.destinations.some((destination) => destination === 'general' || destination.startsWith('area:'))
+  ));
+  if (!order?.id || !hasAreaPrinter) return false;
+  try {
+    await requestTicketPrint('comanda', order.id, 'cobro');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function buildComandaHtml(order, areaItems, areaLabel, widthOverride = null, autoPrint = true) {
   const biz = esc(SETTINGS?.business_name || ME?.tenant?.businessName || 'Negocio');
   const bizAddress = esc(SETTINGS?.address || '');
@@ -4650,6 +5019,7 @@ function buildComandaHtml(order, areaItems, areaLabel, widthOverride = null, aut
     ${bizWhatsapp ? `<div class="center meta">WhatsApp: ${bizWhatsapp}</div>` : ''}
     <div class="sep"></div>
     <div class="center headline">COMANDA #${esc(String(order.id || ''))}</div>
+    ${order?.reprintCopy ? `<div class="center area-label">REIMPRESIÓN ${esc(String(order.reprintCopy))}</div>` : ''}
     ${areaHeader}
     <div class="center meta">${createdAt}</div>
     ${scheduledFor ? `<div class="center headline">PROGRAMADO: ${scheduledFor}</div>` : ''}
@@ -4684,13 +5054,44 @@ function buildComandaHtml(order, areaItems, areaLabel, widthOverride = null, aut
   return { html, printWindowSize };
 }
 
+// Una ventana aparte comparte proceso con el panel: mientras su diálogo de impresión está
+// abierto el panel no responde y, si la ventana queda detrás, parece bloqueado. Por eso en
+// computadora se imprime desde la misma pestaña. Celular y tableta conservan la ventana.
+function printsInPage() {
+  return !/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+    && !(/Mac|Linux/.test(navigator.platform) && navigator.maxTouchPoints > 1);
+}
+
+const IN_PAGE_PRINT = Object.freeze({ closed: false, close() {} });
+
+function printFromHiddenFrame(html) {
+  // El marco anterior se retira hasta ahora: quitarlo al terminar puede cancelar el envío.
+  document.getElementById('printFrame')?.remove();
+  const frame = document.createElement('iframe');
+  frame.id = 'printFrame';
+  frame.title = 'Impresión';
+  frame.tabIndex = -1;
+  frame.setAttribute('aria-hidden', 'true');
+  frame.style.cssText = 'position:fixed;left:-10000px;top:0;width:420px;height:760px;border:0;';
+  document.body.appendChild(frame);
+  // El documento trae su propio window.print() al terminar de cargar.
+  frame.contentDocument.open();
+  frame.contentDocument.write(html);
+  frame.contentDocument.close();
+}
+
 function reserveBrowserPrintWindow(printWindowSize) {
+  if (printsInPage()) return IN_PAGE_PRINT;
   const w = window.open('about:blank', '_blank', printWindowSize);
   if (!w) toast('Permite ventanas emergentes para imprimir', true);
   return w;
 }
 
 function openBrowserPrintDocument(html, printWindowSize, reservedWindow = null) {
+  if (printsInPage()) {
+    printFromHiddenFrame(html);
+    return true;
+  }
   const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
   const blobUrl = URL.createObjectURL(blob);
   const w = reservedWindow && !reservedWindow.closed
@@ -4763,8 +5164,8 @@ async function openOrderComandaPrintWindow(order, reservedWindow = null) {
   if (directPrintEnabled()) {
     try {
       const result = await dispatchDirectPrint({ order, includeTicket: false, includeAreas: true });
-      if (result.attempted > 0) return;
-      toast('No hay impresoras asignadas a las áreas. Se abrirá la impresión actual.', true);
+      if (result.succeeded > 0) return;
+      toast(result.attempted ? 'Las impresoras no respondieron. Se abrirá la impresión actual.' : 'No hay impresoras asignadas a las áreas. Se abrirá la impresión actual.', true);
     } catch (error) {
       toast(`${error.message}. Se abrirá la impresión actual.`, true);
     }
@@ -5073,8 +5474,11 @@ async function loadOrders() {
         toast('No se encontró el pedido para imprimir', true);
         return;
       }
-      const reservedWindow = directPrintEnabled() ? null : reserveBrowserPrintWindow('width=430,height=760');
-      openOrderComandaPrintWindow(order, reservedWindow);
+      if (!buildOrderComandaItems(order).length) return toast('El pedido no tiene productos para comanda', true);
+      controlledPrint(
+        { docType: 'comanda', refId: order.id, source: 'pedidos', label: `Comanda #${order.id}`, needsWindow: !directPrintEnabled() },
+        (printWindow, grant) => openOrderComandaPrintWindow({ ...order, reprintCopy: grant.copy }, printWindow),
+      );
     })
   );
 }
@@ -5306,6 +5710,30 @@ $('#dashboardPeriodFilter')?.addEventListener('click', (e) => {
   if (!btn || btn.dataset.period === DASHBOARD_PERIOD) return;
   DASHBOARD_PERIOD = btn.dataset.period;
   loadDashboard();
+});
+
+$('#dashboardBranchFilter')?.addEventListener('change', (e) => {
+  DASHBOARD_BRANCH = String(e.target.value || 'all');
+  loadDashboard();
+});
+
+$('#dashboardBranchResetBtn')?.addEventListener('click', () => {
+  DASHBOARD_BRANCH = 'all';
+  loadDashboard();
+});
+
+$('#dashboardRefreshBtn')?.addEventListener('click', () => {
+  loadDashboard();
+});
+
+$('#dashboardChartMode')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-chart-type]');
+  if (!btn || btn.dataset.chartType === DASHBOARD_CHART_TYPE) return;
+  DASHBOARD_CHART_TYPE = btn.dataset.chartType;
+  document.querySelectorAll('#dashboardChartMode button').forEach((b) => {
+    b.classList.toggle('on', b.dataset.chartType === DASHBOARD_CHART_TYPE);
+  });
+  if (DASHBOARD_LAST_STATS) renderDashboardSalesChart(DASHBOARD_LAST_STATS);
 });
 
 $('#ordersTodayToggle')?.addEventListener('click', () => {
@@ -5805,6 +6233,8 @@ function openPosPaymentEditModal(id) {
   }
   $('#posPaymentEditMixCashReceived').value = String(sale.cash_received || Number(breakdown.cash || 0) || '');
   setPosPaymentEditMethod(method);
+  $('#posPaymentEditPin').value = '';
+  $('#posPaymentEditPinWrap').hidden = isPendingCredit || !POS_OVERVIEW?.policy?.paymentChangeRequirePin;
   $('#posPaymentEditModal').classList.add('show');
 }
 
@@ -6192,6 +6622,8 @@ function buildThermalTicketDocument(ticket, widthOverride = null, autoPrint = tr
   <div class="center meta">Ticket ${esc(ticketId)}</div>
   <div class="center meta">${esc(ticket.createdAt)}</div>
   <div class="center meta">Cajero: ${seller}</div>
+  ${ticket.reprintCopy ? `<div class="credit-state"><strong>REIMPRESIÓN ${esc(String(ticket.reprintCopy))}</strong><span>COPIA · NO ES EL ORIGINAL</span></div>` : ''}
+  ${ticket.isPreTicket ? '<div class="credit-state"><strong>PRE-CUENTA</strong><span>NO ES COMPROBANTE DE PAGO</span></div>' : ''}
   ${isPendingCredit ? `<div class="credit-state"><strong>VENTA A CRÉDITO</strong><span>SALDO PENDIENTE · NO PAGADO</span><span>${esc(fmtMoney(Number(ticket.amountDue ?? total), currency))}</span></div>` : ''}
   ${isSettledCredit ? `<div class="credit-state"><strong>CRÉDITO LIQUIDADO</strong><span>${sarCreditAdjustment >= total ? 'Saldado con nota de crédito SAR' : `Pagado con ${esc(ticketPaymentLabel(ticket.paymentMethod))}`}</span>${ticket.creditPaidAt ? `<span>${esc(String(ticket.creditPaidAt))}</span>` : ''}</div>` : ''}
   ${isRoundTicket ? `<div class="center meta"><b>Mesero: ${esc(ticket.waiterName || '—')}</b></div><div class="center meta"><b>COMANDA DE RONDA</b></div>` : ''}
@@ -6348,11 +6780,20 @@ async function printPosSaleOutputs(reservedWindow = null) {
     reservedWindow?.close();
     return toast('No hay ticket para imprimir', true);
   }
+  const sale = LAST_POS_SALE;
+  return controlledPrint(
+    { docType: 'sale', refId: ticket.id, source: 'cobro', label: `Venta #${ticket.id}`, needsWindow: !directPrintEnabled(), reservedWindow },
+    (printWindow, grant) => sendPosSaleOutputs(sale, { ...ticket, reprintCopy: grant.copy }, printWindow),
+  );
+}
+
+async function sendPosSaleOutputs(order, ticket, reservedWindow = null) {
   if (!directPrintEnabled()) return openThermalPrintWindow(ticket, reservedWindow);
+  const includeAreas = !ticket.tableNumber && !ticket.reprintCopy && await claimComandaPrint(order, ticket);
   try {
-    const result = await dispatchDirectPrint({ order: LAST_POS_SALE, ticket, includeTicket: true, includeAreas: !ticket.tableNumber });
-    if (!result.attempted) {
-      toast('No hay impresoras asignadas a esta sucursal o destino. Se abrirá el ticket actual.', true);
+    const result = await dispatchDirectPrint({ order, ticket, includeTicket: true, includeAreas });
+    if (!result.succeeded) {
+      toast(result.attempted ? 'Las impresoras no respondieron. Se abrirá el ticket actual.' : 'No hay impresoras asignadas a esta sucursal o destino. Se abrirá el ticket actual.', true);
       openThermalPrintWindow(ticket, reservedWindow);
     }
   } catch (error) {
@@ -6364,7 +6805,7 @@ async function printPosSaleOutputs(reservedWindow = null) {
 function printTableRoundTicket(round, account, accumulatedTotal) {
   if (!round || !account) return;
   const items = Array.isArray(round.items) ? round.items : [];
-  openThermalPrintWindow({
+  const ticket = {
     isTableRound: true,
     tableNumber: account.table_number,
     roundNumber: round.roundNumber,
@@ -6378,19 +6819,33 @@ function printTableRoundTicket(round, account, accumulatedTotal) {
     subtotal: Number(round.subtotal || 0),
     total: Number(accumulatedTotal ?? account.total ?? 0),
     notes: round.notes || '',
-  });
+  };
+  controlledPrint(
+    { docType: 'round', refId: round.id, source: 'mesa', label: `Mesa ${account.table_number} · Ronda ${round.roundNumber}` },
+    (printWindow, grant) => openThermalPrintWindow({ ...ticket, reprintCopy: grant.copy }, printWindow),
+  );
+}
+
+// Impresión manual de una venta ya registrada.
+function printSaleTicket(ticket, source) {
+  return controlledPrint(
+    { docType: 'sale', refId: ticket.id, source, label: `Venta #${ticket.id}` },
+    (printWindow, grant) => openThermalPrintWindow({ ...ticket, reprintCopy: grant.copy }, printWindow),
+  );
 }
 
 function printPosTicket() {
   const ticket = buildPosTicketData();
   if (!ticket) return toast('No hay ticket para imprimir', true);
-  openThermalPrintWindow(ticket);
+  if (ticket.id) return printSaleTicket(ticket, 'pos');
+  // Sin venta registrada no es un ticket: se marca para que no pase como comprobante.
+  openThermalPrintWindow({ ...ticket, isPreTicket: true, footerMessage: 'Documento informativo' });
 }
 
 function printSelfServiceOrder(order, pending = true) {
   if (!order) return;
   const items = Array.isArray(order.items) ? order.items : [];
-  openThermalPrintWindow({
+  printSaleTicket({
     id: order.id,
     ticketLabel: `Autoservicio ${order.folio || order.self_service_folio || `#${order.id}`}`,
     createdAt: order.createdAt || order.created_at || fmtBusinessDateTime(),
@@ -6414,7 +6869,7 @@ function printSelfServiceOrder(order, pending = true) {
     invoiceToken: order.invoiceToken || order.invoice_token || '',
     customerName: order.customerName || order.customer_name || '',
     customerPhone: order.customerPhone || order.customer_phone || '',
-  });
+  }, 'autoservicio');
 }
 
 function printPosSaleById(id) {
@@ -6456,12 +6911,12 @@ function printPosSaleById(id) {
     deliveryNeighborhood: sale.delivery_neighborhood || '',
     deliveryReference: sale.delivery_reference || '',
   };
-  openThermalPrintWindow(ticket);
+  printSaleTicket(ticket, 'historial');
 }
 
 function printPosCreditSale(sale) {
   if (!sale) return;
-  openThermalPrintWindow({
+  printSaleTicket({
     id: sale.id,
     createdAt: sale.created_at || fmtBusinessDateTime(),
     paymentMethod: 'credit',
@@ -6481,7 +6936,7 @@ function printPosCreditSale(sale) {
     deliveryReference: sale.delivery_reference || '',
     tableNumber: sale.table_number || null,
     suppressInvoice: true,
-  });
+  }, 'credito');
 }
 
 function exportPosClosePdf(closeResult) {
@@ -6707,14 +7162,7 @@ function printPosCloseReport(closeResult) {
 </body>
 </html>`;
 
-  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-  const blobUrl = URL.createObjectURL(blob);
-  const w = window.open(blobUrl, '_blank', 'width=780,height=860');
-  if (!w) {
-    toast('Permite ventanas emergentes para imprimir el cierre', true);
-    return;
-  }
-  setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
+  openBrowserPrintDocument(html, 'width=780,height=860');
 }
 
 async function loadPos() {
@@ -7783,7 +8231,7 @@ function renderPosCart() {
         <div class="pos-round-card">
           <div class="pos-round-head"><b>Ronda ${round.roundNumber}</b><span>${fmtMoney(round.subtotal || 0)}</span></div>
           <div class="pos-round-items">${(round.items || []).map((item) => `<span>${Number(item.qty || 1)}× ${esc(item.name || 'Producto')}</span>`).join('')}</div>
-          <div class="pos-round-foot"><small>${esc(round.createdAt || '')}</small><div>${POS_OVERVIEW?.policy?.roundEditEnabled ? `<button type="button" class="btn btn-ghost btn-icon" data-edit-table-round="${round.id}" title="Corregir ronda"><i class="ph-bold ph-pencil-simple"></i></button>` : ''}<button type="button" class="btn btn-ghost btn-icon" data-print-table-round="${round.id}" title="Reimprimir ronda"><i class="ph-bold ph-printer"></i></button></div></div>
+          <div class="pos-round-foot"><small>${esc(round.createdAt || '')}</small><div>${POS_OVERVIEW?.policy?.roundEditEnabled ? `<button type="button" class="btn btn-ghost btn-icon" data-edit-table-round="${round.id}" title="Corregir ronda"><i class="ph-bold ph-pencil-simple"></i></button>` : ''}<button type="button" class="btn btn-ghost btn-icon" data-print-table-round="${round.id}" title="Imprimir ronda"><i class="ph-bold ph-printer"></i></button></div></div>
         </div>`).join('')}
     </div>` : (tableAccount ? '<div class="hint" style="margin-bottom:10px">Aún no se ha enviado ninguna ronda.</div>' : '');
   setPosPaymentDefaults();
@@ -9635,6 +10083,7 @@ $('#posPaymentEditForm')?.addEventListener('submit', async (e) => {
     cashReceived: POS_PAYMENT_EDIT_METHOD === 'mixed'
       ? Number($('#posPaymentEditMixCashReceived')?.value || 0)
       : Number($('#posPaymentEditCashReceived')?.value || 0),
+    pin: $('#posPaymentEditPin')?.value.trim() || '',
   };
   try {
     await api(`/api/pos/sales/${saleId}/payment`, {
@@ -9647,6 +10096,8 @@ $('#posPaymentEditForm')?.addEventListener('submit', async (e) => {
     await loadPos();
     await loadPosSalesHistory(POS_SALES_PAGE);
   } catch (err) {
+    // El dueño pudo activar el NIP después de abrir la caja.
+    if (!wasPendingCredit && /NIP/.test(err.message)) $('#posPaymentEditPinWrap').hidden = false;
     toast(err.message, true);
   }
 });
@@ -10523,7 +10974,7 @@ function renderProductsGrid() {
         (p, idx) => {
           const varBadge = (p.variants?.length > 1) ? `<span class="prod-badge prod-badge-variant"><i class="ph-bold ph-stack"></i> ${p.variants.length} var.</span>` : '';
           const modBadge = (p.modifierGroups?.length > 0) ? `<span class="prod-badge prod-badge-mod"><i class="ph-bold ph-sliders"></i> ${p.modifierGroups.length} opc.</span>` : '';
-          const recipeBadge = p.hasRecipe ? `<span class="prod-badge prod-badge-recipe"><i class="ph-bold ph-cubes"></i> Receta (${p.recipeCount}) · ${fmtMoney(p.recipeCost)}</span>` : '';
+          const recipeBadge = p.hasRecipe ? `<span class="prod-badge prod-badge-recipe"><i class="ph-bold ph-cube"></i> Receta (${p.recipeCount}) · ${fmtMoney(p.recipeCost)}</span>` : '';
           const topBadge = topBadgeHTML(p, idx);
           const scheduleBadge = productSaleScheduleBadge(p);
           return `<div class="prod-card ${p.active || Number(p.pos_active) ? '' : 'inactive'}">
@@ -11460,7 +11911,7 @@ function renderProdExtrasPreview(p) {
   const recipeCost = currentRecipe.reduce((sum, item) => sum + (Number(item.quantity || 0) * Number(item.unitCost || 0)), 0);
   const recipeHtml = rCount
     ? `<div class="extras-preview-item" data-goto="recipe">
-        <div class="extras-preview-ic recipe-ic"><i class="ph-bold ph-cubes"></i></div>
+        <div class="extras-preview-ic recipe-ic"><i class="ph-bold ph-cube"></i></div>
         <div>
           <b>Receta con ${rCount} insumo${rCount > 1 ? 's' : ''} / componente${rCount > 1 ? 's' : ''} · Costo ${fmtMoney(recipeCost)}</b>
           <span>${currentRecipe.map((r) => `${Number(r.quantity)} ${esc(r.unit || 'pcs')} ${esc(r.componentName)}`).join(' · ')}</span>
@@ -13952,6 +14403,7 @@ $('#posCardVisibilityForm')?.addEventListener('submit', async (event) => {
     fd.append('pos_cashier_cards_json', JSON.stringify(selected));
     await api('/api/settings', { method: 'PUT', body: fd });
     SETTINGS.pos_cashier_cards_json = JSON.stringify(selected);
+    captureConfigBaselines('posCardVisibilityForm');
     toast('Tarjetas del cajero actualizadas');
   } catch (error) { toast(error.message, true); }
 });
@@ -13982,6 +14434,7 @@ $('#moduleVisibilityForm')?.addEventListener('submit', async (event) => {
   const result = await api('/api/users/preferences/modules', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ hiddenModules }) });
   ME.tenant.hiddenModules = result.hiddenModules;
   applyUserScopeUI();
+  captureConfigBaselines('moduleVisibilityForm');
   toast('Módulos visibles actualizados');
 });
 
@@ -14354,6 +14807,119 @@ function readBusinessHoursConfig() {
   }));
 }
 
+// Con type="password" el navegador ofrece guardar el NIP como contraseña de la cuenta.
+// Se enmascara como texto donde el navegador lo permite.
+if (globalThis.CSS?.supports?.('-webkit-text-security', 'disc')) {
+  document.querySelectorAll('input[type="password"][data-pin]').forEach((input) => {
+    input.type = 'text';
+    input.autocomplete = 'off';
+    input.classList.add('pin-mask');
+  });
+}
+
+/* ----- Subpestañas de Mi negocio y aviso de cambios sin guardar ----- */
+let CONFIG_TAB = 'marca';
+// Valores guardados de cada bloque con botón de guardar ([data-cfg-track]).
+const CONFIG_BASELINES = new Map();
+let CONFIG_STATE_TIMER = null;
+
+function configSignature(unit) {
+  const values = [...unit.querySelectorAll('input, select, textarea')]
+    .map((field) => (field.type === 'checkbox' ? `${field.checked ? 1 : 0}:${field.value}` : field.value));
+  const segmented = [...unit.querySelectorAll('.segmented button.on')].map((button) => button.textContent);
+  return JSON.stringify([values, segmented]);
+}
+
+function configUnits() {
+  return [...document.querySelectorAll('#view-config [data-cfg-track]')];
+}
+
+function isConfigUnitDirty(unit) {
+  return CONFIG_BASELINES.has(unit) && CONFIG_BASELINES.get(unit) !== configSignature(unit);
+}
+
+// Toma lo que hay en pantalla como guardado; sin formId aplica a todos los formularios.
+function captureConfigBaselines(formId) {
+  configUnits()
+    .filter((unit) => !formId || unit.closest('form')?.id === formId)
+    .forEach((unit) => CONFIG_BASELINES.set(unit, configSignature(unit)));
+  refreshConfigState();
+}
+
+function refreshConfigState() {
+  const dirty = configUnits().filter(isConfigUnitDirty);
+  const dirtyForms = new Set(dirty.map((unit) => unit.closest('form')));
+  const dirtyTabs = new Set(dirty.map((unit) => unit.dataset.cfgTrack));
+  document.querySelectorAll('#view-config form[data-cfg-tabs]').forEach((form) => {
+    form.querySelector('.cfg-savebar')?.classList.toggle('is-dirty', dirtyForms.has(form));
+  });
+  document.querySelectorAll('#cfgTabs [data-cfg-tab]').forEach((button) => {
+    button.classList.toggle('has-changes', dirtyTabs.has(button.dataset.cfgTab));
+  });
+  document.querySelectorAll('#view-config [data-depends-on]').forEach((row) => {
+    row.classList.toggle('is-inactive', !document.getElementById(row.dataset.dependsOn)?.checked);
+  });
+}
+
+function showConfigTab(tab) {
+  CONFIG_TAB = tab;
+  document.querySelectorAll('#cfgTabs [data-cfg-tab]').forEach((button) => {
+    const active = button.dataset.cfgTab === tab;
+    button.classList.toggle('on', active);
+    if (!active) return button.removeAttribute('aria-current');
+    button.setAttribute('aria-current', 'true');
+    const hint = $('#cfgTabHint');
+    if (hint) hint.textContent = button.querySelector('small')?.textContent || '';
+  });
+  document.querySelectorAll('#view-config [data-cfg-panel]').forEach((panel) => {
+    panel.hidden = !panel.dataset.cfgPanel.split(' ').includes(tab);
+  });
+}
+
+async function discardConfigChanges() {
+  if ($('#cfgLogo')) $('#cfgLogo').value = '';
+  // El destino de conversión conserva la última selección si no se vacía antes de rellenar.
+  if ($('#cfgCurrencyConversionTarget')) $('#cfgCurrencyConversionTarget').innerHTML = '';
+  await fillConfigForm();
+}
+
+// Cambiar de subpestaña nunca deja cambios a medias escondidos en otro formulario.
+async function openConfigTab(tab) {
+  if (tab === CONFIG_TAB) return;
+  const leaving = configUnits()
+    .filter(isConfigUnitDirty)
+    .some((unit) => !unit.closest('form').dataset.cfgTabs.split(' ').includes(tab));
+  if (leaving) {
+    const discard = await askConfirm(
+      'Tienes cambios sin guardar',
+      'Si cambias de sección ahora se descartan. Para conservarlos, quédate y presiona el botón de guardar.',
+      { yesLabel: '<i class="ph-bold ph-arrow-right"></i> Descartar y cambiar', noLabel: 'Quedarme' },
+    );
+    if (!discard) return;
+  }
+  showConfigTab(tab);
+  if (leaving) await discardConfigChanges();
+}
+
+function configError(tab, message) {
+  showConfigTab(tab);
+  toast(message, true);
+}
+
+document.querySelectorAll('#cfgTabs [data-cfg-tab]').forEach((button) => button.addEventListener('click', () => {
+  openConfigTab(button.dataset.cfgTab).catch((error) => toast(error.message, true));
+}));
+['input', 'change', 'click'].forEach((type) => $('#view-config')?.addEventListener(type, (event) => {
+  if (type === 'click' && event.target.closest('[data-cfg-discard]')) {
+    discardConfigChanges().catch((error) => toast(error.message, true));
+    return;
+  }
+  // Se revisa después de que los demás manejadores actualicen la pantalla.
+  clearTimeout(CONFIG_STATE_TIMER);
+  CONFIG_STATE_TIMER = setTimeout(refreshConfigState, 0);
+}));
+showConfigTab(CONFIG_TAB);
+
 async function fillConfigForm() {
   if (!SETTINGS) return;
   DIRECT_PRINT_CONFIG = parseDirectPrintConfig();
@@ -14413,6 +14979,9 @@ async function fillConfigForm() {
   $('#cfgCancelRequirePin').checked = (SETTINGS.pos_cancel_require_pin || '0') === '1';
   $('#cfgCloseRequireApproval').checked = (SETTINGS.pos_close_require_approval || '0') === '1';
   $('#cfgMovementDeleteRequirePin').checked = (SETTINGS.pos_movement_delete_require_pin || '0') === '1';
+  $('#cfgReprintEnabled').checked = SETTINGS.pos_reprint_enabled === '1';
+  $('#cfgReprintRequirePin').checked = SETTINGS.pos_reprint_require_pin === '1';
+  $('#cfgPaymentChangeRequirePin').checked = SETTINGS.pos_payment_change_require_pin === '1';
   $('#cfgAuthorizationPin').value = '';
   $('#posAuthorizationPinStatus').textContent = SETTINGS.authorization_pin_configured ? 'NIP configurado' : 'NIP no configurado';
   $('#cfgTicketWidth').value = String(Number(SETTINGS.ticket_width_mm || 80));
@@ -14425,14 +14994,18 @@ async function fillConfigForm() {
   $('#logoPreview').innerHTML = SETTINGS.logo ? `<img src="${esc(SETTINGS.logo)}" alt="" />` : '<i class="ph ph-image"></i>';
   renderSwatches();
   renderBusinessModelPicker();
+  captureConfigBaselines();
   if (ME?.role === 'owner') {
     await loadBranches();
     await loadCashiers();
     await loadInternalUsers();
     renderModuleVisibility();
+    captureConfigBaselines('moduleVisibilityForm');
     renderPosCardVisibility();
+    captureConfigBaselines('posCardVisibilityForm');
     await loadSelfServiceDevices();
     await loadDirectPrintDestinations();
+    captureConfigBaselines('ticketForm');
   } else if (ME?.role === 'staff' && ME.permissions?.includes('config')) {
     await loadBranches();
     await loadSelfServiceDevices();
@@ -14544,10 +15117,13 @@ $('#configForm').addEventListener('submit', async (e) => {
   fd.append('primary_color', $('#cfgColor').value);
   if ($('#cfgLogo').files[0]) fd.append('logo', $('#cfgLogo').files[0]);
   try {
+    const modelForm = $('#businessTypeForm');
+    const pendingModel = modelForm && isConfigUnitDirty(modelForm) ? $('#cfgBusinessType').value : '';
     await api('/api/settings', { method: 'PUT', body: fd });
     toast('Identidad guardada');
     await boot(false);
     fillConfigForm();
+    if (pendingModel) document.querySelector(`#bizModelGrid [data-model="${pendingModel}"]`)?.click();
   } catch (err) {
     toast(err.message, true);
   }
@@ -14555,7 +15131,7 @@ $('#configForm').addEventListener('submit', async (e) => {
 $('#operationPolicyForm')?.addEventListener('submit', async (event) => {
   event.preventDefault();
   const pin = String($('#cfgAuthorizationPin').value || '').trim();
-  if (($('#cfgRoundEditRequirePin').checked || $('#cfgCancelRequirePin').checked || $('#cfgCloseRequireApproval').checked || $('#cfgMovementDeleteRequirePin').checked) && !pin && !SETTINGS.authorization_pin_configured) {
+  if (($('#cfgRoundEditRequirePin').checked || $('#cfgCancelRequirePin').checked || $('#cfgCloseRequireApproval').checked || $('#cfgMovementDeleteRequirePin').checked || $('#cfgReprintRequirePin').checked || $('#cfgPaymentChangeRequirePin').checked) && !pin && !SETTINGS.authorization_pin_configured) {
     return toast('Configura un NIP antes de activar la autorización', true);
   }
   const fd = new FormData();
@@ -14565,6 +15141,11 @@ $('#operationPolicyForm')?.addEventListener('submit', async (event) => {
   fd.append('pos_cancel_require_pin', $('#cfgCancelRequirePin').checked ? '1' : '0');
   if (ME?.role === 'owner') fd.append('pos_close_require_approval', $('#cfgCloseRequireApproval').checked ? '1' : '0');
   if (ME?.role === 'owner') fd.append('pos_movement_delete_require_pin', $('#cfgMovementDeleteRequirePin').checked ? '1' : '0');
+  if (ME?.role === 'owner') {
+    fd.append('pos_reprint_enabled', $('#cfgReprintEnabled').checked ? '1' : '0');
+    fd.append('pos_reprint_require_pin', $('#cfgReprintRequirePin').checked ? '1' : '0');
+    fd.append('pos_payment_change_require_pin', $('#cfgPaymentChangeRequirePin').checked ? '1' : '0');
+  }
   if (pin) fd.append('pos_authorization_pin', pin);
   await api('/api/settings', { method: 'PUT', body: fd });
   SETTINGS = await api('/api/settings');
@@ -14583,6 +15164,7 @@ let AUDIT_END_DATE = '';
 let AUDIT_CACHE = [];
 let AUDIT_SELECTED = null;
 let AUDIT_SEARCH_TIMER = null;
+let AUDIT_CATEGORY = 'all';
 let CUTS_PAGE = 1;
 let CUTS_PAGE_SIZE = 10;
 let CUTS_SEARCH = '';
@@ -14610,7 +15192,7 @@ async function loadAuditLog(page = 1) {
   }
   const query = new URLSearchParams({
     page: String(Math.max(1, page)), pageSize: String(AUDIT_PAGE_SIZE), filter: AUDIT_FILTER,
-    search: AUDIT_SEARCH, branchId: AUDIT_BRANCH,
+    search: AUDIT_SEARCH, branchId: AUDIT_BRANCH, category: AUDIT_CATEGORY,
   });
   if (AUDIT_FILTER === 'custom') {
     query.set('startDate', AUDIT_START_DATE);
@@ -14628,7 +15210,12 @@ async function loadAuditLog(page = 1) {
     <article class="audit-summary-card total"><i class="ph-bold ph-shield-check"></i><div><span>Eventos auditados</span><b>${Number(summary.total || 0)}</b><small>${esc(scope)}</small></div></article>
     <article class="audit-summary-card cancelled"><i class="ph-bold ph-x-circle"></i><div><span>Ventas canceladas</span><b>${Number(summary.cancellations || 0)}</b><small>${fmtMoney(summary.cancelled_amount || 0)}</small></div></article>
     <article class="audit-summary-card corrected"><i class="ph-bold ph-pencil-simple"></i><div><span>Rondas corregidas</span><b>${Number(summary.round_edits || 0)}</b><small>Impacto ${fmtMoney(summary.corrected_amount || 0)}</small></div></article>
-    <article class="audit-summary-card payments"><i class="ph-bold ph-credit-card"></i><div><span>Cambios de pago</span><b>${Number(summary.payment_edits || 0)}</b><small>Movimientos registrados</small></div></article>`;
+    <article class="audit-summary-card payments"><i class="ph-bold ph-credit-card"></i><div><span>Cambios de pago</span><b>${Number(summary.payment_edits || 0)}</b><small>Movimientos registrados</small></div></article>
+    <article class="audit-summary-card reprints"><i class="ph-bold ph-printer"></i><div><span>Reimpresiones</span><b>${Number(summary.reprints || 0)}</b><small>Copias autorizadas</small></div></article>`;
+  const tabCounts = { all: summary.total, cancellations: summary.corrections, payments: summary.payment_edits, reprints: summary.reprints };
+  document.querySelectorAll('#auditTabs [data-audit-tab]').forEach((button) => {
+    button.querySelector('b').textContent = Number(tabCounts[button.dataset.auditTab] || 0);
+  });
   const branchSelect = $('#auditBranchFilter');
   if (branchSelect) {
     if (isCashierUser()) {
@@ -14656,6 +15243,12 @@ const AUDIT_EVENT_META = {
   credit_sale_edited_and_paid: { label: 'Crédito editado y liquidado', icon: 'ph-check-circle', tone: 'payment' },
   table_round_edited: { label: 'Ronda editada', icon: 'ph-pencil-simple', tone: 'edited' },
   table_round_deleted: { label: 'Ronda eliminada', icon: 'ph-trash', tone: 'deleted' },
+  ticket_reprinted: { label: 'Reimpresión', icon: 'ph-printer', tone: 'reprint' },
+};
+
+const AUDIT_VALUE_LABELS = {
+  document: { sale: 'Ticket de venta', comanda: 'Comanda', round: 'Ronda de mesa' },
+  source: { cobro: 'Cobro', historial: 'Historial de ventas', credito: 'Créditos', autoservicio: 'Autoservicio', mesa: 'Mesa', pedidos: 'Pedidos', pos: 'Punto de venta' },
 };
 
 function auditPeriodLabel() {
@@ -14665,8 +15258,21 @@ function auditPeriodLabel() {
   return 'Mes actual';
 }
 
+// Resumen de qué cambió, visible sin abrir el detalle.
+function auditChangeSummary(row) {
+  const before = parseAuditData(row.before_data);
+  const after = parseAuditData(row.after_data);
+  if (row.event_type === 'ticket_reprinted') {
+    return `Copia ${after.copy || 1} · ${AUDIT_VALUE_LABELS.source[after.source] || 'Punto de venta'}`;
+  }
+  if (before.paymentMethod && after.paymentMethod) {
+    return `${posMethodLabel(before.paymentMethod)} → ${posMethodLabel(after.paymentMethod)}`;
+  }
+  return '';
+}
+
 function auditReference(row) {
-  if (row.order_id) return `Venta #${row.order_id}`;
+  if (row.order_id) return `${parseAuditData(row.after_data).document === 'comanda' ? 'Comanda' : 'Venta'} #${row.order_id}`;
   return `Mesa #${row.table_account_id || '—'} · Ronda #${row.table_round_id || '—'}`;
 }
 
@@ -14680,7 +15286,7 @@ function renderAuditRow(row) {
     <td data-label="Referencia"><b class="audit-reference">${esc(auditReference(row))}</b></td>
     <td data-label="Impacto"><span class="audit-amount ${meta.tone}">${fmtMoney(Math.abs(Number(row.amount || 0)))}</span></td>
     <td data-label="Responsable"><div class="audit-user"><span>${esc(initials)}</span><div><b>${esc(row.actor_username || '—')}</b><small>${esc(row.authorized_by || 'Sin NIP')}</small></div></div></td>
-    <td data-label="Motivo"><p class="audit-reason">${esc(row.reason || 'Sin motivo')}</p></td>
+    <td data-label="Motivo"><div><p class="audit-reason">${esc(row.reason || 'Sin motivo')}</p>${auditChangeSummary(row) ? `<small class="audit-change">${esc(auditChangeSummary(row))}</small>` : ''}</div></td>
     <td data-label="Acciones"><div class="audit-actions"><button class="btn btn-ghost btn-icon" type="button" data-view-audit="${row.id}" title="Ver evidencia"><i class="ph-bold ph-eye"></i></button><button class="btn btn-ghost btn-icon" type="button" data-print-audit="${row.id}" title="Imprimir auditoría"><i class="ph-bold ph-printer"></i></button></div></td>
   </tr>`;
 }
@@ -14693,9 +15299,9 @@ function parseAuditData(value) {
 function auditSnapshotHtml(value) {
   const data = parseAuditData(value);
   const items = Array.isArray(data.items) ? data.items : [];
-  const labels = { status: 'Estado', total: 'Total', paymentMethod: 'Forma de pago', paymentBreakdown: 'Distribución del pago', cashReceived: 'Efectivo recibido', cashChange: 'Cambio', roundNumber: 'Ronda', subtotal: 'Subtotal' };
+  const labels = { status: 'Estado', total: 'Total', paymentMethod: 'Forma de pago', paymentBreakdown: 'Distribución del pago', cashReceived: 'Efectivo recibido', cashChange: 'Cambio', roundNumber: 'Ronda', subtotal: 'Subtotal', document: 'Documento', copy: 'Copia núm.', source: 'Impreso desde', firstPrintedBy: 'Primera impresión por', firstPrintedAt: 'Primera impresión' };
   const fields = Object.entries(data).filter(([key]) => key !== 'items');
-  return `<div class="audit-snapshot-fields">${fields.length ? fields.map(([key, val]) => `<span><small>${esc(labels[key] || key)}</small><b>${typeof val === 'object' ? esc(JSON.stringify(val)) : esc(String(val ?? '—'))}</b></span>`).join('') : '<span><small>Información</small><b>Sin datos adicionales</b></span>'}</div>${items.length ? `<div class="audit-snapshot-items"><b>Productos</b>${items.map((item) => `<span><i>${Number(item.qty || 1)}×</i><strong>${esc(item.name || 'Producto')}</strong><em>${fmtMoney(Number(item.price || 0) * Number(item.qty || 1))}</em></span>`).join('')}</div>` : ''}`;
+  return `<div class="audit-snapshot-fields">${fields.length ? fields.map(([key, val]) => `<span><small>${esc(labels[key] || key)}</small><b>${typeof val === 'object' ? esc(JSON.stringify(val)) : esc(String(AUDIT_VALUE_LABELS[key]?.[val] || (val ?? '—')))}</b></span>`).join('') : '<span><small>Información</small><b>Sin datos adicionales</b></span>'}</div>${items.length ? `<div class="audit-snapshot-items"><b>Productos</b>${items.map((item) => `<span><i>${Number(item.qty || 1)}×</i><strong>${esc(item.name || 'Producto')}</strong><em>${fmtMoney(Number(item.price || 0) * Number(item.qty || 1))}</em></span>`).join('')}</div>` : ''}`;
 }
 
 function auditDetailMarkup(row) {
@@ -14718,11 +15324,7 @@ function printAuditEvent(id) {
   if (!row) return toast('No se encontró el movimiento auditado', true);
   const meta = AUDIT_EVENT_META[row.event_type] || { label: row.event_type };
   const html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Auditoría #${row.id}</title><style>body{font-family:Arial,sans-serif;margin:24px;color:#172033}header{border-bottom:3px solid #0f766e;padding-bottom:12px}h1{font-size:20px;margin:0 0 5px}p{font-size:12px}.meta{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:16px 0}.meta span,section{border:1px solid #dbe3ea;padding:10px;border-radius:6px}.meta small{display:block;color:#64748b}.event{padding:12px;background:#f8fafc;border-left:5px solid #f97316}.event b,.event span{display:block}.snapshots{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}.audit-snapshot-fields span,.audit-snapshot-items span{display:flex;justify-content:space-between;gap:8px;padding:5px 0;border-bottom:1px solid #e5e7eb;font-size:11px}.audit-snapshot-fields small{color:#64748b}.audit-snapshot-items>b{display:block;margin:8px 0;font-size:11px}.audit-snapshot-items i,.audit-snapshot-items em{font-style:normal}@media print{button{display:none}}@media(max-width:600px){.meta,.snapshots{grid-template-columns:1fr}}</style></head><body><header><h1>Auditoría #${row.id} · ${esc(meta.label)}</h1><p>${esc(SETTINGS?.business_name || ME?.tenant?.businessName || 'Negocio')}</p></header><div class="meta"><span><small>Fecha</small><b>${esc(row.created_at || '—')}</b></span><span><small>Sucursal</small><b>${esc(row.branch_name || 'General')}</b></span><span><small>Responsable</small><b>${esc(row.actor_username || '—')}</b></span><span><small>Autorización</small><b>${esc(row.authorized_by || 'No requerida')}</b></span></div><div class="event"><span>${esc(auditReference(row))} · ${fmtMoney(Math.abs(Number(row.amount || 0)))}</span><b>Motivo: ${esc(row.reason || 'Sin motivo')}</b></div><div class="snapshots"><section><h3>Antes</h3>${auditSnapshotHtml(row.before_data)}</section><section><h3>Después</h3>${auditSnapshotHtml(row.after_data)}</section></div><script>window.onload=()=>{window.print();setTimeout(()=>window.close(),120)};<\/script></body></html>`;
-  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const popup = window.open(url, '_blank', 'width=900,height=820');
-  if (!popup) return toast('Permite ventanas emergentes para imprimir la auditoría', true);
-  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  openBrowserPrintDocument(html, 'width=900,height=820');
 }
 
 async function loadCutsHistory(page = 1) {
@@ -14814,6 +15416,11 @@ function openCutDetail(id) {
   $('#cutsDetailModal').classList.add('show');
 }
 
+document.querySelectorAll('#auditTabs [data-audit-tab]').forEach((button) => button.addEventListener('click', () => {
+  AUDIT_CATEGORY = button.dataset.auditTab;
+  document.querySelectorAll('#auditTabs [data-audit-tab]').forEach((item) => item.classList.toggle('on', item === button));
+  loadAuditLog(1).catch((error) => toast(error.message, true));
+}));
 $('#auditRefreshBtn')?.addEventListener('click', () => loadAuditLog(AUDIT_PAGE).catch((error) => toast(error.message, true)));
 document.querySelectorAll('#auditPeriodFilter [data-audit-period]').forEach((button) => button.addEventListener('click', () => {
   AUDIT_FILTER = button.dataset.auditPeriod;
@@ -14939,17 +15546,17 @@ $('#contactForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   CUSTOM_PAYMENT_METHODS = readCustomPaymentMethodInputs();
   if (CUSTOM_PAYMENT_METHODS.some((method) => !method.label)) {
-    return toast('Escribe el nombre de cada medio de pago personalizado', true);
+    return configError('pagos', 'Escribe el nombre de cada medio de pago personalizado');
   }
   const customMethodWithoutAccounts = CUSTOM_PAYMENT_METHODS.find((method) => method.accountDetailsEnabled && !method.accounts.length);
   if (customMethodWithoutAccounts) {
-    return toast(`Agrega al menos una cuenta para ${customMethodWithoutAccounts.label}`, true);
+    return configError('pagos', `Agrega al menos una cuenta para ${customMethodWithoutAccounts.label}`);
   }
   const incompleteCustomAccount = CUSTOM_PAYMENT_METHODS.find((method) => method.accounts.some((account) => (
     paymentAccountIsIncomplete(account)
   )));
   if (incompleteCustomAccount) {
-    return toast(`Completa todos los datos de las cuentas de ${incompleteCustomAccount.label}`, true);
+    return configError('pagos', `Completa todos los datos de las cuentas de ${incompleteCustomAccount.label}`);
   }
   const hasActiveCustomPayment = CUSTOM_PAYMENT_METHODS.some((method) => method.active);
   const deliveryEnabled = $('#botDelivery') ? $('#botDelivery').checked : true;
@@ -14957,33 +15564,33 @@ $('#contactForm').addEventListener('submit', async (e) => {
   const hasDeliveryPayment = $('#cfgChatPayDeliveryCash').checked || $('#cfgChatPayDeliveryTransfer').checked || $('#cfgChatPayDeliveryCard').checked || hasActiveCustomPayment;
   const hasPickupPayment = $('#cfgChatPayPickupCash').checked || $('#cfgChatPayPickupTransfer').checked || $('#cfgChatPayPickupCard').checked || hasActiveCustomPayment;
   if (deliveryEnabled && !hasDeliveryPayment) {
-    return toast('Activa al menos un medio de pago para domicilio', true);
+    return configError('pagos', 'Activa al menos un medio de pago para domicilio');
   }
   if (pickupEnabled && !hasPickupPayment) {
-    return toast('Activa al menos un medio de pago para sucursal o modalidades personalizadas', true);
+    return configError('pagos', 'Activa al menos un medio de pago para sucursal o modalidades personalizadas');
   }
   const transferEnabled = $('#cfgChatPayDeliveryTransfer').checked || $('#cfgChatPayPickupTransfer').checked;
   BANK_ACCOUNTS = readBankAccountInputs();
   if (transferEnabled && !BANK_ACCOUNTS.length) {
-    return toast('Agrega al menos una cuenta para recibir transferencias', true);
+    return configError('pagos', 'Agrega al menos una cuenta para recibir transferencias');
   }
   if (BANK_ACCOUNTS.some(paymentAccountIsIncomplete)) {
-    return toast('Completa el título y la información de cada dato bancario', true);
+    return configError('pagos', 'Completa el título y la información de cada dato bancario');
   }
   const conversionEnabled = $('#cfgCurrencyConversionEnabled').checked;
   const conversionRate = Number($('#cfgCurrencyConversionRate').value || 0);
   if (conversionEnabled && !$('#cfgCurrencyConversionChatbot').checked && !$('#cfgCurrencyConversionPos').checked) {
-    return toast('Elige dónde mostrar la conversión: asistente en línea, punto de venta o ambos', true);
+    return configError('pagos', 'Elige dónde mostrar la conversión: asistente en línea, punto de venta o ambos');
   }
   if (conversionEnabled && selectedCurrencyConversionMode() === 'manual' && conversionRate <= 0) {
-    return toast('Escribe un tipo de cambio mayor que cero', true);
+    return configError('pagos', 'Escribe un tipo de cambio mayor que cero');
   }
   const businessHours = readBusinessHoursConfig();
   if ($('#cfgBusinessHoursEnabled').checked && !businessHours.some((entry) => entry.enabled)) {
-    return toast('Activa al menos un día de atención', true);
+    return configError('horarios', 'Activa al menos un día de atención');
   }
   if (businessHours.some((entry) => entry.enabled && (!entry.open || !entry.close || entry.open === entry.close))) {
-    return toast('Revisa las horas de apertura y cierre de los días activos', true);
+    return configError('horarios', 'Revisa las horas de apertura y cierre de los días activos');
   }
   const fd = new FormData();
   fd.append('address', $('#cfgAddress').value);
@@ -15018,7 +15625,7 @@ $('#contactForm').addEventListener('submit', async (e) => {
   fd.append('custom_payment_methods_json', JSON.stringify(CUSTOM_PAYMENT_METHODS));
   fd.append('chatbot_bank_accounts_json', JSON.stringify(BANK_ACCOUNTS));
   await api('/api/settings', { method: 'PUT', body: fd });
-  toast('Cuentas y medios de pago guardados');
+  toast('Horarios y pagos guardados');
   SETTINGS = await api('/api/settings');
   ORDER_PAYMENT_OPTIONS = null;
   fillConfigForm();
@@ -15089,6 +15696,7 @@ $('#ticketForm').addEventListener('submit', async (e) => {
   SETTINGS = await api('/api/settings');
   DIRECT_PRINT_CONFIG = parseDirectPrintConfig();
   renderDirectPrinterConfig();
+  captureConfigBaselines('ticketForm');
 });
 
 $('#testBrowserTicketBtn')?.addEventListener('click', () => {
@@ -15173,10 +15781,6 @@ async function saveSelfServiceSettings(showToast = true) {
   SETTINGS = await api('/api/settings');
   if (showToast) toast($('#cfgSelfServiceEnabled').checked ? 'Autoservicio activado y guardado' : 'Autoservicio desactivado y guardado');
 }
-
-$('#selfServiceSave')?.addEventListener('click', async () => {
-  try { await saveSelfServiceSettings(); } catch (error) { toast(error.message, true); }
-});
 
 ['#cfgSelfServiceEnabled', '#cfgSelfServiceAutoPrint', '#cfgSelfServicePayCash', '#cfgSelfServicePayDebit', '#cfgSelfServicePayCredit', '#cfgSelfServicePayTransfer'].forEach((selector) => {
   $(selector)?.addEventListener('change', async (event) => {
@@ -15616,6 +16220,8 @@ document.addEventListener('submit', async (e) => {
     renderInstructions();
     renderBusinessModelPicker();
     renderModuleVisibility();
+    captureConfigBaselines('businessTypeForm');
+    captureConfigBaselines('moduleVisibilityForm');
     if (CURRENT_VIEW === 'kds' && !businessUi().supportsRestaurantOperations) await navigate('dashboard');
   } catch (err) {
     toast(err.message, true);

@@ -60,7 +60,7 @@
     const s = SUPPLIES_DATA.summary || {};
     host.innerHTML = `
       <div class="card insumos-stat">
-        <div class="insumos-stat-ic ic-amber"><i class="ph-bold ph-cubes"></i></div>
+        <div class="insumos-stat-ic ic-amber"><i class="ph-bold ph-cube"></i></div>
         <div><small>Insumos activos</small><strong>${Number(s.active || 0)}</strong><span>${Number(s.total || 0)} registrados</span></div>
       </div>
       <div class="card insumos-stat ${Number(s.lowStock || 0) > 0 ? 'is-alert' : ''}">
@@ -91,14 +91,18 @@
     }
 
     tbody.innerHTML = rows.map((row) => {
-      const stockClass = !row.active ? 'muted' : row.globalStock <= 0 ? 'empty' : row.isLowStock ? 'low' : 'ok';
-      const branchHint = (row.locations || [])
-        .filter((loc) => loc.active || loc.quantity !== 0)
-        .map((loc) => `${loc.branchName}: ${fmtQty(loc.quantity)}`)
-        .join(' · ');
+      const stockClass = !row.active ? 'is-muted' : row.globalStock <= 0 ? 'is-empty' : row.isLowStock ? 'is-low' : 'is-ok';
+      const visibleLocs = (row.locations || []).filter((loc) => loc.active || loc.quantity !== 0);
+      const branchHint = visibleLocs.map((loc) => `${loc.branchName}: ${fmtQty(loc.quantity)}`).join(' · ');
+      const branchChipsHtml = visibleLocs.length
+        ? `<div class="insumo-branch-chips">${visibleLocs.map((loc) => {
+            const neg = Number(loc.quantity || 0) < 0 ? ' is-neg' : '';
+            return `<span class="insumo-branch-chip${neg}">${esc(loc.branchName)}: <b>${fmtQty(loc.quantity)}</b></span>`;
+          }).join('')}</div>`
+        : '';
       const usedTitle = (row.usedInProducts || []).map((p) => `${p.productName} (${fmtQty(p.quantity)} ${unitLabel(row.stockUnit)})`).join('\n');
       return `<tr data-supply-id="${row.id}" class="${row.active ? '' : 'is-inactive'}">
-        <td>
+        <td class="insumo-col-name">
           <div class="insumo-name-cell">
             <b>${esc(row.name)}</b>
             <div class="insumo-meta-line">
@@ -108,24 +112,28 @@
             ${row.description ? `<small class="insumo-desc">${esc(row.description)}</small>` : ''}
           </div>
         </td>
-        <td><span class="inv-unit">${esc(unitLabel(row.stockUnit))}</span></td>
-        <td class="num"><b>${fmtCost(row.unitCost)}</b></td>
-        <td class="num" title="${esc(branchHint)}">
-          <span class="insumo-stock-pill ${stockClass}">${fmtQty(row.globalStock)} ${esc(unitLabel(row.stockUnit))}</span>
-          ${branchHint ? `<small class="insumo-branch-sub">${esc(branchHint)}</small>` : ''}
+        <td class="insumo-col-unit"><span class="inv-unit">${esc(unitLabel(row.stockUnit))}</span></td>
+        <td class="num insumo-col-cost"><b>${fmtCost(row.unitCost)}</b></td>
+        <td class="insumo-col-stock" title="${esc(branchHint)}">
+          <div class="insumo-stock-box">
+            <span class="insumo-stock-pill ${stockClass}">${fmtQty(row.globalStock)} ${esc(unitLabel(row.stockUnit))}</span>
+            ${branchChipsHtml}
+          </div>
         </td>
-        <td class="num">${row.minStock > 0 ? `${fmtQty(row.minStock)} ${esc(unitLabel(row.stockUnit))}` : '—'}</td>
-        <td class="num"><b>${fmtMoney(row.stockValue)}</b></td>
-        <td>
+        <td class="num insumo-col-min">${row.minStock > 0 ? `${fmtQty(row.minStock)} ${esc(unitLabel(row.stockUnit))}` : '—'}</td>
+        <td class="num insumo-col-val"><b>${fmtMoney(row.stockValue)}</b></td>
+        <td class="insumo-col-recipes">
           ${row.usedInCount > 0
             ? `<span class="insumo-recipe-pill" title="${esc(usedTitle)}"><i class="ph-bold ph-link"></i> ${row.usedInCount} producto${row.usedInCount === 1 ? '' : 's'}</span>`
             : '<span class="insumo-unused">Sin vincular</span>'}
         </td>
-        <td class="insumo-actions-cell">
-          <button type="button" class="btn btn-ghost btn-sm supply-kardex-btn" data-id="${row.id}" title="Ver ficha contable y Kardex de costo promedio"><i class="ph-bold ph-chart-line-up"></i> Kardex</button>
-          <button type="button" class="btn btn-ghost btn-sm supply-entry-btn" data-id="${row.id}" title="Registrar entrada de stock"><i class="ph-bold ph-arrow-fat-line-down"></i> Entrada</button>
-          <button type="button" class="btn btn-ghost btn-sm supply-edit-btn" data-id="${row.id}" title="Editar insumo"><i class="ph-bold ph-pencil-simple"></i></button>
-          <button type="button" class="btn btn-danger btn-sm supply-del-btn" data-id="${row.id}" title="Eliminar insumo"><i class="ph-bold ph-trash"></i></button>
+        <td class="insumo-col-actions">
+          <div class="insumo-actions-row">
+            <button type="button" class="btn btn-ghost btn-sm supply-kardex-btn" data-id="${row.id}" title="Ver ficha contable y Kardex de costo promedio"><i class="ph-bold ph-chart-line-up"></i> Kardex</button>
+            <button type="button" class="btn btn-ghost btn-sm supply-entry-btn" data-id="${row.id}" title="Registrar entrada de stock"><i class="ph-bold ph-arrow-fat-line-down"></i> Entrada</button>
+            <button type="button" class="btn btn-ghost btn-sm supply-edit-btn" data-id="${row.id}" title="Editar insumo"><i class="ph-bold ph-pencil-simple"></i></button>
+            <button type="button" class="btn btn-danger btn-sm supply-del-btn" data-id="${row.id}" title="Eliminar insumo"><i class="ph-bold ph-trash"></i></button>
+          </div>
         </td>
       </tr>`;
     }).join('');
@@ -267,24 +275,24 @@
     }
   }
 
-  function openSupplyModal(supply = null, { onCreated = null } = {}) {
+  function openSupplyModal(supply = null, { onCreated = null, prefillName = '' } = {}) {
     if (!SUPPLIES_DATA.units?.length) {
-      loadInsumos().then(() => fillSupplyModal(supply, onCreated));
+      loadInsumos().then(() => fillSupplyModal(supply, onCreated, prefillName));
     } else {
-      fillSupplyModal(supply, onCreated);
+      fillSupplyModal(supply, onCreated, prefillName);
     }
   }
 
   let SUPPLY_ON_CREATED_CB = null;
 
-  function fillSupplyModal(supply, onCreated) {
+  function fillSupplyModal(supply, onCreated, prefillName = '') {
     SUPPLY_ON_CREATED_CB = typeof onCreated === 'function' ? onCreated : null;
     populateSupplySelects(supply ? supply.supplyCategory : 'Congelados');
     $('#supplyModalTitle').innerHTML = supply
       ? '<i class="ph-bold ph-pencil-simple"></i> Editar insumo'
       : '<i class="ph-bold ph-plus-circle"></i> Nuevo insumo';
     $('#supplyId').value = supply ? String(supply.id) : '';
-    $('#supplyName').value = supply ? supply.name : '';
+    $('#supplyName').value = supply ? supply.name : String(prefillName || '');
     $('#supplyCategory').value = supply ? supply.supplyCategory : 'Congelados';
     syncSupplyCategoryCustomField();
     $('#supplyUnit').value = supply ? supply.stockUnit : 'pcs';
@@ -437,6 +445,20 @@
       <div class="recipe-kpi ${tone}"><span>Utilidad</span><strong>${fmtMoney(profit)}</strong></div>
       <div class="recipe-kpi ${tone}"><span>Margen</span><strong>${margin.toFixed(1)}%</strong></div>
     `;
+    const alertBox = $('#prodRecipeGuardrailBox');
+    if (alertBox) {
+      const warnings = [];
+      if (CURRENT_PROD_RECIPE.length && salePrice > 0.05 && totalCost > salePrice) {
+        warnings.push(`⚠ El costo de receta (${fmtCost(totalCost)}) supera el precio de venta (${fmtMoney(salePrice)}). Revisa las cantidades o unidades (kg vs g).`);
+      }
+      for (const item of CURRENT_PROD_RECIPE) {
+        if ((item.unit === 'kg' || item.unit === 'L') && Number(item.quantity || 0) > 5) {
+          warnings.push(`⚠ ${item.componentName}: ${fmtQty(item.quantity)} ${item.unit} parece muy alto por 1 unidad vendida.`);
+        }
+      }
+      alertBox.hidden = !warnings.length;
+      alertBox.innerHTML = warnings.map((w) => `<div>${esc(w)}</div>`).join('');
+    }
   }
 
   function renderProductRecipeList() {
@@ -449,7 +471,7 @@
 
     if (!CURRENT_PROD_RECIPE.length) {
       host.innerHTML = `<div class="recipe-empty-box">
-        <i class="ph-bold ph-cubes"></i>
+        <i class="ph-bold ph-cube"></i>
         <div>
           <b>Sin insumos ni componentes vinculados</b>
           <span>Al vender este producto se descontará directamente de su propio inventario. Agrega insumos o productos arriba si es un platillo armado o combo (ej. 2 platos chicos + pollo + papas + 1 Coca 1L).</span>
@@ -534,6 +556,29 @@
   async function saveProductRecipeFromModal(productId) {
     const pid = Number(productId);
     if (!pid) return null;
+    // If user selected a component & qty in the add bar without clicking "+ Agregar", include it automatically
+    const pendingCompId = Number($('#prodRecipeComponentSelect')?.value || 0);
+    const pendingQty = Number($('#prodRecipeQtyInput')?.value || 0);
+    if (pendingCompId > 0 && Number.isFinite(pendingQty) && pendingQty > 0 && pendingCompId !== pid) {
+      const comp = RECIPE_COMPONENTS_CATALOG.find((c) => Number(c.id) === pendingCompId);
+      if (comp) {
+        const existing = CURRENT_PROD_RECIPE.find((item) => Number(item.componentId) === pendingCompId);
+        if (existing) existing.quantity = Number((Number(existing.quantity || 0) + pendingQty).toFixed(4));
+        else {
+          CURRENT_PROD_RECIPE.push({
+            componentId: comp.id,
+            componentName: comp.name,
+            itemType: comp.itemType,
+            unit: comp.unit,
+            quantity: Number(pendingQty.toFixed(4)),
+            unitCost: comp.unitCost,
+            globalStock: comp.globalStock,
+            notes: '',
+          });
+        }
+        RECIPE_DIRTY = true;
+      }
+    }
     // Always persist when user modified recipe OR when creating a new product with recipe items
     if (!RECIPE_DIRTY && !CURRENT_PROD_RECIPE.length) return null;
     const validItems = CURRENT_PROD_RECIPE
@@ -615,6 +660,24 @@
     });
   });
 
+  $('#prodRecipeOpenBulkBtn')?.addEventListener('click', () => {
+    if (typeof window.openRecipeBulkModal === 'function') {
+      window.openRecipeBulkModal('auto');
+    }
+  });
+
+  window.refreshOpenProdModalRecipe = async function refreshOpenProdModalRecipe() {
+    if (!$('#prodModal')?.classList.contains('show') || !RECIPE_MODAL_PRODUCT_ID) return;
+    try {
+      const detail = await api(`/api/products/${RECIPE_MODAL_PRODUCT_ID}/recipe`);
+      CURRENT_PROD_RECIPE = Array.isArray(detail?.items) ? detail.items.map((item) => ({ ...item })) : [];
+      RECIPE_DIRTY = false;
+      renderProductRecipeList();
+    } catch {}
+  };
+
+  window.openSupplyModal = openSupplyModal;
+
   /* ===== Modal Ficha Contable y Kardex de Costo (CPP) ===== */
   let COST_BREAKDOWN_HISTORY = [];
 
@@ -622,7 +685,7 @@
     const map = {
       purchase: { label: 'Compra', cls: 'src-purchase', icon: 'ph-shopping-bag-open' },
       inventory_entry: { label: 'Entrada almacén', cls: 'src-entry', icon: 'ph-arrow-fat-line-down' },
-      recipe_recalc: { label: 'Receta', cls: 'src-recipe', icon: 'ph-cubes' },
+      recipe_recalc: { label: 'Receta', cls: 'src-recipe', icon: 'ph-cube' },
       supply_edit: { label: 'Edición insumo', cls: 'src-manual', icon: 'ph-pencil-simple' },
       manual_edit: { label: 'Edición manual', cls: 'src-manual', icon: 'ph-pencil-simple' },
       initial: { label: 'Costo inicial', cls: 'src-initial', icon: 'ph-flag' },
@@ -676,7 +739,7 @@
     const recipeHtml = p.hasRecipe
       ? `<div class="cb-section">
           <div class="cb-section-head">
-            <h4><i class="ph-bold ph-cubes"></i> Desglose contable de receta (Escandallo)</h4>
+            <h4><i class="ph-bold ph-cube"></i> Desglose contable de receta (Escandallo)</h4>
             <span>Haz clic en <b>Kardex</b> en cualquier insumo para ver sus compras y promedio</span>
           </div>
           <div class="table-wrap">

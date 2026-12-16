@@ -79,7 +79,7 @@ test('bloquea cambios de productos facturados y conserva datos de entrega del cr
 
 test('reporta el crédito al cobrarlo y bloquea facturación mientras esté pendiente', () => {
   assert.match(sales, /COALESCE\(o\.credit_paid_at, o\.created_at\) AS financial_at/);
-  assert.match(dashboard, /COALESCE\(payment_status, 'paid'\) = 'paid'/);
+  assert.match(dashboard, /COALESCE\((?:o\.)?payment_status, 'paid'\) = 'paid'/);
   assert.match(invoicing, /Liquida las ventas a crédito antes de facturarlas/);
   assert.match(invoicing, /La venta a crédito debe liquidarse antes de facturar/);
   assert.match(app, /row\.payment_status !== 'pending'/);

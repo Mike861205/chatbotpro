@@ -1,11 +1,32 @@
 const fs = require('node:fs');
 const express = require('express');
-const { requireAuth } = require('../middleware/auth');
+const { requireAuth, requireModules } = require('../middleware/auth');
+const { createRateLimiter } = require('../middleware/security');
 const { signQzRequest } = require('../utils/qzSigning');
+const { requestTicketPrint } = require('../utils/ticketPrints');
 
 const router = express.Router();
+const reprintPinLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 30, message: 'Demasiados intentos. Espera unos minutos.' });
 
 router.use(requireAuth);
+
+// Toda impresión de ticket, comanda o ronda pasa por aquí antes de salir.
+router.post(
+  '/tickets',
+  requireModules('pos', 'pedidos', 'ventas', 'cortes', 'cancelaciones'),
+  // Sólo los intentos con NIP consumen el límite; imprimir normal nunca se frena.
+  (req, res, next) => (req.body?.pin ? reprintPinLimiter(req, res, next) : next()),
+  async (req, res, next) => {
+    try {
+      res.json({ ok: true, ...(await requestTicketPrint(req.tdb, req.user, req.body || {})) });
+    } catch (error) {
+      if ([400, 403, 404, 409].includes(error.statusCode)) {
+        return res.status(error.statusCode).json({ error: error.message, code: error.code, ...(error.details || {}) });
+      }
+      next(error);
+    }
+  }
+);
 
 function configuredPem(valueName, pathName) {
   const inlineValue = String(process.env[valueName] || '').replace(/\\n/g, '\n').trim();

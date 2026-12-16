@@ -1,4 +1,8 @@
 const express = require('express');
+const OpenAI = require('openai');
+const config = require('../config');
+const { getSuperAdminSetting } = require('../db');
+const { decrypt } = require('../utils/crypto');
 const { requireAuth, requireOwner, requireModules } = require('../middleware/auth');
 const { ensureCostingSchema, money, preciseCost, recordCostLedgerEntry } = require('../utils/costing');
 const { ensurePurchasingSchema, writePurchaseAudit } = require('../utils/purchasing');
@@ -11,8 +15,17 @@ const {
   normalizeSupplyCategory,
   productDisplayUnit,
   ensureSupplyRecipeSchema,
+  loadRecipeGraph,
+  detectRecipeCycle,
+  listRecipeSummaries,
+  saveProductRecipe,
   recalculateAffectedRecipeCosts,
 } = require('../utils/recipes');
+const {
+  buildComponentIndex,
+  evaluateRecipeGuardrails,
+  suggestRecipesForCatalog,
+} = require('../utils/recipeAutoLink');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -196,6 +209,537 @@ router.get('/components', async (req, res, next) => {
       }),
     });
   } catch (error) {
+    next(error);
+  }
+});
+
+async function loadRecipeWorkbenchContext(t) {
+  const [finishedRows, componentRows, categories, stocks, recipeGraph, recipeSummaries] = await Promise.all([
+    t.all(
+      `SELECT p.id, p.name, COALESCE(p.description, '') AS description, p.category_id,
+              COALESCE(c.name, 'Sin categoría') AS category_name,
+              COALESCE(p.price, 0)::float AS price,
+              COALESCE(p.unit_cost, 0)::float AS unit_cost,
+              p.active, p.pos_active, COALESCE(p.stock_unit, 'pcs') AS stock_unit, p.grocery_unit
+       FROM {s}.products p
+       LEFT JOIN {s}.categories c ON c.id = p.category_id
+       WHERE COALESCE(p.item_type, 'product') = 'product'
+         AND (p.active = 1 OR p.pos_active = 1)
+       ORDER BY COALESCE(c.name, 'Sin categoría') ASC, p.name ASC`
+    ),
+    t.all(
+      `SELECT p.id, p.name, COALESCE(p.item_type, 'product') AS item_type,
+              COALESCE(p.supply_category, '') AS supply_category,
+              COALESCE(p.stock_unit, 'pcs') AS stock_unit,
+              p.grocery_unit,
+              COALESCE(p.unit_cost, 0)::float AS unit_cost,
+              COALESCE(p.price, 0)::float AS price,
+              COALESCE(c.name, 'Sin categoría') AS category_name
+       FROM {s}.products p
+       LEFT JOIN {s}.categories c ON c.id = p.category_id
+       WHERE ((COALESCE(p.item_type, 'product') = 'supply' AND COALESCE(p.supply_active, 1) = 1)
+           OR (COALESCE(p.item_type, 'product') = 'product' AND (p.active = 1 OR p.pos_active = 1)))
+       ORDER BY CASE WHEN COALESCE(p.item_type, 'product') = 'supply' THEN 0 ELSE 1 END, p.name ASC`
+    ),
+    t.all('SELECT id, name FROM {s}.categories ORDER BY sort ASC, name ASC'),
+    t.all('SELECT product_id, COALESCE(SUM(quantity), 0)::float AS quantity FROM {s}.branch_inventory GROUP BY product_id'),
+    loadRecipeGraph(t),
+    listRecipeSummaries(t),
+  ]);
+
+  const stockMap = new Map(stocks.map((row) => [Number(row.product_id), n(row.quantity)]));
+  const components = componentRows.map((row) => {
+    const id = Number(row.id);
+    const itemType = row.item_type === 'supply' ? 'supply' : 'product';
+    return {
+      id,
+      name: row.name,
+      itemType,
+      supplyCategory: row.supply_category || '',
+      categoryName: itemType === 'supply' ? normalizeSupplyCategory(row.supply_category) : row.category_name,
+      unit: productDisplayUnit(row),
+      unitCost: preciseCost(row.unit_cost),
+      salePrice: money(row.price),
+      globalStock: n(stockMap.get(id) || 0),
+      hasRecipe: recipeSummaries.has(id) && recipeSummaries.get(id).count > 0,
+    };
+  });
+  const componentMap = new Map(components.map((c) => [c.id, c]));
+
+  const products = finishedRows.map((row) => {
+    const id = Number(row.id);
+    const summary = recipeSummaries.get(id) || { count: 0, recipeCost: 0, items: [] };
+    const hasRecipe = summary.count > 0;
+    const guardrails = evaluateRecipeGuardrails({
+      product: { id, name: row.name, price: row.price },
+      draftItems: summary.items,
+      componentMap,
+      recipeGraph,
+    });
+    return {
+      id,
+      name: row.name,
+      description: row.description || '',
+      categoryId: row.category_id ? Number(row.category_id) : null,
+      categoryName: row.category_name || 'Sin categoría',
+      price: money(row.price),
+      unitCost: preciseCost(row.unit_cost),
+      recipeCost: hasRecipe ? summary.recipeCost : 0,
+      hasRecipe,
+      recipeCount: summary.count,
+      recipeItems: summary.items,
+      expandedDeductions: guardrails.expandedDeductions,
+      alerts: guardrails.alerts,
+      margin: guardrails.margin,
+      marginPercent: guardrails.marginPercent,
+      globalStock: n(stockMap.get(id) || 0),
+    };
+  });
+
+  return {
+    products,
+    components,
+    componentMap,
+    categories: categories.map((c) => ({ id: Number(c.id), name: c.name })),
+    recipeGraph,
+  };
+}
+
+async function getRecipeAiClient() {
+  const [modelRaw, baseUrlRaw, keyEnc] = await Promise.all([
+    getSuperAdminSetting('openai_model', 'gpt-4o-mini'),
+    getSuperAdminSetting('openai_base_url', ''),
+    getSuperAdminSetting('openai_api_key_enc', ''),
+  ]);
+  const key = (keyEnc ? decrypt(keyEnc) : '') || config.OPENAI_API_KEY || '';
+  if (!key) return null;
+  const model = String(modelRaw || 'gpt-4o-mini').trim() || 'gpt-4o-mini';
+  const baseUrl = String(baseUrlRaw || '').trim();
+  const client = new OpenAI(baseUrl ? { apiKey: key, baseURL: baseUrl } : { apiKey: key });
+  return { client, model };
+}
+
+async function enrichSuggestionsWithAi(suggestions, productsById, components, componentMap, recipeGraph) {
+  // Send ALL target products (up to 35) to AI so even partial 1-ingredient rule matches (like "Combo Burger" -> only meat) get completed!
+  const targets = suggestions.slice(0, 35);
+  if (!targets.length) return { usedAi: false, aiNote: 'No hay productos en el filtro actual para analizar.' };
+
+  const runtime = await getRecipeAiClient();
+  if (!runtime) {
+    return { usedAi: false, aiNote: 'Motor inteligente de reglas aplicado (configura OpenAI en SuperAdmin para activar enriquecimiento por IA).' };
+  }
+
+  const catalogComponents = components.slice(0, 180).map((c) => ({
+    id: c.id,
+    name: c.name,
+    type: c.itemType,
+    unit: c.unit,
+    hasRecipe: c.hasRecipe,
+  }));
+  const targetPayload = targets.map((t) => {
+    const prod = productsById.get(t.productId);
+    return {
+      productId: t.productId,
+      name: t.productName,
+      description: prod?.description || '',
+      category: t.categoryName,
+      price: t.salePrice,
+      ruleDraft: (t.items || []).map((i) => ({ componentId: i.componentId, name: i.componentName, quantity: i.quantity, unit: i.unit })),
+    };
+  });
+
+  try {
+    const response = await runtime.client.chat.completions.create({
+      model: runtime.model,
+      temperature: 0.1,
+      response_format: { type: 'json_object' },
+      messages: [
+        {
+          role: 'system',
+          content: [
+            'Eres un experto en costeo e inventarios de restaurantes y comercios.',
+            'Tu tarea es mapear productos terminados a los componentes REALES (insumos o productos base) provistos en `components`.',
+            'REGLAS ESTRICTAS:',
+            '1) SOLO usa `componentId` existentes en `components`. Nunca inventes IDs ni incluyas el mismo `productId`.',
+            '2) Si existe un producto base (especialmente con hasRecipe=true) que coincide con el combo (ej. "2 PAPAS CON POLLO MEDIANO + COCA 1L" -> 2x "Papas con pollo mediano" + 1x "Coca 1L"), prefiere el producto base en lugar de desglosar sus ingredientes.',
+            '3) En promociones AxB (ej. 3x2, 2x1), la cantidad a descontar es el PRIMER número (ej. 3x2 -> quantity=3).',
+            '4) Para insumos por peso/volumen (kg, g, L, ml), marca `needsQtyReview: true` y sugiere una porción realista en esa unidad.',
+            '5) Si falta un componente que no existe en `components`, pon su nombre en `missingComponents`.',
+            'Responde SOLO JSON válido: {"suggestions":[{"productId":1,"items":[{"componentId":2,"quantity":2,"reason":"...","needsQtyReview":false}],"missingComponents":[]}]}',
+          ].join('\n'),
+        },
+        {
+          role: 'user',
+          content: JSON.stringify({ components: catalogComponents, products: targetPayload }),
+        },
+      ],
+    });
+    const rawContent = response?.choices?.[0]?.message?.content || '{}';
+    const parsed = JSON.parse(rawContent);
+    const aiRows = Array.isArray(parsed?.suggestions) ? parsed.suggestions : [];
+    const aiByPid = new Map(aiRows.map((row) => [Number(row.productId), row]));
+
+    let enrichedCount = 0;
+    for (const s of suggestions) {
+      const aiRow = aiByPid.get(Number(s.productId));
+      if (!aiRow || !Array.isArray(aiRow.items)) continue;
+      const validItems = [];
+      const seen = new Set();
+      for (const item of aiRow.items) {
+        const cid = Number(item?.componentId || 0);
+        const qty = n(item?.quantity || 0);
+        const comp = componentMap.get(cid);
+        if (!comp || cid === s.productId || qty <= 0 || seen.has(cid)) continue;
+        if (detectRecipeCycle(recipeGraph, s.productId, [...validItems, { componentId: cid, quantity: qty }])) continue;
+        seen.add(cid);
+        validItems.push({
+          componentId: cid,
+          componentName: comp.name,
+          itemType: comp.itemType,
+          unit: comp.unit,
+          unitCost: comp.unitCost,
+          quantity: qty,
+          reason: String(item?.reason || 'Sugerido por IA').slice(0, 120),
+          needsQtyReview: Boolean(item?.needsQtyReview || ['kg', 'g', 'L', 'ml'].includes(comp.unit)),
+        });
+      }
+      if (!validItems.length && s.items.length) continue;
+      const missing = Array.isArray(aiRow.missingComponents)
+        ? aiRow.missingComponents.map((m) => String(m || '').trim()).filter(Boolean).slice(0, 8)
+        : s.missingComponents;
+      const prod = productsById.get(s.productId);
+      const guardrails = evaluateRecipeGuardrails({
+        product: prod || { id: s.productId, name: s.productName, price: s.salePrice },
+        draftItems: validItems,
+        componentMap,
+        recipeGraph,
+      });
+      s.items = validItems;
+      s.missingComponents = missing;
+      s.source = 'ai';
+      Object.assign(s, guardrails);
+      s.confidence = !validItems.length
+        ? 'missing'
+        : (missing.length > 0 || validItems.some((i) => i.needsQtyReview) || guardrails.alerts.some((a) => a.severity === 'error'))
+          ? 'review'
+          : 'high';
+      enrichedCount += 1;
+    }
+    return { usedAi: true, aiNote: `IA + reglas completado (${enrichedCount} producto${enrichedCount === 1 ? '' : 's'} enriquecidos con ${runtime.model}).` };
+  } catch (err) {
+    return { usedAi: false, aiNote: `Reglas aplicadas (IA no disponible en este momento: ${err.message || 'error de conexión'}).` };
+  }
+}
+
+router.get('/recipes/overview', async (req, res, next) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    const ctx = await loadRecipeWorkbenchContext(req.tdb);
+    const totalProducts = ctx.products.length;
+    const withRecipe = ctx.products.filter((p) => p.hasRecipe).length;
+    const withoutRecipe = totalProducts - withRecipe;
+    const alertsCount = ctx.products.filter((p) => p.alerts.some((a) => a.severity === 'error')).length;
+    res.json({
+      coverage: {
+        totalProducts,
+        withRecipe,
+        withoutRecipe,
+        coveragePercent: totalProducts > 0 ? Number(((withRecipe / totalProducts) * 100).toFixed(1)) : 0,
+        alertsCount,
+      },
+      categories: ctx.categories,
+      components: ctx.components,
+      products: ctx.products,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/recipes/auto-suggest', async (req, res, next) => {
+  try {
+    const onlyWithoutRecipe = req.body?.onlyWithoutRecipe !== false;
+    const categoryId = req.body?.categoryId ? Number(req.body.categoryId) : 0;
+    const requestedIds = Array.isArray(req.body?.productIds)
+      ? new Set(req.body.productIds.map(Number).filter((id) => Number.isInteger(id) && id > 0))
+      : null;
+    const useAi = Boolean(req.body?.useAi);
+    const reanalyzeExisting = Boolean(req.body?.reanalyzeExisting);
+
+    const ctx = await loadRecipeWorkbenchContext(req.tdb);
+    let targetProducts = ctx.products;
+    if (requestedIds && requestedIds.size) {
+      targetProducts = targetProducts.filter((p) => requestedIds.has(p.id));
+    } else {
+      if (onlyWithoutRecipe) targetProducts = targetProducts.filter((p) => !p.hasRecipe);
+      if (categoryId > 0) targetProducts = targetProducts.filter((p) => p.categoryId === categoryId);
+    }
+
+    const existingSaved = [];
+    const needsAutoSuggest = [];
+    for (const p of targetProducts) {
+      if (!reanalyzeExisting && p.hasRecipe && Array.isArray(p.recipeItems) && p.recipeItems.length > 0) {
+        existingSaved.push(p);
+      } else {
+        needsAutoSuggest.push(p);
+      }
+    }
+
+    const generated = suggestRecipesForCatalog(needsAutoSuggest, ctx.components, ctx.recipeGraph);
+    let aiMeta = { usedAi: false, aiNote: reanalyzeExisting ? 'Motor inteligente de reglas aplicado (listo para guardar o sustituir).' : 'Recetas actuales cargadas.' };
+    if (useAi && generated.length) {
+      const productsById = new Map(ctx.products.map((p) => [p.id, p]));
+      aiMeta = await enrichSuggestionsWithAi(generated, productsById, ctx.components, ctx.componentMap, ctx.recipeGraph);
+    } else if (!reanalyzeExisting && !existingSaved.length) {
+      aiMeta = { usedAi: false, aiNote: 'Motor inteligente de reglas aplicado.' };
+    }
+
+    // Annotate re-analyzed products that already had an existing recipe so UI shows they will replace the previous recipe
+    const prodMapAll = new Map(ctx.products.map((p) => [p.id, p]));
+    for (const row of generated) {
+      const orig = prodMapAll.get(row.productId);
+      if (orig?.hasRecipe) {
+        row.hasExistingRecipe = true;
+        row.replacesExisting = true;
+        row.previousCount = orig.recipeCount || orig.recipeItems?.length || 0;
+      }
+    }
+
+    const savedRows = existingSaved.map((p) => {
+      const items = p.recipeItems.map((it) => {
+        const comp = ctx.componentMap.get(Number(it.componentId));
+        return {
+          componentId: Number(it.componentId),
+          componentName: it.componentName || comp?.name || `#${it.componentId}`,
+          itemType: it.itemType || comp?.itemType || 'product',
+          unit: it.unit || comp?.unit || 'pcs',
+          unitCost: comp ? comp.unitCost : it.unitCost,
+          quantity: n(it.quantity),
+          reason: it.notes || 'Guardado en receta',
+          needsQtyReview: false,
+          saved: true,
+        };
+      });
+      const guardrails = evaluateRecipeGuardrails({
+        product: p,
+        draftItems: items,
+        componentMap: ctx.componentMap,
+        recipeGraph: ctx.recipeGraph,
+      });
+      return {
+        productId: p.id,
+        productName: p.name,
+        categoryId: p.categoryId,
+        categoryName: p.categoryName,
+        hasExistingRecipe: true,
+        confidence: guardrails.alerts.some((a) => a.severity === 'error') ? 'review' : 'saved',
+        items,
+        missingComponents: [],
+        source: 'saved',
+        ...guardrails,
+      };
+    });
+
+    const byPid = new Map([
+      ...savedRows.map((r) => [r.productId, r]),
+      ...generated.map((r) => [r.productId, r]),
+    ]);
+    const suggestions = targetProducts.map((p) => byPid.get(p.id)).filter(Boolean);
+
+    res.json({
+      ...aiMeta,
+      stats: {
+        analyzed: suggestions.length,
+        saved: suggestions.filter((s) => s.confidence === 'saved').length,
+        high: suggestions.filter((s) => s.confidence === 'high').length,
+        review: suggestions.filter((s) => s.confidence === 'review').length,
+        missing: suggestions.filter((s) => s.confidence === 'missing').length,
+      },
+      suggestions,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/recipes/bulk-save', async (req, res, next) => {
+  try {
+    const recipes = Array.isArray(req.body?.recipes) ? req.body.recipes : [];
+    if (!recipes.length) return res.status(400).json({ error: 'Envía al menos una receta para guardar' });
+    if (recipes.length > 200) return res.status(400).json({ error: 'Máximo 200 recetas por lote' });
+
+    const result = await req.tdb.tx(async (tx) => {
+      // Order base products before combos that reference products in the same batch
+      const batchByPid = new Map();
+      for (const entry of recipes) {
+        const pid = Number(entry?.productId ?? entry?.product_id ?? 0);
+        if (!Number.isInteger(pid) || pid <= 0) {
+          throw Object.assign(new Error('productId inválido en lote de recetas'), { statusCode: 400 });
+        }
+        batchByPid.set(pid, Array.isArray(entry.items) ? entry.items : []);
+      }
+
+      // Topological sort within batch so base products update before combos referencing them
+      const orderedPids = [];
+      const visited = new Set();
+      const visiting = new Set();
+      const visit = (pid) => {
+        if (visited.has(pid)) return;
+        if (visiting.has(pid)) {
+          throw Object.assign(new Error('Se detectó una referencia circular dentro del lote de recetas'), { statusCode: 400 });
+        }
+        visiting.add(pid);
+        for (const item of batchByPid.get(pid) || []) {
+          const cid = Number(item?.componentId ?? item?.component_id ?? 0);
+          if (batchByPid.has(cid)) visit(cid);
+        }
+        visiting.delete(pid);
+        visited.add(pid);
+        orderedPids.push(pid);
+      };
+      for (const pid of batchByPid.keys()) visit(pid);
+
+      const saved = [];
+      const updatedCostIds = new Set();
+      for (const pid of orderedPids) {
+        const { details, affectedProducts } = await saveProductRecipe(
+          tx,
+          pid,
+          batchByPid.get(pid),
+          req.user?.username || 'admin'
+        );
+        saved.push(details);
+        for (const row of affectedProducts || []) updatedCostIds.add(Number(row.productId));
+      }
+
+      return { savedCount: saved.length, updatedCostsCount: updatedCostIds.size, saved };
+    });
+
+    res.json({ ok: true, ...result });
+  } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json({ error: error.message });
+    next(error);
+  }
+});
+
+router.post('/recipes/bulk-add-component', async (req, res, next) => {
+  try {
+    const productIds = [...new Set((Array.isArray(req.body?.productIds) ? req.body.productIds : [])
+      .map(Number)
+      .filter((id) => Number.isInteger(id) && id > 0))];
+    const items = Array.isArray(req.body?.items) ? req.body.items : [];
+    const mode = req.body?.mode === 'replace_component' ? 'replace_component' : 'add';
+
+    if (!productIds.length) return res.status(400).json({ error: 'Selecciona al menos un producto' });
+    if (!items.length) return res.status(400).json({ error: 'Agrega al menos un insumo o producto' });
+
+    const cleanAdd = [];
+    for (const row of items) {
+      const componentId = Number(row?.componentId ?? row?.component_id ?? 0);
+      const quantity = n(row?.quantity ?? row?.qty ?? 0);
+      const notes = String(row?.notes || '').trim().slice(0, 160);
+      if (!Number.isInteger(componentId) || componentId <= 0) {
+        return res.status(400).json({ error: 'Componente inválido' });
+      }
+      if (quantity <= 0 || quantity > 999999) {
+        return res.status(400).json({ error: 'La cantidad debe ser mayor a cero' });
+      }
+      cleanAdd.push({ componentId, quantity, notes });
+    }
+
+    const result = await req.tdb.tx(async (tx) => {
+      const summaries = await listRecipeSummaries(tx, productIds);
+      const saved = [];
+      for (const pid of productIds) {
+        const current = summaries.get(pid)?.items || [];
+        const merged = new Map(current.map((it) => [Number(it.componentId), {
+          componentId: Number(it.componentId),
+          quantity: n(it.quantity),
+          notes: it.notes || '',
+        }]));
+        for (const add of cleanAdd) {
+          if (add.componentId === pid) continue;
+          const existing = merged.get(add.componentId);
+          if (existing) {
+            existing.quantity = mode === 'replace_component' ? add.quantity : n(existing.quantity + add.quantity);
+            if (add.notes) existing.notes = add.notes;
+          } else {
+            merged.set(add.componentId, { ...add });
+          }
+        }
+        const { details } = await saveProductRecipe(tx, pid, [...merged.values()], req.user?.username || 'admin');
+        saved.push(details);
+      }
+      return { updatedCount: saved.length, saved };
+    });
+
+    res.json({ ok: true, ...result });
+  } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json({ error: error.message });
+    next(error);
+  }
+});
+
+router.post('/recipes/clone', async (req, res, next) => {
+  try {
+    const sourceProductId = Number(req.body?.sourceProductId || 0);
+    const targetProductIds = [...new Set((Array.isArray(req.body?.targetProductIds) ? req.body.targetProductIds : [])
+      .map(Number)
+      .filter((id) => Number.isInteger(id) && id > 0 && id !== sourceProductId))];
+    const multiplier = n(req.body?.multiplier ?? 1);
+    const mode = req.body?.mode === 'merge' ? 'merge' : 'replace';
+    const extraItems = Array.isArray(req.body?.extraItems) ? req.body.extraItems : [];
+
+    if (!Number.isInteger(sourceProductId) || sourceProductId <= 0) {
+      return res.status(400).json({ error: 'Selecciona el producto origen con receta' });
+    }
+    if (!targetProductIds.length) {
+      return res.status(400).json({ error: 'Selecciona al menos un producto destino' });
+    }
+    if (multiplier <= 0 || multiplier > 100) {
+      return res.status(400).json({ error: 'El multiplicador debe ser mayor a 0 y máximo 100' });
+    }
+
+    const result = await req.tdb.tx(async (tx) => {
+      const summaries = await listRecipeSummaries(tx, [sourceProductId, ...targetProductIds]);
+      const sourceItems = summaries.get(sourceProductId)?.items || [];
+      if (!sourceItems.length) {
+        throw Object.assign(new Error('El producto origen no tiene insumos configurados en su receta'), { statusCode: 400 });
+      }
+
+      const scaledSource = sourceItems.map((it) => ({
+        componentId: Number(it.componentId),
+        quantity: n(it.quantity * multiplier),
+        notes: it.notes || '',
+      }));
+
+      const extras = extraItems
+        .map((row) => ({
+          componentId: Number(row?.componentId ?? row?.component_id ?? 0),
+          quantity: n(row?.quantity ?? row?.qty ?? 0),
+          notes: String(row?.notes || '').trim().slice(0, 160),
+        }))
+        .filter((row) => Number.isInteger(row.componentId) && row.componentId > 0 && row.quantity > 0);
+
+      const saved = [];
+      for (const targetId of targetProductIds) {
+        const baseList = mode === 'merge'
+          ? (summaries.get(targetId)?.items || []).map((it) => ({
+              componentId: Number(it.componentId),
+              quantity: n(it.quantity),
+              notes: it.notes || '',
+            }))
+          : [];
+        const combined = [...baseList, ...scaledSource, ...extras].filter((it) => it.componentId !== targetId);
+        const { details } = await saveProductRecipe(tx, targetId, combined, req.user?.username || 'admin');
+        saved.push(details);
+      }
+      return { clonedCount: saved.length, saved };
+    });
+
+    res.json({ ok: true, ...result });
+  } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json({ error: error.message });
     next(error);
   }
 });

@@ -31,6 +31,7 @@ const { salesRankingRead: readSalesRanking } = require('../utils/salesRanking');
 const router = express.Router();
 const closeApprovalLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 12, message: 'Demasiados intentos. Espera unos minutos.' });
 const movementDeleteLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 12, message: 'Demasiados intentos. Espera unos minutos.' });
+const paymentPinLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 30, message: 'Demasiados intentos. Espera unos minutos.' });
 const closeTokenHash = (token) => crypto.createHash('sha256').update(String(token)).digest('hex');
 const validCloseLink = (req) => /^[a-z0-9-]{3,40}$/.test(req.params.slug) && /^[a-f0-9]{64}$/.test(req.params.token);
 
@@ -109,7 +110,7 @@ const SALES_HISTORY_FILTERS = new Set(['today', 'week', 'month', 'custom']);
 const CHATBOT_IMPORTABLE_STATUSES = new Set(['pendiente', 'confirmado', 'preparando', 'enviado']);
 
 async function getPosPolicy(t) {
-  const keys = ['pos_round_edit_enabled', 'pos_round_edit_require_pin', 'pos_same_day_cancel_enabled', 'pos_cancel_require_pin', 'pos_authorization_pin_hash', 'pos_cashier_cards_json', 'pos_close_require_approval', 'pos_movement_delete_require_pin'];
+  const keys = ['pos_round_edit_enabled', 'pos_round_edit_require_pin', 'pos_same_day_cancel_enabled', 'pos_cancel_require_pin', 'pos_authorization_pin_hash', 'pos_cashier_cards_json', 'pos_close_require_approval', 'pos_movement_delete_require_pin', 'pos_reprint_enabled', 'pos_reprint_require_pin', 'pos_payment_change_require_pin'];
   const rows = await t.all('SELECT key, value FROM {s}.settings WHERE key = ANY($1::text[])', [keys]);
   const values = Object.fromEntries(rows.map((row) => [row.key, row.value]));
   return {
@@ -121,6 +122,9 @@ async function getPosPolicy(t) {
     cashierCards: (() => { try { const cards = JSON.parse(values.pos_cashier_cards_json || 'null'); return Array.isArray(cards) ? cards : null; } catch { return null; } })(),
     closeRequireApproval: values.pos_close_require_approval === '1',
     movementDeleteRequirePin: values.pos_movement_delete_require_pin === '1',
+    reprintEnabled: values.pos_reprint_enabled === '1',
+    reprintRequirePin: values.pos_reprint_require_pin === '1',
+    paymentChangeRequirePin: values.pos_payment_change_require_pin === '1',
   };
 }
 
@@ -1552,6 +1556,9 @@ router.get('/overview', async (req, res, next) => {
         cashierCards: policy.cashierCards,
         closeRequireApproval: policy.closeRequireApproval,
         movementDeleteRequirePin: policy.movementDeleteRequirePin,
+        reprintEnabled: policy.reprintEnabled,
+        reprintRequirePin: policy.reprintRequirePin,
+        paymentChangeRequirePin: policy.paymentChangeRequirePin,
       },
       openSessions: allOpenSessions,
       tables,
@@ -2631,7 +2638,7 @@ router.post('/sales/:id/cancel', async (req, res, next) => {
   }
 });
 
-router.put('/sales/:id/payment', async (req, res, next) => {
+router.put('/sales/:id/payment', (req, res, next) => (req.body?.pin ? paymentPinLimiter(req, res, next) : next()), async (req, res, next) => {
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Venta inválida' });
@@ -2670,6 +2677,9 @@ router.put('/sales/:id/payment', async (req, res, next) => {
     if (paymentMethod === 'credit') return res.status(400).json({ error: 'Selecciona un medio de pago para liquidar el crédito' });
     const amountDue = settlingCredit ? n(Number(sale.total)-Number(sale.sar_credit_adjustment_total || 0)) : n(sale.total);
     const payment = await normalizeTenantPayment(req.tdb, paymentMethod, req.body?.payments || {}, amountDue, req.body?.cashReceived);
+    // Cobrar un crédito no es cambiar un pago ya registrado: no pide autorización.
+    const policy = await getPosPolicy(req.tdb);
+    const authorizedBy = await authorizePosAction(req.tdb, req.body?.pin, !settlingCredit && policy.paymentChangeRequirePin);
     const previousBreakdown = parseJsonObject(sale.payment_breakdown);
     const nextBreakdown = settlingCredit
       ? { ...previousBreakdown, ...payment.breakdown, creditSettledAt: new Date().toISOString(), creditSettledBy: req.user.username }
@@ -2702,7 +2712,7 @@ router.put('/sales/:id/payment', async (req, res, next) => {
     const paymentAuditEvent = {
       eventType: 'sale_payment_edited', orderId: id,
       sessionId: settlingCredit ? settlementSession.id : sale.pos_session_id,
-      branchId: sale.service_branch_id, amount: amountDue,
+      branchId: sale.service_branch_id, amount: amountDue, authorizedBy,
       reason: settlingCredit ? 'Liquidación de venta a crédito' : 'Cambio de forma de pago',
       before: { paymentMethod: sale.payment_method, paymentBreakdown: sale.payment_breakdown, cashReceived: sale.cash_received, cashChange: sale.cash_change },
       after: { paymentMethod: payment.method, paymentStatus: 'paid', paymentBreakdown: nextBreakdown, cashReceived: payment.cashReceived, cashChange: payment.cashChange },
@@ -2732,13 +2742,20 @@ router.put('/sales/:id/payment', async (req, res, next) => {
       totals,
     });
   } catch (e) {
-    if (e.message) return res.status(400).json({ error: e.message });
+    if (e.message) return res.status(e.statusCode || 400).json({ error: e.message });
     next(e);
   }
 });
 
 router.post('/sales', createPosSale);
 router.post('/checkout', createPosSale);
+
+// Subpestañas del módulo Cancelaciones.
+const AUDIT_CATEGORIES = {
+  cancellations: { countKey: 'corrections', events: ['sale_cancelled', 'table_round_edited', 'table_round_deleted', 'credit_sale_edited'] },
+  payments: { countKey: 'payment_edits', events: ['sale_payment_edited', 'credit_sale_paid', 'credit_sale_edited_and_paid'] },
+  reprints: { countKey: 'reprints', events: ['ticket_reprinted'] },
+};
 
 router.get('/audit-log', async (req, res, next) => {
   try {
@@ -2780,8 +2797,12 @@ router.get('/audit-log', async (req, res, next) => {
       where.push(`${localCreatedAt}::date <= $${params.length}::date`);
     }
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    // El resumen ignora la subpestaña: sus contadores describen periodo y sucursal.
+    const category = Object.hasOwn(AUDIT_CATEGORIES, req.query.category) ? req.query.category : 'all';
     const summary = await req.tdb.get(
       `SELECT COUNT(*)::int AS total,
+              COUNT(*) FILTER (WHERE sal.event_type IN ('sale_cancelled','table_round_edited','table_round_deleted','credit_sale_edited'))::int AS corrections,
+              COUNT(*) FILTER (WHERE sal.event_type='ticket_reprinted')::int AS reprints,
               COUNT(*) FILTER (WHERE sal.event_type='sale_cancelled')::int AS cancellations,
               COUNT(*) FILTER (WHERE sal.event_type IN ('table_round_edited','table_round_deleted'))::int AS round_edits,
               COUNT(*) FILTER (WHERE sal.event_type IN ('sale_payment_edited','credit_sale_paid','credit_sale_edited_and_paid'))::int AS payment_edits,
@@ -2790,9 +2811,15 @@ router.get('/audit-log', async (req, res, next) => {
        FROM {s}.sales_audit_log sal ${whereSql}`,
       params
     );
-    const total = Number(summary?.total || 0);
+    const total = Number(summary?.[category === 'all' ? 'total' : AUDIT_CATEGORIES[category].countKey] || 0);
     const totalPages = Math.max(1, Math.ceil(total / pageSize));
     const page = Math.min(requestedPage, totalPages);
+    const rowParams = [...params];
+    let rowWhereSql = whereSql;
+    if (category !== 'all') {
+      rowParams.push(AUDIT_CATEGORIES[category].events);
+      rowWhereSql = `${whereSql ? `${whereSql} AND` : 'WHERE'} sal.event_type = ANY($${rowParams.length}::text[])`;
+    }
     const rows = await req.tdb.all(
       `SELECT sal.id, sal.event_type, sal.order_id, sal.table_account_id, sal.table_round_id, sal.session_id, sal.branch_id,
               sal.amount::float AS amount, sal.reason, sal.actor_username, sal.actor_role, sal.authorized_by,
@@ -2800,13 +2827,13 @@ router.get('/audit-log', async (req, res, next) => {
               to_char(sal.created_at AT TIME ZONE '${tenantTimeZone(req.tdb)}', 'DD Mon YYYY, HH24:MI') AS created_at
        FROM {s}.sales_audit_log sal
        LEFT JOIN {s}.branches b ON b.id=sal.branch_id
-       ${whereSql} ORDER BY sal.id DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
-      [...params, pageSize, (page - 1) * pageSize]
+       ${rowWhereSql} ORDER BY sal.id DESC LIMIT $${rowParams.length + 1} OFFSET $${rowParams.length + 2}`,
+      [...rowParams, pageSize, (page - 1) * pageSize]
     );
     const branches = isCashier
       ? (req.user?.branchId ? [{ id: Number(req.user.branchId), name: req.user.branchName || 'Mi sucursal' }] : [{ id: 'general', name: 'General' }])
       : await req.tdb.all('SELECT id, name FROM {s}.branches ORDER BY active DESC, name');
-    res.json({ rows, branches, summary, page, pageSize, total, totalPages, filter, startDate, endDate, search, branchId });
+    res.json({ rows, branches, summary, page, pageSize, total, totalPages, filter, startDate, endDate, search, branchId, category });
   } catch (e) {
     if (e.statusCode === 400) return res.status(400).json({ error: e.message });
     next(e);

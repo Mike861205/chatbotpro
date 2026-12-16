@@ -1,0 +1,884 @@
+/* ===== Centro de Recetas y Autoligado Masivo ===== */
+(() => {
+  let RB_OVERVIEW = null;
+  let RB_ACTIVE_TAB = 'auto';
+  let RB_AUTO_ROWS = [];
+  const RB_AUTO_CHECKED = new Set();
+  const RB_BATCH_SELECTED = new Set();
+  let RB_BATCH_DRAFT_ITEMS = [];
+  const RB_CLONE_TARGETS = new Set();
+  let RB_CLONE_MULT = 1;
+  let RB_BOUND = false;
+
+  function rbFmtQty(v) {
+    const num = Number(v || 0);
+    if (!Number.isFinite(num)) return '0';
+    return Number(num.toFixed(4)).toString();
+  }
+
+  function rbFmtCost(v) {
+    const num = Number(v || 0);
+    if (!Number.isFinite(num)) return fmtMoney(0);
+    return Math.abs(num) > 0 && Math.abs(num) < 1 ? `$${num.toFixed(4)}` : fmtMoney(num);
+  }
+
+  function rbComponentById(id) {
+    return (RB_OVERVIEW?.components || []).find((c) => Number(c.id) === Number(id)) || null;
+  }
+
+  function rbProductById(id) {
+    return (RB_OVERVIEW?.products || []).find((p) => Number(p.id) === Number(id)) || null;
+  }
+
+  function rbBuildComponentOptionsHtml(excludeProductId = 0) {
+    const comps = (RB_OVERVIEW?.components || []).filter((c) => Number(c.id) !== Number(excludeProductId));
+    const supplies = comps.filter((c) => c.itemType === 'supply');
+    const products = comps.filter((c) => c.itemType !== 'supply');
+    let html = '<option value="">Selecciona insumo o producto…</option>';
+    if (supplies.length) {
+      html += `<optgroup label="Insumos">${supplies.map((c) => `<option value="${c.id}">${esc(c.name)} (${esc(c.unit)} · ${rbFmtCost(c.unitCost)})</option>`).join('')}</optgroup>`;
+    }
+    if (products.length) {
+      html += `<optgroup label="Productos base / bebidas">${products.map((c) => `<option value="${c.id}">${esc(c.name)}${c.hasRecipe ? ' ★ Receta' : ''} (${esc(c.unit)} · ${rbFmtCost(c.unitCost)})</option>`).join('')}</optgroup>`;
+    }
+    return html;
+  }
+
+  function rbPopulateCategorySelects() {
+    const cats = RB_OVERVIEW?.categories || [];
+    const options = '<option value="0">Todas las categorías</option>'
+      + cats.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
+    ['#rbAutoCategory', '#rbBatchCategory'].forEach((sel) => {
+      const el = $(sel);
+      if (!el) return;
+      const prev = el.value || '0';
+      el.innerHTML = options;
+      el.value = cats.some((c) => String(c.id) === prev) ? prev : '0';
+    });
+  }
+
+  function rbRenderCoverage() {
+    const cov = RB_OVERVIEW?.coverage || { totalProducts: 0, withRecipe: 0, withoutRecipe: 0, coveragePercent: 0, alertsCount: 0 };
+    const text = $('#rbCoverageText');
+    const sub = $('#rbCoverageSub');
+    const fill = $('#rbCoverageFill');
+    if (text) {
+      text.textContent = `Cobertura de recetas: ${cov.withRecipe} / ${cov.totalProducts} productos (${cov.coveragePercent}%)`;
+    }
+    if (sub) {
+      sub.textContent = `${cov.withoutRecipe} pendiente${cov.withoutRecipe === 1 ? '' : 's'} de ligar${cov.alertsCount ? ` · ⚠ ${cov.alertsCount} con alerta de costo` : ' · Sin alertas críticas'}`;
+    }
+    if (fill) {
+      fill.style.width = `${Math.max(0, Math.min(100, cov.coveragePercent))}%`;
+    }
+  }
+
+  function rbSwitchTab(tab) {
+    RB_ACTIVE_TAB = tab || 'auto';
+    document.querySelectorAll('#rbTabs [data-rb-tab]').forEach((btn) => {
+      const on = btn.dataset.rbTab === RB_ACTIVE_TAB;
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    const autoP = $('#rbPanelAuto');
+    const batchP = $('#rbPanelBatch');
+    const cloneP = $('#rbPanelClone');
+    if (autoP) autoP.hidden = RB_ACTIVE_TAB !== 'auto';
+    if (batchP) batchP.hidden = RB_ACTIVE_TAB !== 'batch';
+    if (cloneP) cloneP.hidden = RB_ACTIVE_TAB !== 'clone';
+  }
+
+  async function rbLoadOverview() {
+    RB_OVERVIEW = await api('/api/supplies/recipes/overview');
+    rbRenderCoverage();
+    rbPopulateCategorySelects();
+    rbPopulateBatchControls();
+    rbPopulateCloneAndSimControls();
+  }
+
+  /* ── TAB 1: Autoligar por nombre ── */
+  function rbRecalcAutoRowLocal(row) {
+    const prod = rbProductById(row.productId);
+    const salePrice = Number(prod?.price ?? row.salePrice ?? 0);
+    let draftCost = 0;
+    const alerts = [];
+
+    for (const item of row.items) {
+      const comp = rbComponentById(item.componentId);
+      const uCost = Number(comp?.unitCost ?? item.unitCost ?? 0);
+      const qty = Number(item.quantity || 0);
+      draftCost += qty * uCost;
+      if (uCost <= 0) {
+        alerts.push({ severity: 'warning', message: `${item.componentName} tiene costo $0.00` });
+      }
+      if ((item.unit === 'kg' || item.unit === 'L') && qty > 5) {
+        alerts.push({ severity: 'error', message: `${item.componentName}: ${qty} ${item.unit} parece demasiado alto` });
+      }
+    }
+    draftCost = Number(draftCost.toFixed(4));
+    if (row.items.length > 0 && salePrice > 0.05 && draftCost > salePrice) {
+      alerts.push({ severity: 'error', message: `Costo (${rbFmtCost(draftCost)}) supera el precio (${fmtMoney(salePrice)})` });
+    }
+    row.draftCost = draftCost;
+    row.salePrice = salePrice;
+    row.margin = Number((salePrice - draftCost).toFixed(2));
+    row.marginPercent = salePrice > 0 ? Number(((row.margin / salePrice) * 100).toFixed(1)) : 0;
+    row.alerts = alerts;
+    row.confidence = !row.items.length
+      ? 'missing'
+      : (alerts.some((a) => a.severity === 'error') || row.items.some((i) => i.needsQtyReview) || (row.missingComponents?.length > 0))
+        ? 'review'
+        : row.dirty
+          ? 'edited'
+          : row.source === 'saved'
+            ? 'saved'
+            : 'high';
+  }
+
+  function rbRowIsSaveable(row) {
+    return row && (row.items.length > 0 || (row.hasExistingRecipe && row.dirty));
+  }
+
+  function rbUpdateAutoFooter() {
+    const validChecked = RB_AUTO_ROWS.filter((r) => RB_AUTO_CHECKED.has(r.productId) && rbRowIsSaveable(r));
+    const lbl = $('#rbAutoSelectedLabel');
+    const saveBtn = $('#rbAutoSaveBtn');
+    const checkAll = $('#rbAutoCheckAll');
+    if (lbl) lbl.textContent = `${validChecked.length} receta${validChecked.length === 1 ? '' : 's'} seleccionada${validChecked.length === 1 ? '' : 's'} para guardar`;
+    if (saveBtn) saveBtn.disabled = validChecked.length === 0;
+    if (checkAll) {
+      const eligible = RB_AUTO_ROWS.filter((r) => rbRowIsSaveable(r));
+      checkAll.checked = eligible.length > 0 && validChecked.length === eligible.length;
+    }
+  }
+
+  function rbAddManualComponentToRow(pid, cid) {
+    if (!cid) return false;
+    if (cid === pid) {
+      toast('Un producto no puede incluirse a sí mismo', true);
+      return false;
+    }
+    const comp = rbComponentById(cid);
+    const row = RB_AUTO_ROWS.find((r) => r.productId === pid);
+    if (!comp || !row) return false;
+    const existing = row.items.find((i) => Number(i.componentId) === cid);
+    if (existing) {
+      existing.quantity = Number((Number(existing.quantity || 0) + 1).toFixed(4));
+    } else {
+      const defaultQty = comp.unit === 'kg' || comp.unit === 'L' ? 0.25 : 1;
+      row.items.push({
+        componentId: comp.id,
+        componentName: comp.name,
+        itemType: comp.itemType,
+        unit: comp.unit,
+        unitCost: comp.unitCost,
+        quantity: defaultQty,
+        reason: 'Agregado manualmente',
+        needsQtyReview: false,
+      });
+    }
+    row.dirty = true;
+    row.expandedDeductions = [];
+    rbRecalcAutoRowLocal(row);
+    RB_AUTO_CHECKED.add(row.productId);
+    return true;
+  }
+
+  function rbRenderAutoTable() {
+    const tbody = $('#rbAutoTbody');
+    const summaryEl = $('#rbAutoSummary');
+    if (!tbody) return;
+
+    if (summaryEl) {
+      if (!RB_AUTO_ROWS.length) {
+        summaryEl.hidden = true;
+      } else {
+        const savedCnt = RB_AUTO_ROWS.filter((r) => r.confidence === 'saved').length;
+        const editedCnt = RB_AUTO_ROWS.filter((r) => r.confidence === 'edited').length;
+        const high = RB_AUTO_ROWS.filter((r) => r.confidence === 'high').length;
+        const rev = RB_AUTO_ROWS.filter((r) => r.confidence === 'review').length;
+        const miss = RB_AUTO_ROWS.filter((r) => r.confidence === 'missing').length;
+        summaryEl.hidden = false;
+        summaryEl.innerHTML = `
+          <span class="rb-stat-chip">Mostrando: ${RB_AUTO_ROWS.length}</span>
+          ${savedCnt ? `<span class="rb-stat-chip saved">✓ Guardadas: ${savedCnt}</span>` : ''}
+          ${editedCnt ? `<span class="rb-stat-chip edited">✎ Editadas: ${editedCnt}</span>` : ''}
+          <span class="rb-stat-chip high">🟢 Seguros: ${high}</span>
+          <span class="rb-stat-chip review">🟡 Por confirmar: ${rev}</span>
+          <span class="rb-stat-chip missing">🔴 Sin coincidencia: ${miss}</span>
+        `;
+      }
+    }
+
+    if (!RB_AUTO_ROWS.length) {
+      tbody.innerHTML = '<tr><td colspan="6" class="empty-cell">No hay productos pendientes en el filtro actual.</td></tr>';
+      rbUpdateAutoFooter();
+      return;
+    }
+
+    const compSelectTemplate = rbBuildComponentOptionsHtml(0);
+
+    tbody.innerHTML = RB_AUTO_ROWS.map((row) => {
+      const isChecked = RB_AUTO_CHECKED.has(row.productId);
+      const canCheck = rbRowIsSaveable(row);
+      const confBadge = row.confidence === 'saved'
+        ? '<span class="rb-conf-pill saved">✓ Guardada</span>'
+        : row.confidence === 'edited'
+          ? '<span class="rb-conf-pill edited">✎ Editada</span>'
+          : row.confidence === 'high'
+            ? '<span class="rb-conf-pill high">🟢 Segura</span>'
+            : row.confidence === 'review'
+              ? `<button type="button" class="rb-conf-pill review is-clickable" data-rb-confirm-row="${row.productId}" title="Clic para confirmar cantidades como seguras">🟡 Confirmar ✓</button>`
+              : '<span class="rb-conf-pill missing">🔴 Pendiente</span>';
+
+      const itemsHtml = row.items.map((it, idx) => `
+        <div class="rb-comp-row${it.needsQtyReview ? ' needs-review' : ''}" title="${esc(it.reason || '')}">
+          <input type="number" class="rb-comp-qty" data-rb-qty="${row.productId}:${idx}" min="0.0001" step="any" value="${rbFmtQty(it.quantity)}" />
+          <span class="rb-comp-unit">${esc(it.unit)}</span>
+          <span class="rb-comp-name">${esc(it.componentName)}</span>
+          <button type="button" class="rb-comp-del" data-rb-del="${row.productId}:${idx}" title="Quitar"><i class="ph-bold ph-x"></i></button>
+        </div>`).join('');
+
+      const missingHtml = (row.missingComponents || []).length
+        ? `<div class="rb-missing-chips">${row.missingComponents.map((m) => `
+            <button type="button" class="rb-missing-btn" data-rb-create-supply="${esc(m)}" title="Crear insumo rápido">
+              <i class="ph-bold ph-plus-circle"></i> Crear "${esc(m)}"
+            </button>`).join('')}</div>`
+        : '';
+
+      const deductHtml = (row.expandedDeductions || []).length
+        ? `<div class="rb-deduct-list">${row.expandedDeductions.map((d) => `<span class="rb-deduct-tag">-${rbFmtQty(d.quantity)} ${esc(d.unit)} ${esc(d.componentName)}</span>`).join('')}</div>`
+        : row.items.length
+          ? `<div class="rb-deduct-list">${row.items.map((d) => `<span class="rb-deduct-tag">-${rbFmtQty(d.quantity)} ${esc(d.unit)} ${esc(d.componentName)}</span>`).join('')}</div>`
+          : '<span class="hint" style="margin:0">Descontará stock propio</span>';
+
+      const alertsHtml = (row.alerts || []).map((a) => `
+        <div class="rb-alert-line ${a.severity === 'warning' ? 'warning' : ''}">
+          <i class="ph-bold ph-warning"></i><span>${esc(a.message)}</span>
+        </div>`).join('');
+
+      const marginClass = row.margin < 0 ? 'inv-diff-neg' : 'inv-diff-pos';
+
+      return `<tr data-rb-pid="${row.productId}">
+        <td><input type="checkbox" data-rb-check="${row.productId}" ${isChecked ? 'checked' : ''} ${canCheck ? '' : 'disabled'} /></td>
+        <td>
+          <b>${esc(row.productName)}</b>
+          <div style="font-size:11.5px;color:var(--ink-3)">${esc(row.categoryName)} · Venta ${fmtMoney(row.salePrice)}</div>
+          ${row.replacesExisting ? `<span class="rb-replace-badge" title="Al guardar sustituirá la receta anterior de este producto">↻ Sustituirá receta actual (${row.previousCount || 1} comp.)</span>` : ''}
+          ${row.source === 'ai' ? '<span class="item-type-pill recipe">IA</span>' : ''}
+        </td>
+        <td>${confBadge}</td>
+        <td>
+          <div class="rb-comp-list">${itemsHtml}</div>
+          <div class="rb-inline-add">
+            <select data-rb-add-sel="${row.productId}">${compSelectTemplate}</select>
+            <button type="button" class="btn btn-ghost btn-sm" data-rb-add-btn="${row.productId}"><i class="ph-bold ph-plus"></i></button>
+          </div>
+          ${missingHtml}
+        </td>
+        <td>${deductHtml}${alertsHtml}</td>
+        <td class="num" style="white-space:nowrap">
+          <div><b>${rbFmtCost(row.draftCost)}</b></div>
+          <div class="${marginClass}" style="font-size:11.5px">${row.salePrice > 0 ? `${row.marginPercent}%` : '—'}</div>
+        </td>
+      </tr>`;
+    }).join('');
+
+    tbody.querySelectorAll('[data-rb-check]').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        const pid = Number(cb.dataset.rbCheck);
+        if (cb.checked) RB_AUTO_CHECKED.add(pid);
+        else RB_AUTO_CHECKED.delete(pid);
+        rbUpdateAutoFooter();
+      });
+    });
+
+    tbody.querySelectorAll('[data-rb-confirm-row]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const pid = Number(btn.dataset.rbConfirmRow);
+        const row = RB_AUTO_ROWS.find((r) => r.productId === pid);
+        if (!row || !row.items.length) return;
+        row.items.forEach((it) => { it.needsQtyReview = false; });
+        row.missingComponents = [];
+        row.confidence = 'high';
+        RB_AUTO_CHECKED.add(row.productId);
+        rbRenderAutoTable();
+      });
+    });
+
+    tbody.querySelectorAll('[data-rb-qty]').forEach((inp) => {
+      inp.addEventListener('input', () => {
+        const [pidStr, idxStr] = inp.dataset.rbQty.split(':');
+        const row = RB_AUTO_ROWS.find((r) => r.productId === Number(pidStr));
+        const item = row?.items?.[Number(idxStr)];
+        const val = Number(inp.value);
+        if (!item || !Number.isFinite(val) || val <= 0) return;
+        item.quantity = Number(val.toFixed(4));
+        item.needsQtyReview = false;
+        row.dirty = true;
+        row.expandedDeductions = [];
+        RB_AUTO_CHECKED.add(row.productId);
+        rbUpdateAutoFooter();
+      });
+      inp.addEventListener('change', () => {
+        const [pidStr, idxStr] = inp.dataset.rbQty.split(':');
+        const row = RB_AUTO_ROWS.find((r) => r.productId === Number(pidStr));
+        const item = row?.items?.[Number(idxStr)];
+        const val = Number(inp.value);
+        if (!item || !Number.isFinite(val) || val <= 0) return;
+        item.quantity = Number(val.toFixed(4));
+        item.needsQtyReview = false;
+        row.dirty = true;
+        row.expandedDeductions = [];
+        rbRecalcAutoRowLocal(row);
+        RB_AUTO_CHECKED.add(row.productId);
+        rbRenderAutoTable();
+      });
+    });
+
+    tbody.querySelectorAll('[data-rb-del]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const [pidStr, idxStr] = btn.dataset.rbDel.split(':');
+        const row = RB_AUTO_ROWS.find((r) => r.productId === Number(pidStr));
+        if (!row) return;
+        row.items.splice(Number(idxStr), 1);
+        row.dirty = true;
+        row.expandedDeductions = [];
+        if (!row.items.length && !row.hasExistingRecipe) RB_AUTO_CHECKED.delete(row.productId);
+        else RB_AUTO_CHECKED.add(row.productId);
+        rbRecalcAutoRowLocal(row);
+        rbRenderAutoTable();
+      });
+    });
+
+    // Auto-add immediately when picking a component from the dropdown (so user never forgets clicking "+")
+    tbody.querySelectorAll('[data-rb-add-sel]').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const pid = Number(sel.dataset.rbAddSel);
+        const cid = Number(sel.value || 0);
+        if (!cid) return;
+        if (rbAddManualComponentToRow(pid, cid)) {
+          rbRenderAutoTable();
+        } else {
+          sel.value = '';
+        }
+      });
+    });
+
+    tbody.querySelectorAll('[data-rb-add-btn]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const pid = Number(btn.dataset.rbAddBtn);
+        const sel = tbody.querySelector(`[data-rb-add-sel="${pid}"]`);
+        const cid = Number(sel?.value || 0);
+        if (!cid) return toast('Elige un insumo o producto de la lista', true);
+        if (rbAddManualComponentToRow(pid, cid)) {
+          rbRenderAutoTable();
+        }
+      });
+    });
+
+    tbody.querySelectorAll('[data-rb-create-supply]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const suggestedName = btn.dataset.rbCreateSupply || '';
+        if (typeof window.openSupplyModal === 'function') {
+          window.openSupplyModal(null, {
+            prefillName: suggestedName,
+            onCreated: async () => {
+              await rbLoadOverview();
+              await rbRunAutoSuggest(false);
+            },
+          });
+        }
+      });
+    });
+
+    rbUpdateAutoFooter();
+  }
+
+  async function rbRunAutoSuggest(useAi = false, { reanalyzeExisting = false } = {}) {
+    const btnRules = $('#rbRunRulesBtn');
+    const btnAi = $('#rbRunAiBtn');
+    const note = $('#rbAutoStatusNote');
+    if (btnRules) btnRules.disabled = true;
+    if (btnAi) btnAi.disabled = true;
+    if (note) note.textContent = useAi ? 'Analizando catálogo con Reglas + IA…' : (reanalyzeExisting ? 'Analizando catálogo por reglas…' : 'Cargando estado de recetas…');
+
+    try {
+      const payload = {
+        onlyWithoutRecipe: Boolean($('#rbAutoOnlyMissing')?.checked),
+        categoryId: Number($('#rbAutoCategory')?.value || 0),
+        useAi: Boolean(useAi),
+        reanalyzeExisting: Boolean(reanalyzeExisting),
+      };
+      const data = await api('/api/supplies/recipes/auto-suggest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      RB_AUTO_ROWS = Array.isArray(data.suggestions) ? data.suggestions : [];
+      RB_AUTO_CHECKED.clear();
+      // Select all newly suggested rows that have components (both green & yellow, or explicit re-analysis) so Save works right away
+      for (const row of RB_AUTO_ROWS) {
+        if (row.items.length > 0 && (row.confidence !== 'saved' || row.replacesExisting)) {
+          RB_AUTO_CHECKED.add(row.productId);
+        }
+      }
+      if (note) note.textContent = data.aiNote || '';
+      rbRenderAutoTable();
+    } catch (err) {
+      toast(err.message || 'Error al analizar recetas', true);
+      if (note) note.textContent = '';
+    } finally {
+      if (btnRules) btnRules.disabled = false;
+      if (btnAi) btnAi.disabled = false;
+    }
+  }
+
+  async function rbAfterRecipesMutated(message) {
+    toast(message);
+    await rbLoadOverview();
+    if (typeof window.loadInsumos === 'function') {
+      try { await window.loadInsumos(); } catch {}
+    }
+    if (typeof window.refreshOpenProdModalRecipe === 'function') {
+      try { await window.refreshOpenProdModalRecipe(); } catch {}
+    }
+    if (typeof loadProducts === 'function' && CURRENT_VIEW === 'productos') {
+      try { await loadProducts(); } catch {}
+    } else if (typeof api === 'function' && typeof PRODUCTS_CACHE !== 'undefined') {
+      try { PRODUCTS_CACHE = await api('/api/products'); } catch {}
+    }
+    if (typeof loadCosting === 'function' && CURRENT_VIEW === 'costos') {
+      try { await loadCosting(); } catch {}
+    }
+    if (typeof loadInventarios === 'function' && CURRENT_VIEW === 'inventarios') {
+      try { await loadInventarios(); } catch {}
+    }
+  }
+
+  /* ── TAB 2: Asignar por lote ── */
+  function rbBatchFilteredProducts() {
+    const all = RB_OVERVIEW?.products || [];
+    const q = String($('#rbBatchSearch')?.value || '').trim().toLowerCase();
+    const catId = Number($('#rbBatchCategory')?.value || 0);
+    const status = $('#rbBatchStatus')?.value || 'all';
+    return all.filter((p) => {
+      if (catId > 0 && p.categoryId !== catId) return false;
+      if (status === 'missing' && p.hasRecipe) return false;
+      if (status === 'with' && !p.hasRecipe) return false;
+      if (status === 'alerts' && !p.alerts?.some((a) => a.severity === 'error')) return false;
+      if (q && !p.name.toLowerCase().includes(q) && !p.categoryName.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }
+
+  function rbPopulateBatchControls() {
+    const sel = $('#rbBatchCompSelect');
+    if (sel) sel.innerHTML = rbBuildComponentOptionsHtml(0);
+    rbRenderBatchProducts();
+    rbRenderBatchDraftItems();
+  }
+
+  function rbRenderBatchProducts() {
+    const list = $('#rbBatchProductList');
+    const countLbl = $('#rbBatchSelectedCount');
+    const applyBtn = $('#rbBatchApplyBtn');
+    const checkAll = $('#rbBatchCheckAll');
+    const rows = rbBatchFilteredProducts();
+
+    if (countLbl) countLbl.textContent = `${RB_BATCH_SELECTED.size} producto${RB_BATCH_SELECTED.size === 1 ? '' : 's'} seleccionado${RB_BATCH_SELECTED.size === 1 ? '' : 's'}`;
+    if (applyBtn) applyBtn.disabled = RB_BATCH_SELECTED.size === 0 || RB_BATCH_DRAFT_ITEMS.length === 0;
+    if (checkAll) {
+      checkAll.checked = rows.length > 0 && rows.every((p) => RB_BATCH_SELECTED.has(p.id));
+    }
+    if (!list) return;
+    if (!rows.length) {
+      list.innerHTML = '<div class="empty-cell" style="padding:18px">Sin productos en este filtro</div>';
+      return;
+    }
+    list.innerHTML = rows.map((p) => `
+      <label class="rb-prod-pick-row">
+        <input type="checkbox" data-rb-batch-pid="${p.id}" ${RB_BATCH_SELECTED.has(p.id) ? 'checked' : ''} />
+        <span class="rb-prod-pick-text">
+          <b title="${esc(p.name)}">${esc(p.name)}</b>
+          <small>${esc(p.categoryName)}</small>
+        </span>
+        <span class="rb-prod-pick-meta">
+          ${p.hasRecipe ? `<span class="item-type-pill recipe">${p.recipeCount} comp.</span>` : '<span class="rb-conf-pill missing">Sin receta</span>'}
+          <b class="rb-prod-pick-price">${fmtMoney(p.price)}</b>
+        </span>
+      </label>`).join('');
+
+    list.querySelectorAll('[data-rb-batch-pid]').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        const pid = Number(cb.dataset.rbBatchPid);
+        if (cb.checked) RB_BATCH_SELECTED.add(pid);
+        else RB_BATCH_SELECTED.delete(pid);
+        rbRenderBatchProducts();
+      });
+    });
+  }
+
+  function rbRenderBatchDraftItems() {
+    const box = $('#rbBatchItemsList');
+    const applyBtn = $('#rbBatchApplyBtn');
+    if (applyBtn) applyBtn.disabled = RB_BATCH_SELECTED.size === 0 || RB_BATCH_DRAFT_ITEMS.length === 0;
+    if (!box) return;
+    if (!RB_BATCH_DRAFT_ITEMS.length) {
+      box.innerHTML = '<div class="hint" style="margin:4px 0">Agrega uno o más insumos arriba para aplicarlos en bloque.</div>';
+      return;
+    }
+    box.innerHTML = RB_BATCH_DRAFT_ITEMS.map((it, idx) => `
+      <div class="rb-comp-row">
+        <span class="rb-comp-name">${esc(it.componentName)}</span>
+        <b>${rbFmtQty(it.quantity)} ${esc(it.unit)}</b>
+        <button type="button" class="rb-comp-del" data-rb-batch-del="${idx}"><i class="ph-bold ph-trash"></i></button>
+      </div>`).join('');
+    box.querySelectorAll('[data-rb-batch-del]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        RB_BATCH_DRAFT_ITEMS.splice(Number(btn.dataset.rbBatchDel), 1);
+        rbRenderBatchDraftItems();
+      });
+    });
+  }
+
+  /* ── TAB 3: Clonar receta y Simulador ── */
+  function rbPopulateCloneAndSimControls() {
+    const products = RB_OVERVIEW?.products || [];
+    const withRecipe = products.filter((p) => p.hasRecipe);
+
+    const srcSel = $('#rbCloneSource');
+    if (srcSel) {
+      const prev = srcSel.value;
+      srcSel.innerHTML = '<option value="">Selecciona producto origen con receta…</option>'
+        + withRecipe.map((p) => `<option value="${p.id}">${esc(p.name)} (${p.recipeCount} comp. · ${rbFmtCost(p.recipeCost)})</option>`).join('');
+      if (withRecipe.some((p) => String(p.id) === prev)) srcSel.value = prev;
+    }
+
+    const extraSel = $('#rbCloneExtraComp');
+    if (extraSel) {
+      extraSel.innerHTML = rbBuildComponentOptionsHtml(0).replace('Selecciona insumo o producto…', 'Ninguno (opcional)');
+    }
+
+    const simSel = $('#rbSimProduct');
+    if (simSel) {
+      const prev = simSel.value;
+      simSel.innerHTML = '<option value="">Selecciona un producto…</option>'
+        + products.map((p) => `<option value="${p.id}">${esc(p.name)}${p.hasRecipe ? ' ★ Receta' : ' (Stock directo)'}</option>`).join('');
+      if (products.some((p) => String(p.id) === prev)) simSel.value = prev;
+    }
+
+    rbRenderCloneSourcePreview();
+    rbRenderCloneTargets();
+    rbRenderSimulator();
+  }
+
+  function rbRenderCloneSourcePreview() {
+    const box = $('#rbCloneSourcePreview');
+    const srcId = Number($('#rbCloneSource')?.value || 0);
+    const prod = rbProductById(srcId);
+    if (!box) return;
+    if (!prod || !prod.hasRecipe) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    box.innerHTML = `<b>Receta base (${prod.recipeItems.length} comp.) × ${rbFmtQty(RB_CLONE_MULT)}:</b> `
+      + prod.recipeItems.map((i) => `${rbFmtQty(Number(i.quantity) * RB_CLONE_MULT)} ${esc(i.unit)} ${esc(i.componentName)}`).join(' + ');
+  }
+
+  function rbRenderCloneTargets() {
+    const box = $('#rbCloneTargets');
+    const btn = $('#rbCloneRunBtn');
+    const srcId = Number($('#rbCloneSource')?.value || 0);
+    const q = String($('#rbCloneTargetSearch')?.value || '').trim().toLowerCase();
+    const products = (RB_OVERVIEW?.products || []).filter((p) => p.id !== srcId && (!q || p.name.toLowerCase().includes(q) || p.categoryName.toLowerCase().includes(q)));
+
+    if (btn) btn.disabled = !srcId || RB_CLONE_TARGETS.size === 0;
+    if (!box) return;
+    box.innerHTML = products.map((p) => `
+      <label class="rb-prod-pick-row">
+        <input type="checkbox" data-rb-clone-pid="${p.id}" ${RB_CLONE_TARGETS.has(p.id) ? 'checked' : ''} />
+        <span class="rb-prod-pick-text">
+          <b title="${esc(p.name)}">${esc(p.name)}</b>
+          <small>${esc(p.categoryName)}</small>
+        </span>
+        <span class="rb-prod-pick-meta">${p.hasRecipe ? '<span class="item-type-pill recipe">Con receta</span>' : '<span class="rb-conf-pill missing">Sin receta</span>'}</span>
+      </label>`).join('');
+
+    box.querySelectorAll('[data-rb-clone-pid]').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        const pid = Number(cb.dataset.rbClonePid);
+        if (cb.checked) RB_CLONE_TARGETS.add(pid);
+        else RB_CLONE_TARGETS.delete(pid);
+        if (btn) btn.disabled = !srcId || RB_CLONE_TARGETS.size === 0;
+      });
+    });
+  }
+
+  function rbRenderSimulator() {
+    const box = $('#rbSimResult');
+    if (!box) return;
+    const pid = Number($('#rbSimProduct')?.value || 0);
+    const qtySold = Math.max(1, Number($('#rbSimQty')?.value || 1));
+    const prod = rbProductById(pid);
+    if (!prod) {
+      box.innerHTML = '<div class="rb-sim-empty">Selecciona un producto para ver el desglose exacto de descuento en inventario y rentabilidad.</div>';
+      return;
+    }
+
+    const totalRevenue = Number((prod.price * qtySold).toFixed(2));
+    const unitCost = prod.hasRecipe ? prod.recipeCost : prod.unitCost;
+    const totalCost = Number((unitCost * qtySold).toFixed(4));
+    const profit = Number((totalRevenue - totalCost).toFixed(2));
+    const marginPct = totalRevenue > 0 ? ((profit / totalRevenue) * 100).toFixed(1) : '0.0';
+
+    const deductions = prod.hasRecipe && prod.expandedDeductions?.length
+      ? prod.expandedDeductions.map((d) => {
+          const comp = rbComponentById(d.componentId);
+          return {
+            name: d.componentName,
+            unit: d.unit,
+            itemType: d.itemType,
+            qty: Number((Number(d.quantity) * qtySold).toFixed(4)),
+            stock: Number(comp?.globalStock ?? 0),
+          };
+        })
+      : [{ name: prod.name, unit: 'pcs', itemType: 'product', qty: qtySold, stock: prod.globalStock }];
+
+    box.innerHTML = `
+      <div class="rb-sim-kpis">
+        <div class="rb-sim-kpi"><small>Venta (${qtySold} ud.)</small><b>${fmtMoney(totalRevenue)}</b></div>
+        <div class="rb-sim-kpi"><small>Costo real</small><b>${rbFmtCost(totalCost)}</b></div>
+        <div class="rb-sim-kpi"><small>Utilidad (${marginPct}%)</small><b class="${profit < 0 ? 'inv-diff-neg' : 'inv-diff-pos'}">${fmtMoney(profit)}</b></div>
+      </div>
+      <div style="font-size:12px;font-weight:800;margin-bottom:6px;color:var(--ink-2)">
+        <i class="ph-bold ph-arrow-fat-line-down"></i> Descuento exacto en almacén al vender ${qtySold}× ${esc(prod.name)}:
+      </div>
+      <table class="rb-table">
+        <thead><tr><th>Componente</th><th class="num">Descuenta</th><th class="num">Stock global actual</th><th class="num">Quedaría</th></tr></thead>
+        <tbody>
+          ${deductions.map((d) => {
+            const after = Number((d.stock - d.qty).toFixed(4));
+            return `<tr>
+              <td><span class="item-type-pill ${d.itemType === 'supply' ? 'supply' : 'product'}">${d.itemType === 'supply' ? 'Insumo' : 'Producto'}</span> <b>${esc(d.name)}</b></td>
+              <td class="num inv-diff-neg">-${rbFmtQty(d.qty)} ${esc(d.unit)}</td>
+              <td class="num">${rbFmtQty(d.stock)} ${esc(d.unit)}</td>
+              <td class="num ${after < 0 ? 'inv-diff-neg' : ''}"><b>${rbFmtQty(after)} ${esc(d.unit)}</b></td>
+            </tr>`;
+          }).join('')}
+        </tbody>
+      </table>
+      ${(prod.alerts || []).map((a) => `<div class="rb-alert-line ${a.severity === 'warning' ? 'warning' : ''}" style="margin-top:8px"><i class="ph-bold ph-warning"></i><span>${esc(a.message)}</span></div>`).join('')}
+    `;
+  }
+
+  function rbBindEvents() {
+    if (RB_BOUND) return;
+    RB_BOUND = true;
+
+    $('#recipeBulkClose')?.addEventListener('click', () => closeModal('recipeBulkModal'));
+    $('#rbTabs')?.querySelectorAll('[data-rb-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => rbSwitchTab(btn.dataset.rbTab));
+    });
+
+    // Explicit button clicks re-analyze ALL matching products (including replacing existing recipes if "Solo sin receta" is unchecked!)
+    $('#rbRunRulesBtn')?.addEventListener('click', () => rbRunAutoSuggest(false, { reanalyzeExisting: true }));
+    $('#rbRunAiBtn')?.addEventListener('click', () => rbRunAutoSuggest(true, { reanalyzeExisting: true }));
+    $('#rbAutoCategory')?.addEventListener('change', () => rbRunAutoSuggest(false, { reanalyzeExisting: false }));
+    $('#rbAutoOnlyMissing')?.addEventListener('change', () => rbRunAutoSuggest(false, { reanalyzeExisting: false }));
+    $('#rbAutoCheckAll')?.addEventListener('change', (e) => {
+      RB_AUTO_CHECKED.clear();
+      if (e.target.checked) {
+        RB_AUTO_ROWS.filter((r) => rbRowIsSaveable(r)).forEach((r) => RB_AUTO_CHECKED.add(r.productId));
+      }
+      rbRenderAutoTable();
+    });
+    $('#rbSelectHighBtn')?.addEventListener('click', () => {
+      let confirmedCount = 0;
+      for (const row of RB_AUTO_ROWS) {
+        if (row.items.length > 0) {
+          row.items.forEach((it) => { it.needsQtyReview = false; });
+          row.missingComponents = [];
+          if (row.confidence === 'review') row.confidence = 'high';
+          RB_AUTO_CHECKED.add(row.productId);
+          confirmedCount += 1;
+        }
+      }
+      rbRenderAutoTable();
+      if (confirmedCount > 0) {
+        toast(`${confirmedCount} receta${confirmedCount === 1 ? '' : 's'} marcada${confirmedCount === 1 ? '' : 's'} como seguras — presiona Guardar recetas seleccionadas`);
+      } else {
+        toast('No hay filas con insumos sugeridos para marcar', true);
+      }
+    });
+
+    $('#rbAutoSaveBtn')?.addEventListener('click', async () => {
+      // Flush any live quantity inputs or pending dropdown selections before saving
+      const tbody = $('#rbAutoTbody');
+      tbody?.querySelectorAll('[data-rb-qty]').forEach((inp) => {
+        const [pidStr, idxStr] = inp.dataset.rbQty.split(':');
+        const row = RB_AUTO_ROWS.find((r) => r.productId === Number(pidStr));
+        const item = row?.items?.[Number(idxStr)];
+        const val = Number(inp.value);
+        if (item && Number.isFinite(val) && val > 0) item.quantity = Number(val.toFixed(4));
+      });
+      tbody?.querySelectorAll('[data-rb-add-sel]').forEach((sel) => {
+        const pid = Number(sel.dataset.rbAddSel);
+        const cid = Number(sel.value || 0);
+        if (cid > 0) rbAddManualComponentToRow(pid, cid);
+      });
+
+      const toSave = RB_AUTO_ROWS
+        .filter((r) => RB_AUTO_CHECKED.has(r.productId) && rbRowIsSaveable(r))
+        .map((r) => ({
+          productId: r.productId,
+          items: r.items.map((it) => ({ componentId: it.componentId, quantity: it.quantity, notes: it.reason || '' })),
+        }));
+      if (!toSave.length) return toast('Selecciona al menos una receta con componentes', true);
+      const btn = $('#rbAutoSaveBtn');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await api('/api/supplies/recipes/bulk-save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ recipes: toSave }),
+        });
+        await rbAfterRecipesMutated(`¡Listo! ${res.savedCount} receta${res.savedCount === 1 ? '' : 's'} guardada${res.savedCount === 1 ? '' : 's'} y actualizada${res.savedCount === 1 ? '' : 's'} en Insumos y Productos`);
+        // Reload showing the real saved DB state (not overwriting with fresh guesses)
+        await rbRunAutoSuggest(false, { reanalyzeExisting: false });
+        const note = $('#rbAutoStatusNote');
+        if (note) {
+          note.textContent = `✓ ${res.savedCount} receta${res.savedCount === 1 ? '' : 's'} guardada${res.savedCount === 1 ? '' : 's'} correctamente en base de datos.`;
+        }
+      } catch (err) {
+        toast(err.message || 'No se pudieron guardar las recetas', true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    ['#rbBatchSearch', '#rbBatchCategory', '#rbBatchStatus'].forEach((sel) => {
+      $(sel)?.addEventListener('input', rbRenderBatchProducts);
+      $(sel)?.addEventListener('change', rbRenderBatchProducts);
+    });
+
+    $('#rbBatchCheckAll')?.addEventListener('change', (e) => {
+      const visible = rbBatchFilteredProducts();
+      if (e.target.checked) visible.forEach((p) => RB_BATCH_SELECTED.add(p.id));
+      else visible.forEach((p) => RB_BATCH_SELECTED.delete(p.id));
+      rbRenderBatchProducts();
+    });
+
+    $('#rbBatchAddItemBtn')?.addEventListener('click', () => {
+      const cid = Number($('#rbBatchCompSelect')?.value || 0);
+      const qty = Number($('#rbBatchCompQty')?.value || 0);
+      if (!cid) return toast('Selecciona un insumo o producto', true);
+      if (!Number.isFinite(qty) || qty <= 0) return toast('Cantidad inválida', true);
+      const comp = rbComponentById(cid);
+      if (!comp) return;
+      const existing = RB_BATCH_DRAFT_ITEMS.find((i) => i.componentId === cid);
+      if (existing) existing.quantity = Number((existing.quantity + qty).toFixed(4));
+      else RB_BATCH_DRAFT_ITEMS.push({ componentId: comp.id, componentName: comp.name, unit: comp.unit, quantity: Number(qty.toFixed(4)) });
+      $('#rbBatchCompSelect').value = '';
+      $('#rbBatchCompQty').value = '1';
+      rbRenderBatchDraftItems();
+    });
+
+    $('#rbBatchApplyBtn')?.addEventListener('click', async () => {
+      if (!RB_BATCH_SELECTED.size || !RB_BATCH_DRAFT_ITEMS.length) return;
+      const btn = $('#rbBatchApplyBtn');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await api('/api/supplies/recipes/bulk-add-component', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            productIds: [...RB_BATCH_SELECTED],
+            items: RB_BATCH_DRAFT_ITEMS.map((i) => ({ componentId: i.componentId, quantity: i.quantity })),
+            mode: $('#rbBatchMode')?.value || 'replace_component',
+          }),
+        });
+        RB_BATCH_DRAFT_ITEMS = [];
+        RB_BATCH_SELECTED.clear();
+        await rbAfterRecipesMutated(`Insumos aplicados en ${res.updatedCount} producto${res.updatedCount === 1 ? '' : 's'}`);
+      } catch (err) {
+        toast(err.message || 'Error al aplicar en lote', true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    $('#rbCloneSource')?.addEventListener('change', () => {
+      RB_CLONE_TARGETS.clear();
+      rbRenderCloneSourcePreview();
+      rbRenderCloneTargets();
+    });
+    $('#rbCloneMultBtns')?.querySelectorAll('[data-mult]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        RB_CLONE_MULT = Number(btn.dataset.mult || 1);
+        $('#rbCloneMultInput').value = String(RB_CLONE_MULT);
+        $('#rbCloneMultBtns').querySelectorAll('[data-mult]').forEach((b) => b.classList.toggle('on', b === btn));
+        rbRenderCloneSourcePreview();
+      });
+    });
+    $('#rbCloneMultInput')?.addEventListener('input', (e) => {
+      const val = Number(e.target.value);
+      if (Number.isFinite(val) && val > 0) {
+        RB_CLONE_MULT = val;
+        $('#rbCloneMultBtns')?.querySelectorAll('[data-mult]').forEach((b) => b.classList.toggle('on', Number(b.dataset.mult) === val));
+        rbRenderCloneSourcePreview();
+      }
+    });
+    $('#rbCloneTargetSearch')?.addEventListener('input', rbRenderCloneTargets);
+    $('#rbCloneRunBtn')?.addEventListener('click', async () => {
+      const sourceProductId = Number($('#rbCloneSource')?.value || 0);
+      if (!sourceProductId || !RB_CLONE_TARGETS.size) return;
+      const extraCompId = Number($('#rbCloneExtraComp')?.value || 0);
+      const extraQty = Number($('#rbCloneExtraQty')?.value || 1);
+      const extraItems = extraCompId > 0 && extraQty > 0 ? [{ componentId: extraCompId, quantity: extraQty }] : [];
+      const btn = $('#rbCloneRunBtn');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await api('/api/supplies/recipes/clone', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sourceProductId,
+            targetProductIds: [...RB_CLONE_TARGETS],
+            multiplier: RB_CLONE_MULT,
+            mode: 'replace',
+            extraItems,
+          }),
+        });
+        RB_CLONE_TARGETS.clear();
+        await rbAfterRecipesMutated(`Receta clonada (×${rbFmtQty(RB_CLONE_MULT)}) en ${res.clonedCount} producto${res.clonedCount === 1 ? '' : 's'}`);
+      } catch (err) {
+        toast(err.message || 'Error al clonar receta', true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    $('#rbSimProduct')?.addEventListener('change', rbRenderSimulator);
+    $('#rbSimQty')?.addEventListener('input', rbRenderSimulator);
+  }
+
+  async function openRecipeBulkModal(initialTab = 'auto') {
+    rbBindEvents();
+    rbSwitchTab(initialTab);
+    openModal('recipeBulkModal');
+    try {
+      await rbLoadOverview();
+      if (initialTab === 'auto') {
+        await rbRunAutoSuggest(false);
+      }
+    } catch (err) {
+      toast(err.message || 'No se pudo abrir el asistente de recetas', true);
+    }
+  }
+
+  $('#insumosBulkRecipesBtn')?.addEventListener('click', () => openRecipeBulkModal('auto'));
+  $('#prodBulkRecipesBtn')?.addEventListener('click', () => openRecipeBulkModal('auto'));
+  window.openRecipeBulkModal = openRecipeBulkModal;
+})();

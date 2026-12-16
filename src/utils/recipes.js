@@ -541,6 +541,13 @@ async function saveProductRecipe(tx, productId, inputItems = [], actor = '') {
       notes: `Receta guardada con ${normalized.length} componente${normalized.length === 1 ? '' : 's'}`,
       actor: actor || 'sistema',
     });
+  } else {
+    // Recipe was cleared: still propagate upward in case parent combos include this product
+    affectedProducts = await recalculateAffectedRecipeCosts(tx, [pid], [], {
+      referenceLabel: 'Limpieza de receta',
+      notes: 'Receta vaciada en producto base',
+      actor: actor || 'sistema',
+    });
   }
   const details = await getProductRecipeDetails(tx, pid);
   return { details, affectedProducts };
