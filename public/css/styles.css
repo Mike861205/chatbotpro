@@ -12799,6 +12799,56 @@ body[data-business-type="grocery"] .ai-draft-config section:not(.ai-grocery-conf
 }
 .rb-comp-total b { color: var(--ink); font-size: 12.5px; }
 .rb-cost-share { font-size: 11px; color: var(--ink-3); }
+.rb-resale-tag {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #ecfeff;
+  border: 1px solid #a5f3fc;
+  color: #0e7490;
+  font-size: 10.5px;
+  font-weight: 800;
+}
+.rb-stat-chip.resale { background: #ecfeff; color: #0e7490; border-color: #a5f3fc; }
+.rb-resale-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border: 1px dashed #22d3ee;
+  border-radius: 10px;
+  background: #f0fdff;
+}
+.rb-resale-card.saved { border-style: solid; border-color: #a7f3d0; background: #f0fdf4; }
+.rb-resale-title { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 800; color: var(--ink); }
+.rb-resale-card p { margin: 0; font-size: 11.5px; line-height: 1.35; color: var(--ink-3); }
+.rb-resale-signals { display: flex; flex-wrap: wrap; gap: 4px; }
+.rb-resale-signals span {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid #cffafe;
+  background: #fff;
+  color: #155e75;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.rb-resale-off, .rb-resale-on {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid #67e8f9;
+  background: #fff;
+  color: #0e7490;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.rb-resale-on { margin-top: 5px; }
+.rb-resale-off:hover, .rb-resale-on:hover { background: #ecfeff; }
 .rb-cost-share.high { color: #b45309; font-weight: 800; }
 .rb-comp-del {
   border: none;

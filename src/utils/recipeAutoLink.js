@@ -107,6 +107,7 @@ function normalizePhrase(raw) {
   // Normalize volumes: "1 litro" / "1 lt" / "1 l" -> "1l", "600 ml" -> "600ml"
   text = text.replace(/\b(\d+(?:\.\d+)?)\s*(litros?|lts?|l)\b/g, '$1l');
   text = text.replace(/\b(\d+(?:\.\d+)?)\s*(mililitros?|mls?)\b/g, '$1ml');
+  text = text.replace(/\b(\d{2,4})\s*mil\b/g, '$1ml'); // "coca 600 mil"
   text = text.replace(/\b(\d+(?:\.\d+)?)\s*(piezas?|pzas?|pz)\b/g, '$1pza');
   // Peso: "500 gr", "500 gramos" -> "500g"; "1 kilo", "1.5 kg" -> "1.5kg"
   text = text.replace(/(\d),(\d)/g, '$1.$2');
@@ -530,6 +531,84 @@ function grams(value) {
   return `${n(value)} g`;
 }
 
+/* ── Artículos de reventa ──
+ * Lo que se compra y se vende tal cual (refresco, cerveza, botana) es el mismo artículo:
+ * no lleva receta, descuenta su propio inventario y su costo es el de compra.
+ * Aquí sólo se propone; el negocio confirma antes de que quede marcado. */
+const RESALE_BRANDS = new Set([
+  'coca', 'cola', 'pepsi', 'sprite', 'fanta', 'fresca', 'jarritos', 'boing', 'sidral', 'manzanita', 'squirt', 'mirinda',
+  '7up', 'delaware', 'topochico', 'ciel', 'bonafont', 'epura', 'evian', 'electrolit', 'gatorade', 'powerade', 'monster',
+  'redbull', 'cerveza', 'corona', 'modelo', 'victoria', 'pacifico', 'tecate', 'indio', 'heineken', 'bohemia', 'michelob',
+  'stella', 'budweiser', 'sabritas', 'doritos', 'cheetos', 'ruffles', 'takis', 'fritos', 'tostitos', 'rancheritos',
+  'gansito', 'pinguinos', 'mamut', 'galleta', 'galletas', 'oreo', 'chokis', 'emperador', 'barrita', 'snickers',
+  'kitkat', 'mentos', 'chicle', 'trident', 'paleta', 'cacahuates', 'churrumais', 'maruchan', 'yogurt', 'yoghurt',
+]);
+const RESALE_DRINK_WORDS = new Set(['refresco', 'agua', 'jugo', 'cerveza', 'bebida', 'energetica', 'energizante', 'soda', 'botella', 'lata', 'isotonico']);
+const PREPARED_WORDS = new Set([
+  'sabor', 'natural', 'naturales', 'preparada', 'preparado', 'frappe', 'licuado', 'malteada', 'smoothie', 'cafe',
+  'capuchino', 'latte', 'michelada', 'limonada', 'naranjada', 'horchata', 'jamaica', 'casero', 'casera',
+]);
+
+function findWord(tokens, words) {
+  for (const token of tokens) {
+    if (words.has(token)) return token;
+    if (token.length >= 5) {
+      for (const word of words) if (word.length >= 5 && similarWord(word, token)) return token;
+    }
+  }
+  return '';
+}
+
+function detectResaleSignals(product = {}) {
+  const name = String(product.name || '');
+  if (!name || splitComboSegments(name).length > 1) return { candidate: false, signals: [] };
+  const tokens = tokenizeCanonical(name);
+  const barcode = String(product.barcode || '').trim();
+  const purchased = Boolean(product.hasPurchases);
+  const brand = findWord(tokens, RESALE_BRANDS);
+  const drink = findWord(tokens, RESALE_DRINK_WORDS);
+  let prepared = findWord(tokens, PREPARED_WORDS);
+  // "Agua natural 600 ml" es agua embotellada; "jugo natural" sí es preparado.
+  if (/^natural/.test(prepared) && drink === 'agua') prepared = '';
+  const volume = extractVolume(tokens);
+
+  const signals = [];
+  if (barcode) signals.push('Tiene código de barras');
+  if (purchased) signals.push('Se compra directo a proveedor');
+  if (brand) signals.push(`Artículo envasado conocido (${brand})`);
+  if (volume && drink) signals.push(`Presentación embotellada (${volume.replace(/^(\d+(?:\.\d+)?)(l|ml)$/, (m, num, unit) => `${num} ${unit === 'l' ? 'L' : 'ml'}`)})`);
+  // Un platillo preparado ("agua de sabor") sólo se toma por reventa si se compra o tiene código.
+  const candidate = Boolean(barcode || purchased || ((brand || (volume && drink)) && !prepared));
+  if (!candidate) return { candidate: false, signals: [] };
+  if (Number(product.unitCost) > 0) signals.push(`Ya tiene costo propio (${money(product.unitCost).toFixed(2)})`);
+  if (Number(product.globalStock) > 0) signals.push('Tiene existencias propias');
+  return { candidate: true, signals };
+}
+
+// Costo y margen de un artículo de reventa: su costo es el de compra, sin receta.
+function evaluateResaleCost(product = {}) {
+  const salePrice = money(product.price || 0);
+  const draftCost = n(product.unitCost || 0);
+  const alerts = [];
+  if (!(draftCost > 0)) {
+    alerts.push({ code: 'resale_no_cost', severity: 'warning', message: 'Sin costo de compra: captúralo en Compras o en el producto para costear la venta.' });
+  } else if (salePrice > 0.05 && draftCost > salePrice) {
+    alerts.push({ code: 'cost_exceeds_price', severity: 'error', message: `El costo de compra ($${draftCost.toFixed(2)}) supera el precio de venta ($${salePrice.toFixed(2)}).` });
+  } else if (salePrice > 0.05 && draftCost > salePrice * 0.65) {
+    alerts.push({ code: 'cost_ratio_high', severity: 'warning', message: `El costo es el ${Math.round((draftCost / salePrice) * 100)}% del precio; revisa el margen de este artículo.` });
+  }
+  const margin = Number((salePrice - draftCost).toFixed(2));
+  return {
+    draftCost,
+    salePrice,
+    margin,
+    marginPercent: salePrice > 0 ? Number(((margin / salePrice) * 100).toFixed(1)) : 0,
+    hasCycle: false,
+    alerts,
+    expandedDeductions: [],
+  };
+}
+
 function evaluateRecipeGuardrails({
   product,
   draftItems = [],
@@ -809,7 +888,7 @@ function suggestRecipeForProduct(product, indexedComponents, recipeGraph = new M
     }
   }
 
-  return {
+  const base = {
     productId: pid,
     productName: product.name,
     categoryId: product.categoryId ? Number(product.categoryId) : null,
@@ -822,6 +901,14 @@ function suggestRecipeForProduct(product, indexedComponents, recipeGraph = new M
     source: 'rules',
     ...guardrails,
   };
+
+  if (!items.length) {
+    const resale = detectResaleSignals(product);
+    if (resale.candidate) {
+      return { ...base, confidence: 'review', resale: { saved: false, signals: resale.signals }, ...evaluateResaleCost(product) };
+    }
+  }
+  return base;
 }
 
 function suggestRecipesForCatalog(products = [], components = [], recipeGraph = new Map()) {
@@ -944,6 +1031,8 @@ function applyAiRows({ suggestions = [], aiRows = [], componentMap = new Map(), 
 }
 
 module.exports = {
+  detectResaleSignals,
+  evaluateResaleCost,
   similarWord,
   estimatePortion,
   selectAiComponents,

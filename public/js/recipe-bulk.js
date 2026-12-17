@@ -56,8 +56,12 @@
     const total = Number(row.draftCost || 0);
     const share = price > 0 ? Math.round((total / price) * 100) : null;
     const breakdown = (row.items || []).map((it) => `${it.componentName}: ${rbLineTitle(it)}`).join('\n');
-    const tip = esc(`${breakdown}${breakdown ? '\n' : ''}Total: ${rbFmtLine(total)}`);
-    if (row.missingComponents?.length) {
+    const tip = esc(row.resale && !row.items?.length ? `Costo de compra del artículo: ${rbFmtLine(total)}` : `${breakdown}${breakdown ? '\n' : ''}Total: ${rbFmtLine(total)}`);
+    if (row.resale && !row.items?.length && !(total > 0)) {
+      return `<div><b>${fmtMoney(0)}</b></div>
+        <div class="rb-cost-share high" title="Captura el costo de compra para saber el margen real">Sin costo de compra</div>`;
+    }
+    if (!row.resale && row.missingComponents?.length) {
       return `<div title="${tip}"><b>${rbFmtCost(total)}</b></div>
         <div style="font-size:11.5px;color:var(--ink-3)" title="Falta costear lo que no tiene insumo">incompleto</div>`;
     }
@@ -119,15 +123,16 @@
   }
 
   function rbRenderCoverage() {
-    const cov = RB_OVERVIEW?.coverage || { totalProducts: 0, withRecipe: 0, withoutRecipe: 0, coveragePercent: 0, alertsCount: 0 };
+    const cov = RB_OVERVIEW?.coverage || { totalProducts: 0, withRecipe: 0, resale: 0, withoutRecipe: 0, coveragePercent: 0, alertsCount: 0 };
+    const resaleCount = Number(cov.resale || 0);
     const text = $('#rbCoverageText');
     const sub = $('#rbCoverageSub');
     const fill = $('#rbCoverageFill');
     if (text) {
-      text.textContent = `Cobertura de recetas: ${cov.withRecipe} / ${cov.totalProducts} productos (${cov.coveragePercent}%)`;
+      text.textContent = `Cobertura de recetas: ${cov.withRecipe + resaleCount} / ${cov.totalProducts} productos (${cov.coveragePercent}%)`;
     }
     if (sub) {
-      sub.textContent = `${cov.withoutRecipe} pendiente${cov.withoutRecipe === 1 ? '' : 's'} de ligar${cov.alertsCount ? ` · ⚠ ${cov.alertsCount} con alerta de costo` : ' · Sin alertas críticas'}`;
+      sub.textContent = `${cov.withoutRecipe} pendiente${cov.withoutRecipe === 1 ? '' : 's'} de ligar${resaleCount ? ` · ${resaleCount} de reventa` : ''}${cov.alertsCount ? ` · ⚠ ${cov.alertsCount} con alerta de costo` : ' · Sin alertas críticas'}`;
     }
     if (fill) {
       fill.style.width = `${Math.max(0, Math.min(100, cov.coveragePercent))}%`;
@@ -158,7 +163,29 @@
   }
 
   /* ── TAB 1: Autoligar por nombre ── */
+  // Reventa: el costo es el de compra del propio artículo (sin receta).
+  function rbRecalcResaleRowLocal(row) {
+    const prod = rbProductById(row.productId);
+    const salePrice = Number(prod?.price ?? row.salePrice ?? 0);
+    const cost = Number(prod?.unitCost ?? row.draftCost ?? 0);
+    const alerts = [];
+    if (!(cost > 0)) {
+      alerts.push({ severity: 'warning', message: 'Sin costo de compra: captúralo en Compras o en el producto para costear la venta.' });
+    } else if (salePrice > 0.05 && cost > salePrice) {
+      alerts.push({ severity: 'error', message: `El costo de compra (${rbFmtCost(cost)}) supera el precio de venta (${fmtMoney(salePrice)}).` });
+    } else if (salePrice > 0.05 && cost > salePrice * 0.65) {
+      alerts.push({ severity: 'warning', message: `El costo es el ${Math.round((cost / salePrice) * 100)}% del precio; revisa el margen de este artículo.` });
+    }
+    row.draftCost = Number(cost.toFixed(4));
+    row.salePrice = salePrice;
+    row.margin = Number((salePrice - cost).toFixed(2));
+    row.marginPercent = salePrice > 0 ? Number(((row.margin / salePrice) * 100).toFixed(1)) : 0;
+    row.alerts = alerts;
+    row.confidence = row.resale.saved ? 'saved' : (row.resale.confirmed ? 'high' : 'review');
+  }
+
   function rbRecalcAutoRowLocal(row) {
+    if (row.resale && !row.items.length) return rbRecalcResaleRowLocal(row);
     const prod = rbProductById(row.productId);
     const salePrice = Number(prod?.price ?? row.salePrice ?? 0);
     let draftCost = 0;
@@ -199,22 +226,23 @@
   }
 
   function rbRowIsSaveable(row) {
-    return row && (row.items.length > 0 || (row.hasExistingRecipe && row.dirty));
+    return row && (row.items.length > 0 || (row.hasExistingRecipe && row.dirty) || Boolean(row.resale && !row.resale.saved));
   }
 
   // Una receta a la que le falta un insumo no se marca sola para guardarse.
   function rbRowAutoChecks(row) {
+    if (row.resale) return false; // la reventa se confirma a propósito
     return row.items.length > 0 && !row.missingComponents?.length && (row.confidence !== 'saved' || row.replacesExisting);
   }
 
   function rbAiScope() {
-    const marked = RB_AUTO_ROWS.filter((r) => RB_AUTO_CHECKED.has(r.productId));
+    const marked = RB_AUTO_ROWS.filter((r) => RB_AUTO_CHECKED.has(r.productId) && !r.resale);
     if (RB_SELECTION_TOUCHED && marked.length && marked.length < RB_AUTO_ROWS.length) {
       return { kind: 'marked', ids: marked.map((r) => r.productId) };
     }
     const kind = Number($('#rbAutoCategory')?.value || 0) ? 'category' : 'all';
     // Lo que el negocio ya corrigió a mano no se vuelve a mandar ni se sobrescribe.
-    return { kind, ids: RB_AUTO_ROWS.filter((r) => !r.dirty).map((r) => r.productId) };
+    return { kind, ids: RB_AUTO_ROWS.filter((r) => !r.dirty && !r.resale).map((r) => r.productId) };
   }
 
   function rbUpdateAiButton() {
@@ -235,7 +263,14 @@
     const lbl = $('#rbAutoSelectedLabel');
     const saveBtn = $('#rbAutoSaveBtn');
     const checkAll = $('#rbAutoCheckAll');
-    if (lbl) lbl.textContent = `${validChecked.length} receta${validChecked.length === 1 ? '' : 's'} seleccionada${validChecked.length === 1 ? '' : 's'} para guardar`;
+    if (lbl) {
+      const resaleN = validChecked.filter((r) => r.resale && !r.items.length).length;
+      const recipeN = validChecked.length - resaleN;
+      const parts = [];
+      if (recipeN || !resaleN) parts.push(`${recipeN} receta${recipeN === 1 ? '' : 's'}`);
+      if (resaleN) parts.push(`${resaleN} de reventa`);
+      lbl.textContent = `${parts.join(' y ')} seleccionada${validChecked.length === 1 ? '' : 's'} para guardar`;
+    }
     if (saveBtn) saveBtn.disabled = validChecked.length === 0;
     if (checkAll) {
       checkAll.checked = RB_AUTO_ROWS.length > 0 && RB_AUTO_ROWS.every((r) => RB_AUTO_CHECKED.has(r.productId));
@@ -252,6 +287,7 @@
     const comp = rbComponentById(cid);
     const row = RB_AUTO_ROWS.find((r) => r.productId === pid);
     if (!comp || !row) return false;
+    row.resale = null;
     const existing = row.items.find((i) => Number(i.componentId) === cid);
     if (existing) {
       existing.quantity = Number((Number(existing.quantity || 0) + 1).toFixed(4));
@@ -289,6 +325,7 @@
         const high = RB_AUTO_ROWS.filter((r) => r.confidence === 'high').length;
         const rev = RB_AUTO_ROWS.filter((r) => r.confidence === 'review').length;
         const miss = RB_AUTO_ROWS.filter((r) => r.confidence === 'missing').length;
+        const resaleCnt = RB_AUTO_ROWS.filter((r) => r.resale).length;
         summaryEl.hidden = false;
         summaryEl.innerHTML = `
           <span class="rb-stat-chip">Mostrando: ${RB_AUTO_ROWS.length}</span>
@@ -297,6 +334,7 @@
           <span class="rb-stat-chip high">🟢 Seguros: ${high}</span>
           <span class="rb-stat-chip review">🟡 Por confirmar: ${rev}</span>
           <span class="rb-stat-chip missing">🔴 Sin coincidencia: ${miss}</span>
+          ${resaleCnt ? `<span class="rb-stat-chip resale" title="Se compran y se venden tal cual: sin receta, con su propio costo e inventario">🏷 Reventa: ${resaleCnt}</span>` : ''}
         `;
       }
     }
@@ -311,14 +349,16 @@
 
     tbody.innerHTML = RB_AUTO_ROWS.map((row) => {
       const isChecked = RB_AUTO_CHECKED.has(row.productId);
-      const confBadge = row.confidence === 'saved'
+      const confBadge = row.resale?.saved
+        ? '<span class="rb-conf-pill saved">✓ Reventa</span>'
+        : row.confidence === 'saved'
         ? '<span class="rb-conf-pill saved">✓ Guardada</span>'
         : row.confidence === 'edited'
           ? '<span class="rb-conf-pill edited">✎ Editada</span>'
           : row.confidence === 'high'
             ? '<span class="rb-conf-pill high">🟢 Segura</span>'
             : row.confidence === 'review'
-              ? `<button type="button" class="rb-conf-pill review is-clickable" data-rb-confirm-row="${row.productId}" title="Clic para confirmar cantidades como seguras">🟡 Confirmar ✓</button>`
+              ? `<button type="button" class="rb-conf-pill review is-clickable" data-rb-confirm-row="${row.productId}" title="${row.resale ? 'Clic para confirmar que es el mismo artículo (reventa)' : 'Clic para confirmar cantidades como seguras'}">🟡 Confirmar ✓</button>`
               : '<span class="rb-conf-pill missing">🔴 Pendiente</span>';
 
       const itemsHtml = row.items.map((it, idx) => `
@@ -349,6 +389,18 @@
           <i class="ph-bold ph-warning"></i><span>${esc(a.message)}</span>
         </div>`).join('');
 
+      const hideEditor = Boolean(row.resale && !row.items.length);
+      const resaleCardHtml = hideEditor ? `
+        <div class="rb-resale-card${row.resale.saved ? ' saved' : ''}">
+          <div class="rb-resale-title"><i class="ph-bold ph-tag"></i> Es el mismo artículo que se compra y se vende</div>
+          <p>Se vende tal cual: no lleva receta, descuenta su propio inventario y su costo es el de compra.</p>
+          ${(row.resale.signals || []).length ? `<div class="rb-resale-signals">${row.resale.signals.map((sg) => `<span>${esc(sg)}</span>`).join('')}</div>` : ''}
+          <button type="button" class="rb-resale-off" data-rb-resale-off="${row.productId}">${row.resale.saved ? 'Quitar marca de reventa' : 'No es reventa: armar receta'}</button>
+        </div>` : '';
+      const resaleOfferHtml = (!row.resale && !row.items.length && !row.hasExistingRecipe)
+        ? `<button type="button" class="rb-resale-on" data-rb-resale-on="${row.productId}" title="Úsalo para lo que compras y vendes tal cual (refresco, botana): sin receta, con su propio costo e inventario"><i class="ph-bold ph-tag"></i> Es el mismo artículo (reventa)</button>`
+        : '';
+
       return `<tr data-rb-pid="${row.productId}">
         <td><input type="checkbox" data-rb-check="${row.productId}" ${isChecked ? 'checked' : ''} aria-label="Marcar ${esc(row.productName)}" /></td>
         <td>
@@ -356,16 +408,18 @@
           <div style="font-size:11.5px;color:var(--ink-3)">${esc(row.categoryName)} · Venta ${fmtMoney(row.salePrice)}</div>
           ${row.replacesExisting ? `<span class="rb-replace-badge" title="Al guardar sustituirá la receta anterior de este producto">↻ Sustituirá receta actual (${row.previousCount || 1} comp.)</span>` : ''}
           ${row.source === 'ai' ? '<span class="item-type-pill recipe">IA</span>' : ''}
+          ${row.resale ? '<div><span class="rb-resale-tag" title="Mismo artículo que se compra y se vende: sin receta, con su propio costo e inventario">Reventa</span></div>' : ''}
         </td>
         <td>${confBadge}</td>
         <td>
-          <div class="rb-comp-list">${itemsHtml}</div>
+          ${hideEditor ? resaleCardHtml : `<div class="rb-comp-list">${itemsHtml}</div>
           ${row.items.length ? `<div class="rb-comp-total"><span>Suma de insumos</span><b data-rb-sum>${rbFmtLine(row.draftCost)}</b></div>` : ''}
           <div class="rb-inline-add">
             <select data-rb-add-sel="${row.productId}">${compSelectTemplate}</select>
             <button type="button" class="btn btn-ghost btn-sm" data-rb-add-btn="${row.productId}"><i class="ph-bold ph-plus"></i></button>
           </div>
           ${missingHtml}
+          ${resaleOfferHtml}`}
         </td>
         <td>${deductHtml}${alertsHtml}</td>
         <td class="num" style="white-space:nowrap" data-rb-cost-cell>${rbCostCellHtml(row)}</td>
@@ -386,10 +440,15 @@
       btn.addEventListener('click', () => {
         const pid = Number(btn.dataset.rbConfirmRow);
         const row = RB_AUTO_ROWS.find((r) => r.productId === pid);
-        if (!row || !row.items.length) return;
-        row.items.forEach((it) => { it.needsQtyReview = false; });
-        row.missingComponents = [];
-        row.confidence = 'high';
+        if (!row || (!row.items.length && !row.resale)) return;
+        if (row.resale && !row.items.length) {
+          row.resale.confirmed = true;
+          rbRecalcAutoRowLocal(row);
+        } else {
+          row.items.forEach((it) => { it.needsQtyReview = false; });
+          row.missingComponents = [];
+          row.confidence = 'high';
+        }
         RB_AUTO_CHECKED.add(row.productId);
         rbRenderAutoTable();
       });
@@ -484,7 +543,53 @@
       });
     });
 
+    tbody.querySelectorAll('[data-rb-resale-on]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (rbMarkRowResale(Number(btn.dataset.rbResaleOn))) rbRenderAutoTable();
+      });
+    });
+    tbody.querySelectorAll('[data-rb-resale-off]').forEach((btn) => {
+      btn.addEventListener('click', () => rbUnmarkRowResale(Number(btn.dataset.rbResaleOff)));
+    });
+
     rbUpdateAutoFooter();
+  }
+
+  // Reventa: lo que se compra y se vende tal cual no lleva receta. Marcar es explícito y
+  // reversible hasta guardar; guardar es lo que deja la marca en el negocio.
+  function rbMarkRowResale(pid) {
+    const row = RB_AUTO_ROWS.find((r) => r.productId === pid);
+    if (!row || row.items.length || row.hasExistingRecipe) return false;
+    if (!row.resale) row.resale = { saved: false, manual: true, signals: ['Marcado por ti'] };
+    row.resale.confirmed = true;
+    rbRecalcAutoRowLocal(row);
+    RB_AUTO_CHECKED.add(pid);
+    RB_SELECTION_TOUCHED = true;
+    return true;
+  }
+
+  async function rbUnmarkRowResale(pid) {
+    const row = RB_AUTO_ROWS.find((r) => r.productId === pid);
+    if (!row?.resale) return;
+    if (!row.resale.saved) {
+      row.resale = null;
+      RB_AUTO_CHECKED.delete(pid);
+      rbRecalcAutoRowLocal(row);
+      rbRenderAutoTable();
+      return;
+    }
+    try {
+      await api('/api/supplies/recipes/resale', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ productIds: [pid], resale: false }),
+      });
+      toast('Marca de reventa quitada: el producto vuelve a pendientes');
+      await rbLoadOverview();
+      await rbRunAutoSuggest({ reanalyzeExisting: false });
+    } catch (err) {
+      toast(err.message || 'No se pudo quitar la marca', true);
+    }
   }
 
   // El insumo recién creado se agrega a las filas que lo pedían, sin volver a analizar
@@ -874,6 +979,15 @@
       let confirmedCount = 0;
       let incomplete = 0;
       for (const row of RB_AUTO_ROWS) {
+        if (row.resale && !row.items.length) {
+          if (!row.resale.saved) {
+            row.resale.confirmed = true;
+            rbRecalcAutoRowLocal(row);
+            RB_AUTO_CHECKED.add(row.productId);
+            confirmedCount += 1;
+          }
+          continue;
+        }
         if (row.items.length > 0 && row.missingComponents?.length) {
           incomplete += 1;
         } else if (row.items.length > 0) {
@@ -888,6 +1002,24 @@
         toast(`${confirmedCount} receta${confirmedCount === 1 ? '' : 's'} marcada${confirmedCount === 1 ? '' : 's'} como seguras — presiona Guardar recetas seleccionadas`);
       } else {
         toast(incomplete ? 'Las filas con insumos faltantes no se marcan: créalos o revísalas una por una' : 'No hay filas con insumos sugeridos para marcar', true);
+      }
+    });
+
+    $('#rbMarkResaleBtn')?.addEventListener('click', () => {
+      const marked = RB_AUTO_ROWS.filter((r) => RB_AUTO_CHECKED.has(r.productId));
+      if (!marked.length) return toast('Marca primero los productos que compras y vendes tal cual (por ejemplo, un refresco)', true);
+      let done = 0;
+      let withRecipe = 0;
+      for (const row of marked) {
+        if (row.resale?.saved) continue;
+        if (rbMarkRowResale(row.productId)) done += 1;
+        else withRecipe += 1;
+      }
+      rbRenderAutoTable();
+      if (done) {
+        toast(`${done} marcado${done === 1 ? '' : 's'} como reventa — presiona Guardar para dejarlo en el negocio${withRecipe ? `. ${withRecipe} con receta no se cambió${withRecipe === 1 ? '' : 'on'}` : ''}`);
+      } else {
+        toast('Los marcados ya tienen receta: quítasela primero si quieres tratarlos como reventa', true);
       }
     });
 
@@ -907,13 +1039,15 @@
         if (cid > 0) rbAddManualComponentToRow(pid, cid);
       });
 
-      const toSave = RB_AUTO_ROWS
-        .filter((r) => RB_AUTO_CHECKED.has(r.productId) && rbRowIsSaveable(r))
+      const saveable = RB_AUTO_ROWS.filter((r) => RB_AUTO_CHECKED.has(r.productId) && rbRowIsSaveable(r));
+      const resaleIds = saveable.filter((r) => r.resale && !r.items.length).map((r) => r.productId);
+      const toSave = saveable
+        .filter((r) => !(r.resale && !r.items.length))
         .map((r) => ({
           productId: r.productId,
           items: r.items.map((it) => ({ componentId: it.componentId, quantity: it.quantity, notes: it.reason || '' })),
         }));
-      if (!toSave.length) return toast('Selecciona al menos una receta con componentes', true);
+      if (!toSave.length && !resaleIds.length) return toast('Selecciona al menos una receta o un artículo de reventa', true);
       const incomplete = RB_AUTO_ROWS.filter((r) => RB_AUTO_CHECKED.has(r.productId) && r.items.length && r.missingComponents?.length).length;
       if (incomplete && !(await askConfirm(
         '¿Guardar recetas incompletas?',
@@ -923,17 +1057,31 @@
       const btn = $('#rbAutoSaveBtn');
       if (btn) btn.disabled = true;
       try {
-        const res = await api('/api/supplies/recipes/bulk-save', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ recipes: toSave }),
-        });
-        await rbAfterRecipesMutated(`¡Listo! ${res.savedCount} receta${res.savedCount === 1 ? '' : 's'} guardada${res.savedCount === 1 ? '' : 's'} y actualizada${res.savedCount === 1 ? '' : 's'} en Insumos y Productos`);
+        const res = toSave.length
+          ? await api('/api/supplies/recipes/bulk-save', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ recipes: toSave }),
+          })
+          : { savedCount: 0 };
+        const resaleRes = resaleIds.length
+          ? await api('/api/supplies/recipes/resale', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ productIds: resaleIds, resale: true }),
+          })
+          : { changed: 0, skipped: [] };
+        const parts = [];
+        if (toSave.length) parts.push(`${res.savedCount} receta${res.savedCount === 1 ? '' : 's'} guardada${res.savedCount === 1 ? '' : 's'}`);
+        if (resaleRes.changed) parts.push(`${resaleRes.changed} artículo${resaleRes.changed === 1 ? '' : 's'} de reventa confirmado${resaleRes.changed === 1 ? '' : 's'}`);
+        res.summary = parts.join(' y ') || 'Sin cambios';
+        await rbAfterRecipesMutated(`¡Listo! ${res.summary}`);
+        if (resaleRes.skipped?.length) toast(`${resaleRes.skipped.length} no se marcó como reventa: ${resaleRes.skipped[0].reason}`, true);
         // Reload showing the real saved DB state (not overwriting with fresh guesses)
         await rbRunAutoSuggest({ reanalyzeExisting: false });
         const note = $('#rbAutoStatusNote');
         if (note) {
-          note.textContent = `✓ ${res.savedCount} receta${res.savedCount === 1 ? '' : 's'} guardada${res.savedCount === 1 ? '' : 's'} correctamente en base de datos.`;
+          note.textContent = `✓ ${res.summary} correctamente en base de datos.`;
         }
       } catch (err) {
         toast(err.message || 'No se pudieron guardar las recetas', true);

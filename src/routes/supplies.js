@@ -25,7 +25,9 @@ const {
   suggestRecipesForCatalog,
   selectAiComponents,
   applyAiRows,
+  evaluateResaleCost,
 } = require('../utils/recipeAutoLink');
+const { loadResaleIds, setResale, clearResale, ensureResaleSchema } = require('../utils/recipeResale');
 
 // Tope de productos por consulta a la IA; la pantalla parte las selecciones grandes.
 const AI_BATCH_MAX = 25;
@@ -217,9 +219,10 @@ router.get('/components', async (req, res, next) => {
 });
 
 async function loadRecipeWorkbenchContext(t) {
-  const [finishedRows, componentRows, categories, stocks, recipeGraph, recipeSummaries] = await Promise.all([
+  const resaleIds = await loadResaleIds(t);
+  const [finishedRows, componentRows, categories, stocks, recipeGraph, recipeSummaries, purchasedRows] = await Promise.all([
     t.all(
-      `SELECT p.id, p.name, COALESCE(p.description, '') AS description, p.category_id,
+      `SELECT p.id, p.name, COALESCE(p.description, '') AS description, p.category_id, COALESCE(p.barcode, '') AS barcode,
               COALESCE(c.name, 'Sin categoría') AS category_name,
               COALESCE(p.price, 0)::float AS price,
               COALESCE(p.unit_cost, 0)::float AS unit_cost,
@@ -248,7 +251,15 @@ async function loadRecipeWorkbenchContext(t) {
     t.all('SELECT product_id, COALESCE(SUM(quantity), 0)::float AS quantity FROM {s}.branch_inventory GROUP BY product_id'),
     loadRecipeGraph(t),
     listRecipeSummaries(t),
+    // Un producto que aparece en compras se compra directo: es un artículo de reventa.
+    t.all(
+      `SELECT DISTINCT i.product_id
+       FROM {s}.purchase_order_items i
+       JOIN {s}.purchase_orders o ON o.id = i.purchase_order_id
+       WHERE o.status <> 'cancelled'`
+    ),
   ]);
+  const purchasedIds = new Set(purchasedRows.map((row) => Number(row.product_id)));
 
   const stockMap = new Map(stocks.map((row) => [Number(row.product_id), n(row.quantity)]));
   const components = componentRows.map((row) => {
@@ -283,6 +294,9 @@ async function loadRecipeWorkbenchContext(t) {
       id,
       name: row.name,
       description: row.description || '',
+      barcode: row.barcode || '',
+      hasPurchases: purchasedIds.has(id),
+      isResale: resaleIds.has(id) && !hasRecipe,
       categoryId: row.category_id ? Number(row.category_id) : null,
       categoryName: row.category_name || 'Sin categoría',
       price: money(row.price),
@@ -397,14 +411,16 @@ router.get('/recipes/overview', async (req, res, next) => {
     const ctx = await loadRecipeWorkbenchContext(req.tdb);
     const totalProducts = ctx.products.length;
     const withRecipe = ctx.products.filter((p) => p.hasRecipe).length;
-    const withoutRecipe = totalProducts - withRecipe;
+    const resale = ctx.products.filter((p) => p.isResale).length;
+    const withoutRecipe = totalProducts - withRecipe - resale;
     const alertsCount = ctx.products.filter((p) => p.alerts.some((a) => a.severity === 'error')).length;
     res.json({
       coverage: {
         totalProducts,
         withRecipe,
+        resale,
         withoutRecipe,
-        coveragePercent: totalProducts > 0 ? Number(((withRecipe / totalProducts) * 100).toFixed(1)) : 0,
+        coveragePercent: totalProducts > 0 ? Number((((withRecipe + resale) / totalProducts) * 100).toFixed(1)) : 0,
         alertsCount,
       },
       categories: ctx.categories,
@@ -436,14 +452,17 @@ router.post('/recipes/auto-suggest', async (req, res, next) => {
     if (requestedIds && requestedIds.size) {
       targetProducts = targetProducts.filter((p) => requestedIds.has(p.id));
     } else {
-      if (onlyWithoutRecipe) targetProducts = targetProducts.filter((p) => !p.hasRecipe);
+      if (onlyWithoutRecipe) targetProducts = targetProducts.filter((p) => !p.hasRecipe && !p.isResale);
       if (categoryId > 0) targetProducts = targetProducts.filter((p) => p.categoryId === categoryId);
     }
 
     const existingSaved = [];
     const needsAutoSuggest = [];
+    const savedResale = [];
     for (const p of targetProducts) {
-      if (!reanalyzeExisting && p.hasRecipe && Array.isArray(p.recipeItems) && p.recipeItems.length > 0) {
+      if (p.isResale) {
+        savedResale.push(p);
+      } else if (!reanalyzeExisting && p.hasRecipe && Array.isArray(p.recipeItems) && p.recipeItems.length > 0) {
         existingSaved.push(p);
       } else {
         needsAutoSuggest.push(p);
@@ -452,9 +471,11 @@ router.post('/recipes/auto-suggest', async (req, res, next) => {
 
     const generated = suggestRecipesForCatalog(needsAutoSuggest, ctx.components, ctx.recipeGraph);
     let aiMeta = { usedAi: false, aiNote: reanalyzeExisting ? 'Motor inteligente de reglas aplicado (listo para guardar o sustituir).' : 'Recetas actuales cargadas.' };
-    if (useAi && generated.length) {
+    // Los artículos de reventa no necesitan IA: no se mandan ni se pagan.
+    const aiTargets = generated.filter((row) => !row.resale);
+    if (useAi && aiTargets.length) {
       const productsById = new Map(ctx.products.map((p) => [p.id, p]));
-      aiMeta = await enrichSuggestionsWithAi(generated, productsById, ctx.components, ctx.componentMap, ctx.recipeGraph);
+      aiMeta = await enrichSuggestionsWithAi(aiTargets, productsById, ctx.components, ctx.componentMap, ctx.recipeGraph);
     } else if (!reanalyzeExisting && !existingSaved.length) {
       aiMeta = { usedAi: false, aiNote: 'Motor inteligente de reglas aplicado.' };
     }
@@ -506,7 +527,23 @@ router.post('/recipes/auto-suggest', async (req, res, next) => {
       };
     });
 
+    const resaleRows = savedResale.map((p) => ({
+      productId: p.id,
+      productName: p.name,
+      categoryId: p.categoryId,
+      categoryName: p.categoryName,
+      missingDetails: [],
+      missingComponents: [],
+      hasExistingRecipe: false,
+      confidence: 'saved',
+      items: [],
+      source: 'saved',
+      resale: { saved: true, signals: ['Confirmado como el mismo artículo (reventa)'] },
+      ...evaluateResaleCost(p),
+    }));
+
     const byPid = new Map([
+      ...resaleRows.map((r) => [r.productId, r]),
       ...savedRows.map((r) => [r.productId, r]),
       ...generated.map((r) => [r.productId, r]),
     ]);
@@ -528,8 +565,24 @@ router.post('/recipes/auto-suggest', async (req, res, next) => {
   }
 });
 
+// Marca (o quita la marca de) artículos de reventa: lo que se compra y se vende tal cual.
+router.post('/recipes/resale', async (req, res, next) => {
+  try {
+    const ids = Array.isArray(req.body?.productIds) ? req.body.productIds : [];
+    if (!ids.length) return res.status(400).json({ error: 'Elige al menos un producto' });
+    if (ids.length > 500) return res.status(400).json({ error: 'Máximo 500 productos por lote' });
+    const on = req.body?.resale !== false;
+    await ensureResaleSchema(req.tdb);
+    const result = await req.tdb.tx((tx) => setResale(tx, ids, on, req.user?.username || 'admin'));
+    res.json({ ok: true, resale: on, ...result });
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.post('/recipes/bulk-save', async (req, res, next) => {
   try {
+    await ensureResaleSchema(req.tdb);
     const recipes = Array.isArray(req.body?.recipes) ? req.body.recipes : [];
     if (!recipes.length) return res.status(400).json({ error: 'Envía al menos una receta para guardar' });
     if (recipes.length > 200) return res.status(400).json({ error: 'Máximo 200 recetas por lote' });
@@ -577,6 +630,7 @@ router.post('/recipes/bulk-save', async (req, res, next) => {
         saved.push(details);
         for (const row of affectedProducts || []) updatedCostIds.add(Number(row.productId));
       }
+      await clearResale(tx, orderedPids);
 
       return { savedCount: saved.length, updatedCostsCount: updatedCostIds.size, saved };
     });

@@ -11,6 +11,8 @@ const {
   selectAiComponents,
   checkComponentForProduct,
   similarWord,
+  detectResaleSignals,
+  evaluateResaleCost,
   applyAiRows,
 } = require('../src/utils/recipeAutoLink');
 
@@ -438,5 +440,63 @@ test('la pantalla muestra costo por insumo, suma y porcentaje del precio', () =>
   assert.match(recipeBulkJs, /rbRefreshRowCosts\(row\)/);
   assert.match(recipeBulkJs, /Suma de insumos/);
   assert.match(recipeBulkJs, /Costo \$\{share\}% del precio/);
-  assert.match(appHtml, /recipe-bulk\.js\?v=20261216-rb-grid/);
+  assert.match(appHtml, /recipe-bulk\.js\?v=20261216-rb-resale/);
+});
+
+const resaleCatalog = [
+  { id: 1, name: 'Agua de sabor', price: 39, unitCost: 0 },
+  { id: 2, name: 'COCA 1 LTS', price: 59, unitCost: 31.5 },
+  { id: 3, name: 'COCA 600 MIL', price: 39, unitCost: 0 },
+  { id: 4, name: 'Mini coca', price: 25, unitCost: 0 },
+  { id: 5, name: 'Sabritas 45 g', price: 22, unitCost: 14, barcode: '7501011111111' },
+  { id: 6, name: 'Cerveza Corona 355 ml', price: 45, unitCost: 0, hasPurchases: true },
+  { id: 7, name: 'Alitas 500 g', price: 149, unitCost: 0 },
+  { id: 8, name: 'COCA 600 ml + ALITAS 8', price: 129, unitCost: 0 },
+];
+
+test('lo que se compra y se vende tal cual se propone como reventa, sin inventar recetas', () => {
+  const rows = suggestRecipesForCatalog(resaleCatalog, [], new Map());
+  const by = (name) => rows.find((r) => r.productName === name);
+  for (const name of ['COCA 1 LTS', 'COCA 600 MIL', 'Mini coca', 'Sabritas 45 g', 'Cerveza Corona 355 ml']) {
+    assert.ok(by(name).resale, name + ' debe proponerse como reventa');
+    assert.equal(by(name).confidence, 'review', 'queda por confirmar, nunca confirmado solo');
+    assert.equal(by(name).items.length, 0);
+  }
+  // Un platillo preparado, un platillo con peso y un combo no son reventa.
+  for (const name of ['Agua de sabor', 'Alitas 500 g', 'COCA 600 ml + ALITAS 8']) assert.equal(by(name).resale, undefined, name);
+  assert.match(by('Sabritas 45 g').resale.signals.join('|'), /código de barras/);
+  assert.match(by('Cerveza Corona 355 ml').resale.signals.join('|'), /compra directo/);
+  assert.equal(parseSegmentQuantity('COCA 600 MIL').tokens.includes('600ml'), true, '600 MIL es 600 ml');
+});
+
+test('si existe el insumo, la receta 1 a 1 gana y no se ofrece reventa', () => {
+  const rows = suggestRecipesForCatalog([{ id: 2, name: 'COCA 1 LTS', price: 59 }],
+    [{ id: 50, name: 'Coca 1 L', itemType: 'supply', unit: 'pcs', unitCost: 30 }], new Map());
+  assert.equal(rows[0].resale, undefined);
+  assert.deepEqual(rows[0].items.map((i) => [i.componentId, i.quantity]), [[50, 1]]);
+});
+
+test('la reventa se costea con su propio costo de compra y avisa si falta o es incoherente', () => {
+  const ok = evaluateResaleCost({ price: 59, unitCost: 31.5 });
+  assert.equal(ok.draftCost, 31.5);
+  assert.equal(ok.margin, 27.5);
+  assert.equal(ok.marginPercent, 46.6);
+  assert.deepEqual(ok.alerts, []);
+  assert.equal(evaluateResaleCost({ price: 39, unitCost: 0 }).alerts[0].code, 'resale_no_cost');
+  assert.equal(evaluateResaleCost({ price: 39, unitCost: 45 }).alerts[0].code, 'cost_exceeds_price');
+  assert.equal(evaluateResaleCost({ price: 100, unitCost: 80 }).alerts[0].code, 'cost_ratio_high');
+});
+
+test('la reventa quedó conectada: tabla perezosa, ruta, IA excluida y botones', () => {
+  const resaleJs = fs.readFileSync(path.join(__dirname, '..', 'src', 'utils', 'recipeResale.js'), 'utf8');
+  const dbJs = fs.readFileSync(path.join(__dirname, '..', 'src', 'db', 'index.js'), 'utf8');
+  assert.ok(resaleJs.includes('CREATE TABLE IF NOT EXISTS {s}.recipe_resale_items'));
+  assert.ok(resaleJs.includes('ON DELETE CASCADE'));
+  assert.ok(suppliesRouteJs.includes("router.post('/recipes/resale'"));
+  assert.ok(suppliesRouteJs.includes('generated.filter((row) => !row.resale)'));
+  assert.ok(suppliesRouteJs.includes('await clearResale(tx, orderedPids)'));
+  assert.ok(recipeBulkJs.includes('data-rb-resale-on'));
+  assert.ok(recipeBulkJs.includes('/api/supplies/recipes/resale'));
+  assert.ok(appHtml.includes('id="rbMarkResaleBtn"'));
+  assert.ok(!dbJs.includes('recipe_resale_items'), 'no cambia el esquema que se migra al desplegar');
 });
