@@ -1,5 +1,6 @@
 const { onDataWrite } = require('../db');
 const { money, preciseCost, recordCostLedgerEntry } = require('./costing');
+const { loadResaleRecipeInfo, dropResaleExtras } = require('./recipeResale');
 
 const ensuredSchemas = new Set();
 onDataWrite((change) => {
@@ -39,6 +40,14 @@ const SUPPLY_CATEGORIES = Object.freeze([
 function n(value) {
   const number = Number(value);
   return Number.isFinite(number) ? Number(number.toFixed(4)) : 0;
+}
+
+// Un componente con "descontar completa" costea con su cantidad (puede ser 0.4) pero el
+// inventario descuenta piezas enteras: 0.4 -> 1, 2 -> 2, 2.5 -> 3.
+function deductQuantity(quantity, full) {
+  const qty = n(quantity);
+  if (!full || qty <= 0) return qty;
+  return Math.max(1, Math.ceil(qty - 1e-9));
 }
 
 function normalizeStockUnit(raw, fallback = 'pcs') {
@@ -101,6 +110,15 @@ async function ensureSupplyRecipeSchema(t) {
     CREATE INDEX IF NOT EXISTS idx_product_recipe_product ON {s}.product_recipe_items(product_id);
     CREATE INDEX IF NOT EXISTS idx_product_recipe_component ON {s}.product_recipe_items(component_id);
   `);
+  // "Descontar completa": el decimal sólo costea y el inventario baja la receta entera.
+  const hasDeductFull = await t.get(
+    `SELECT 1 AS ok FROM information_schema.columns
+     WHERE table_schema = $1 AND table_name = 'product_recipe_items' AND column_name = 'deduct_full'`,
+    [t.schema]
+  );
+  if (!hasDeductFull) {
+    await t.run('ALTER TABLE {s}.product_recipe_items ADD COLUMN IF NOT EXISTS deduct_full SMALLINT NOT NULL DEFAULT 0');
+  }
   ensuredSchemas.add(t.schema);
 }
 
@@ -116,7 +134,7 @@ function activeInventoryProductWhere(alias = '') {
 async function loadRecipeGraph(t) {
   await ensureSupplyRecipeSchema(t);
   const rows = await t.all(
-    `SELECT product_id, component_id, quantity::float AS quantity, notes
+    `SELECT product_id, component_id, quantity::float AS quantity, notes, deduct_full
      FROM {s}.product_recipe_items
      ORDER BY product_id, id`
   );
@@ -127,7 +145,21 @@ async function loadRecipeGraph(t) {
     const quantity = n(row.quantity);
     if (!productId || !componentId || quantity <= 0) continue;
     if (!graph.has(productId)) graph.set(productId, []);
-    graph.get(productId).push({ componentId, quantity, notes: row.notes || '' });
+    // La arista lleva lo que se DESCUENTA; el costo se calcula aparte con la cantidad real.
+    graph.get(productId).push({
+      componentId,
+      quantity: deductQuantity(quantity, Number(row.deduct_full) === 1),
+      notes: row.notes || '',
+    });
+  }
+  // Reventa con receta: además de los extras, descuenta el propio artículo (1 por venta).
+  // expandProductRecipe ya trata una referencia a sí mismo como descuento directo.
+  if (graph.size) {
+    const resale = await loadResaleRecipeInfo(t);
+    for (const productId of resale.keys()) {
+      const edges = graph.get(productId);
+      if (edges?.length) edges.unshift({ componentId: productId, quantity: 1, notes: '', self: true });
+    }
   }
   return graph;
 }
@@ -333,6 +365,8 @@ async function recalculateAffectedRecipeCosts(tx, changedIds = [], explicitParen
   for (const nodeId of affected) visit(nodeId);
 
   const productMap = new Map(products.map((row) => [Number(row.id), { name: row.name, unitCost: preciseCost(row.unit_cost) }]));
+  // Reventa con receta: el costo es el de compra del artículo + sus extras.
+  const resaleBase = await loadResaleRecipeInfo(tx);
   const updates = [];
   for (const parentId of ordered) {
     const recipe = byParent.get(parentId) || [];
@@ -341,7 +375,8 @@ async function recalculateAffectedRecipeCosts(tx, changedIds = [], explicitParen
       const compCost = productMap.get(edge.componentId)?.unitCost || 0;
       return sum + (edge.quantity * compCost);
     }, 0);
-    const nextCost = preciseCost(rawCost);
+    const purchaseCost = resaleBase.has(parentId) ? resaleBase.get(parentId).baseCost : 0;
+    const nextCost = preciseCost(rawCost + purchaseCost);
     const current = productMap.get(parentId);
     const previousCost = current ? current.unitCost : 0;
     if (current) current.unitCost = nextCost;
@@ -361,7 +396,9 @@ async function recalculateAffectedRecipeCosts(tx, changedIds = [], explicitParen
         newStock: 0,
         newCost: nextCost,
         method: 'recipe_sum',
-        notes: meta.notes || `Costo recalculado por suma de ${recipe.length} componente${recipe.length === 1 ? '' : 's'} de receta`,
+        notes: meta.notes || (resaleBase.has(parentId)
+          ? `Costo de compra del artículo + ${recipe.length} insumo${recipe.length === 1 ? '' : 's'} extra`
+          : `Costo recalculado por suma de ${recipe.length} componente${recipe.length === 1 ? '' : 's'} de receta`),
         actor: meta.actor || 'sistema',
       });
     }
@@ -386,7 +423,7 @@ async function getProductRecipeDetails(t, productId) {
   if (!product) return null;
 
   const rows = await t.all(
-    `SELECT r.id, r.component_id, r.quantity::float AS quantity, r.notes,
+    `SELECT r.id, r.component_id, r.quantity::float AS quantity, r.notes, r.deduct_full,
             p.name AS component_name, COALESCE(p.item_type,'product') AS item_type,
             p.supply_category, p.stock_unit, p.grocery_unit,
             COALESCE(p.unit_cost, 0)::float AS unit_cost,
@@ -413,6 +450,7 @@ async function getProductRecipeDetails(t, productId) {
       categoryName: row.item_type === 'supply' ? (row.supply_category || 'Otros insumos') : row.category_name,
       unit: productDisplayUnit(row),
       quantity,
+      deductFull: Number(row.deduct_full) === 1,
       unitCost,
       lineCost,
       globalStock: n(row.global_stock),
@@ -420,7 +458,10 @@ async function getProductRecipeDetails(t, productId) {
     };
   });
 
-  const recipeCost = preciseCost(items.reduce((sum, item) => sum + item.lineCost, 0));
+  const extrasCost = preciseCost(items.reduce((sum, item) => sum + item.lineCost, 0));
+  const resaleInfo = items.length ? (await loadResaleRecipeInfo(t)).get(pid) : null;
+  const purchaseCost = resaleInfo ? resaleInfo.baseCost : 0;
+  const recipeCost = preciseCost(extrasCost + purchaseCost);
   const salePrice = money(product.price);
   const effectiveCost = items.length ? recipeCost : preciseCost(product.unit_cost);
   const margin = money(salePrice - effectiveCost);
@@ -433,6 +474,8 @@ async function getProductRecipeDetails(t, productId) {
     unitCost: effectiveCost,
     recipeCost,
     hasRecipe: items.length > 0,
+    // Reventa con receta: recipeCost ya incluye el costo de compra del artículo.
+    resale: resaleInfo ? { baseCost: purchaseCost, extrasCost } : null,
     margin,
     marginPercent,
     items,
@@ -443,7 +486,7 @@ async function listRecipeSummaries(t, productIds = null) {
   await ensureSupplyRecipeSchema(t);
   const filterByIds = Array.isArray(productIds) && productIds.length > 0;
   const rows = await t.all(
-    `SELECT r.product_id, r.component_id, r.quantity::float AS quantity, r.notes,
+    `SELECT r.product_id, r.component_id, r.quantity::float AS quantity, r.notes, r.deduct_full,
             p.name AS component_name, COALESCE(p.item_type,'product') AS item_type,
             p.stock_unit, p.grocery_unit, COALESCE(p.unit_cost, 0)::float AS unit_cost
      FROM {s}.product_recipe_items r
@@ -455,7 +498,7 @@ async function listRecipeSummaries(t, productIds = null) {
   const map = new Map();
   for (const row of rows) {
     const pid = Number(row.product_id);
-    if (!map.has(pid)) map.set(pid, { count: 0, recipeCost: 0, items: [] });
+    if (!map.has(pid)) map.set(pid, { count: 0, recipeCost: 0, items: [], resale: null });
     const entry = map.get(pid);
     const quantity = n(row.quantity);
     const unitCost = preciseCost(row.unit_cost);
@@ -468,10 +511,21 @@ async function listRecipeSummaries(t, productIds = null) {
       itemType: row.item_type || 'product',
       unit: productDisplayUnit(row),
       quantity,
+      deductFull: Number(row.deduct_full) === 1,
       unitCost,
       lineCost,
       notes: row.notes || '',
     });
+  }
+  // Reventa con receta: el costo de la receta incluye el costo de compra del artículo.
+  if (map.size) {
+    const resale = await loadResaleRecipeInfo(t);
+    for (const [pid, entry] of map) {
+      const info = resale.get(pid);
+      if (!info) continue;
+      entry.resale = { baseCost: info.baseCost, extrasCost: entry.recipeCost };
+      entry.recipeCost = preciseCost(entry.recipeCost + info.baseCost);
+    }
   }
   return map;
 }
@@ -494,6 +548,10 @@ async function saveProductRecipe(tx, productId, inputItems = [], actor = '') {
     const componentId = Number(row?.componentId ?? row?.component_id ?? row?.id ?? 0);
     const quantity = n(row?.quantity ?? row?.qty ?? 0);
     const notes = String(row?.notes || '').trim().slice(0, 160);
+    // undefined = no se dijo nada: se conserva lo que ya tenía ese componente.
+    const deductFull = row?.deductFull === undefined && row?.deduct_full === undefined
+      ? undefined
+      : (row.deductFull === true || row.deductFull === 1 || row.deductFull === '1' || row.deduct_full === 1);
     if (!componentId || !Number.isInteger(componentId)) {
       throw Object.assign(new Error('Selecciona un insumo o producto válido en la receta'), { statusCode: 400 });
     }
@@ -507,8 +565,9 @@ async function saveProductRecipe(tx, productId, inputItems = [], actor = '') {
     if (existing) {
       existing.quantity = n(existing.quantity + quantity);
       if (notes && !existing.notes) existing.notes = notes;
+      if (deductFull !== undefined) existing.deductFull = Boolean(existing.deductFull) || deductFull;
     } else {
-      grouped.set(componentId, { componentId, quantity, notes });
+      grouped.set(componentId, { componentId, quantity, notes, deductFull });
     }
   }
 
@@ -525,12 +584,29 @@ async function saveProductRecipe(tx, productId, inputItems = [], actor = '') {
     }
   }
 
+  // "Descontar completa" sólo aplica a productos terminados (una pieza entera); en un
+  // insumo medido (g, ml) un decimal es una cantidad real y no se redondea.
+  const previousFlags = new Map((await tx.all(
+    'SELECT component_id, deduct_full FROM {s}.product_recipe_items WHERE product_id = $1',
+    [pid]
+  )).map((row) => [Number(row.component_id), Number(row.deduct_full) === 1]));
+  const componentTypes = new Map();
+  if (normalized.length) {
+    const typeRows = await tx.all(
+      "SELECT id, COALESCE(item_type, 'product') AS item_type FROM {s}.products WHERE id = ANY($1::int[])",
+      [normalized.map((item) => item.componentId)]
+    );
+    for (const row of typeRows) componentTypes.set(Number(row.id), row.item_type);
+  }
+
   await tx.run('DELETE FROM {s}.product_recipe_items WHERE product_id = $1', [pid]);
   for (const item of normalized) {
+    const wantsFull = item.deductFull === undefined ? Boolean(previousFlags.get(item.componentId)) : item.deductFull;
+    const full = wantsFull && componentTypes.get(item.componentId) !== 'supply';
     await tx.run(
-      `INSERT INTO {s}.product_recipe_items (product_id, component_id, quantity, notes, updated_at)
-       VALUES ($1, $2, $3, $4, now())`,
-      [pid, item.componentId, item.quantity, item.notes]
+      `INSERT INTO {s}.product_recipe_items (product_id, component_id, quantity, notes, deduct_full, updated_at)
+       VALUES ($1, $2, $3, $4, $5, now())`,
+      [pid, item.componentId, item.quantity, item.notes, full ? 1 : 0]
     );
   }
 
@@ -542,6 +618,8 @@ async function saveProductRecipe(tx, productId, inputItems = [], actor = '') {
       actor: actor || 'sistema',
     });
   } else {
+    // Una reventa sin extras vuelve a su costo de compra antes de propagar a los combos.
+    await dropResaleExtras(tx, pid, actor);
     // Recipe was cleared: still propagate upward in case parent combos include this product
     affectedProducts = await recalculateAffectedRecipeCosts(tx, [pid], [], {
       referenceLabel: 'Limpieza de receta',
@@ -564,6 +642,7 @@ module.exports = {
   loadRecipeGraph,
   detectRecipeCycle,
   expandProductRecipe,
+  deductQuantity,
   expandSaleItemsWithGraph,
   expandSaleItemsToStockDeltas,
   attachStockDeductionsToItems,

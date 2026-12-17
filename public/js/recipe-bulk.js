@@ -51,12 +51,75 @@
     return `${rbFmtQty(item.quantity)} ${item.unit} × ${rbFmtUnitCost(rbItemUnitCost(item))}/${item.unit} = ${rbFmtLine(rbLineCost(item))}`;
   }
 
+  // "Descontar completa": el decimal (0.4 hamburguesa) sólo reparte el costo del combo;
+  // el inventario baja la pieza entera con toda su receta.
+  function rbIsFractional(quantity) {
+    const value = Number(quantity || 0);
+    return value > 0 && Math.abs(value - Math.round(value)) > 1e-9;
+  }
+
+  function rbDeductQty(item) {
+    const qty = Number(item.quantity || 0);
+    return item.deductFull ? Math.max(1, Math.ceil(qty - 1e-9)) : qty;
+  }
+
+  function rbFullToggleHtml(row, item, idx) {
+    const comp = rbComponentById(item.componentId);
+    if ((comp?.itemType || item.itemType) === 'supply') return '';
+    if (!item.deductFull && !rbIsFractional(item.quantity)) return '';
+    const label = item.deductFull
+      ? `Descuenta ${rbFmtQty(rbDeductQty(item))} completa · costea ${rbFmtQty(item.quantity)}`
+      : `Descuenta sólo ${rbFmtQty(item.quantity)} · marca para descontar completa`;
+    const tip = 'El decimal sirve para repartir el costo dentro de este producto (por ejemplo 0.4 de una hamburguesa). Con la casilla, el inventario descuenta la pieza completa con toda su receta y sólo el costo usa el decimal.';
+    return `<label class="rb-full-toggle${item.deductFull ? ' on' : ''}" title="${esc(tip)}"><input type="checkbox" data-rb-full="${row.productId}:${idx}" ${item.deductFull ? 'checked' : ''}> ${label}</label>`;
+  }
+
+  // Descuento de una fila editada: los componentes que son productos con receta se
+  // desglosan en sus insumos (lo que realmente baja del almacén al vender).
+  function rbClientDeductions(row) {
+    const totals = new Map();
+    const add = (key, name, unit, quantity, full) => {
+      const entry = totals.get(key) || { name, unit, quantity: 0, full: false };
+      entry.quantity = Number((entry.quantity + quantity).toFixed(4));
+      entry.full = entry.full || full;
+      totals.set(key, entry);
+    };
+    for (const it of row.items) {
+      const deduct = rbDeductQty(it);
+      const sub = rbProductById(it.componentId);
+      if (sub?.hasRecipe && sub.expandedDeductions?.length) {
+        for (const d of sub.expandedDeductions) add(d.componentId, d.componentName, d.unit, Number(d.quantity) * deduct, it.deductFull);
+      } else {
+        add(it.componentId, it.componentName, it.unit, deduct, it.deductFull);
+      }
+    }
+    return [...totals.values()];
+  }
+
+  // Reventa: el costo de compra del propio artículo (los extras se suman aparte).
+  function rbResaleBase(row) {
+    const saved = row.resale?.baseCost;
+    if (saved !== null && saved !== undefined && Number.isFinite(Number(saved))) return Number(saved);
+    const prod = rbProductById(row.productId);
+    if (prod && prod.resaleBaseCost !== null && prod.resaleBaseCost !== undefined) return Number(prod.resaleBaseCost);
+    return Number(prod?.unitCost ?? row.draftCost ?? 0);
+  }
+
+  function rbExtrasCost(row) {
+    return Number((row.items || []).reduce((sum, it) => sum + rbLineCost(it), 0).toFixed(4));
+  }
+
   function rbCostCellHtml(row) {
     const price = Number(row.salePrice || 0);
     const total = Number(row.draftCost || 0);
     const share = price > 0 ? Math.round((total / price) * 100) : null;
+    const withExtras = Boolean(row.resale && row.items?.length);
     const breakdown = (row.items || []).map((it) => `${it.componentName}: ${rbLineTitle(it)}`).join('\n');
-    const tip = esc(row.resale && !row.items?.length ? `Costo de compra del artículo: ${rbFmtLine(total)}` : `${breakdown}${breakdown ? '\n' : ''}Total: ${rbFmtLine(total)}`);
+    const tip = esc(row.resale && !row.items?.length
+      ? `Costo de compra del artículo: ${rbFmtLine(total)}`
+      : withExtras
+        ? `Compra del artículo: ${rbFmtLine(rbResaleBase(row))}\n${breakdown}\nTotal: ${rbFmtLine(total)}`
+        : `${breakdown}${breakdown ? '\n' : ''}Total: ${rbFmtLine(total)}`);
     if (row.resale && !row.items?.length && !(total > 0)) {
       return `<div><b>${fmtMoney(0)}</b></div>
         <div class="rb-cost-share high" title="Captura el costo de compra para saber el margen real">Sin costo de compra</div>`;
@@ -66,7 +129,13 @@
         <div style="font-size:11.5px;color:var(--ink-3)" title="Falta costear lo que no tiene insumo">incompleto</div>`;
     }
     const marginClass = row.margin < 0 ? 'inv-diff-neg' : 'inv-diff-pos';
+    const splitHtml = withExtras
+      ? (rbResaleBase(row) > 0
+        ? `<div class="rb-cost-split" title="${tip}">Compra ${rbFmtLine(rbResaleBase(row))} + extras ${rbFmtLine(rbExtrasCost(row))}</div>`
+        : '<div class="rb-cost-share high" title="Captura el costo de compra para saber el margen real">Sin costo de compra</div>')
+      : '';
     return `<div title="${tip}"><b>${rbFmtCost(total)}</b></div>
+      ${splitHtml}
       <div class="${marginClass}" style="font-size:11.5px">${price > 0 ? `Margen ${row.marginPercent}%` : '—'}</div>
       ${share === null ? '' : `<div class="rb-cost-share${share > 65 ? ' high' : ''}" title="En alimentos lo normal es 30–40% del precio">Costo ${share}% del precio</div>`}`;
   }
@@ -82,7 +151,7 @@
       el.title = rbLineTitle(item);
     });
     const sumEl = tr.querySelector('[data-rb-sum]');
-    if (sumEl) sumEl.textContent = rbFmtLine(row.draftCost);
+    if (sumEl) sumEl.textContent = rbFmtLine(row.resale ? rbExtrasCost(row) : row.draftCost);
     const cell = tr.querySelector('[data-rb-cost-cell]');
     if (cell) cell.innerHTML = rbCostCellHtml(row);
   }
@@ -167,7 +236,7 @@
   function rbRecalcResaleRowLocal(row) {
     const prod = rbProductById(row.productId);
     const salePrice = Number(prod?.price ?? row.salePrice ?? 0);
-    const cost = Number(prod?.unitCost ?? row.draftCost ?? 0);
+    const cost = rbResaleBase(row);
     const alerts = [];
     if (!(cost > 0)) {
       alerts.push({ severity: 'warning', message: 'Sin costo de compra: captúralo en Compras o en el producto para costear la venta.' });
@@ -188,8 +257,13 @@
     if (row.resale && !row.items.length) return rbRecalcResaleRowLocal(row);
     const prod = rbProductById(row.productId);
     const salePrice = Number(prod?.price ?? row.salePrice ?? 0);
-    let draftCost = 0;
+    // Reventa con receta: el costo de compra del artículo + los extras.
+    const resaleBase = row.resale ? rbResaleBase(row) : 0;
+    let draftCost = resaleBase;
     const alerts = [];
+    if (row.resale && !(resaleBase > 0)) {
+      alerts.push({ severity: 'warning', message: 'Sin costo de compra del artículo: captúralo en Compras o en el producto para costear la venta.' });
+    }
 
     for (const item of row.items) {
       const comp = rbComponentById(item.componentId);
@@ -216,13 +290,18 @@
     row.alerts = alerts;
     row.confidence = !row.items.length
       ? 'missing'
-      : (alerts.some((a) => a.severity === 'error') || row.items.some((i) => i.needsQtyReview) || (row.missingComponents?.length > 0))
+      : (alerts.some((a) => a.severity === 'error') || row.items.some((i) => i.needsQtyReview) || (!row.resale && row.missingComponents?.length > 0))
         ? 'review'
         : row.dirty
           ? 'edited'
           : row.source === 'saved'
             ? 'saved'
             : 'high';
+    if (row.resale) {
+      row.confidence = alerts.some((a) => a.severity === 'error')
+        ? 'review'
+        : row.dirty ? 'edited' : row.resale.saved ? 'saved' : row.resale.confirmed ? 'high' : 'review';
+    }
   }
 
   function rbRowIsSaveable(row) {
@@ -264,12 +343,15 @@
     const saveBtn = $('#rbAutoSaveBtn');
     const checkAll = $('#rbAutoCheckAll');
     if (lbl) {
-      const resaleN = validChecked.filter((r) => r.resale && !r.items.length).length;
-      const recipeN = validChecked.length - resaleN;
+      const resaleN = validChecked.filter((r) => r.resale && !r.items.length && !r.hasExistingRecipe).length;
+      const resaleRecipeN = validChecked.filter((r) => r.resale && (r.items.length || r.hasExistingRecipe)).length;
+      const recipeN = validChecked.length - resaleN - resaleRecipeN;
       const parts = [];
-      if (recipeN || !resaleN) parts.push(`${recipeN} receta${recipeN === 1 ? '' : 's'}`);
+      if (recipeN || (!resaleN && !resaleRecipeN)) parts.push(`${recipeN} receta${recipeN === 1 ? '' : 's'}`);
       if (resaleN) parts.push(`${resaleN} de reventa`);
-      lbl.textContent = `${parts.join(' y ')} seleccionada${validChecked.length === 1 ? '' : 's'} para guardar`;
+      if (resaleRecipeN) parts.push(`${resaleRecipeN} de reventa con receta`);
+      const joined = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} y ${parts[parts.length - 1]}` : parts[0];
+      lbl.textContent = `${joined} seleccionada${validChecked.length === 1 ? '' : 's'} para guardar`;
     }
     if (saveBtn) saveBtn.disabled = validChecked.length === 0;
     if (checkAll) {
@@ -287,7 +369,8 @@
     const comp = rbComponentById(cid);
     const row = RB_AUTO_ROWS.find((r) => r.productId === pid);
     if (!comp || !row) return false;
-    row.resale = null;
+    // Un insumo agregado a una reventa es un extra: sigue siendo reventa (con receta).
+    if (row.resale) row.resale.confirmed = true;
     const existing = row.items.find((i) => Number(i.componentId) === cid);
     if (existing) {
       existing.quantity = Number((Number(existing.quantity || 0) + 1).toFixed(4));
@@ -365,12 +448,14 @@
         <div class="rb-comp-row rb-comp-line${it.needsQtyReview ? ' needs-review' : ''}" title="${esc(it.reason || '')}">
           <input type="number" class="rb-comp-qty" data-rb-qty="${row.productId}:${idx}" min="0.0001" step="any" value="${rbFmtQty(it.quantity)}" />
           <span class="rb-comp-unit">${esc(it.unit)}</span>
-          <span class="rb-comp-name">${esc(it.componentName)}<small class="rb-comp-ucost">${rbFmtUnitCost(rbItemUnitCost(it))} / ${esc(it.unit)}</small></span>
+          <span class="rb-comp-name">${esc(it.componentName)}<small class="rb-comp-ucost">${rbFmtUnitCost(rbItemUnitCost(it))} / ${esc(it.unit)}</small>${rbFullToggleHtml(row, it, idx)}</span>
           <span class="rb-comp-cost" data-rb-line="${row.productId}:${idx}" title="${esc(rbLineTitle(it))}">${rbFmtLine(rbLineCost(it))}</span>
           <button type="button" class="rb-comp-del" data-rb-del="${row.productId}:${idx}" title="Quitar"><i class="ph-bold ph-x"></i></button>
         </div>`).join('');
 
-      const missingList = row.missingDetails?.length ? row.missingDetails : (row.missingComponents || []).map((name) => ({ name }));
+      // El "Falta: …" es de la receta que el motor intentó armar: en una reventa no aplica
+      // (se conserva por si el usuario quita la marca y vuelve a pendiente).
+      const missingList = row.resale ? [] : (row.missingDetails?.length ? row.missingDetails : (row.missingComponents || []).map((name) => ({ name })));
       const missingHtml = missingList.length
         ? `<div class="rb-missing-chips">${missingList.map((m) => `
             <button type="button" class="rb-missing-btn" data-rb-create-supply="${esc(m.name)}" data-rb-create-unit="${esc(m.unit || 'pcs')}" title="No hay insumo que corresponda. Créalo y se agrega a la receta">
@@ -378,10 +463,11 @@
             </button>`).join('')}</div>`
         : '';
 
+      const ownTag = row.resale ? `<span class="rb-deduct-tag own" title="Se vende tal cual: también descuenta su propio inventario">-1 ${esc(row.productName)} (propio)</span>` : '';
       const deductHtml = (row.expandedDeductions || []).length
         ? `<div class="rb-deduct-list">${row.expandedDeductions.map((d) => `<span class="rb-deduct-tag">-${rbFmtQty(d.quantity)} ${esc(d.unit)} ${esc(d.componentName)}</span>`).join('')}</div>`
         : row.items.length
-          ? `<div class="rb-deduct-list">${row.items.map((d) => `<span class="rb-deduct-tag">-${rbFmtQty(d.quantity)} ${esc(d.unit)} ${esc(d.componentName)}</span>`).join('')}</div>`
+          ? `<div class="rb-deduct-list">${ownTag}${rbClientDeductions(row).map((d) => `<span class="rb-deduct-tag"${d.full ? ' title="Descuenta la pieza completa con toda su receta; el costo del combo usa el decimal"' : ''}>-${rbFmtQty(d.quantity)} ${esc(d.unit)} ${esc(d.name)}</span>`).join('')}</div>`
           : '<span class="hint" style="margin:0">Descontará stock propio</span>';
 
       const alertsHtml = (row.alerts || []).map((a) => `
@@ -389,17 +475,26 @@
           <i class="ph-bold ph-warning"></i><span>${esc(a.message)}</span>
         </div>`).join('');
 
-      const hideEditor = Boolean(row.resale && !row.items.length);
-      const resaleCardHtml = hideEditor ? `
+      const isResaleRow = Boolean(row.resale);
+      const hasExtras = row.items.length > 0;
+      const savedWithExtras = Boolean(row.resale?.saved && row.resale.withRecipe);
+      const resaleOffLabel = !row.resale?.saved
+        ? 'No es reventa: armar receta'
+        : savedWithExtras ? 'Quitar reventa (queda sólo la receta)' : 'Quitar marca de reventa';
+      const resaleCardHtml = isResaleRow ? `
         <div class="rb-resale-card${row.resale.saved ? ' saved' : ''}">
-          <div class="rb-resale-title"><i class="ph-bold ph-tag"></i> Es el mismo artículo que se compra y se vende</div>
-          <p>Se vende tal cual: no lleva receta, descuenta su propio inventario y su costo es el de compra.</p>
+          <div class="rb-resale-title"><i class="ph-bold ph-tag"></i> ${hasExtras ? 'Reventa con receta' : 'Es el mismo artículo que se compra y se vende'}</div>
+          <p>${hasExtras
+            ? 'Se vende tal cual y además lleva insumos extra: descuenta su propio inventario y también los extras de abajo. Su costo es la compra del artículo más los extras.'
+            : 'Se vende tal cual: descuenta su propio inventario y su costo es el de compra. Si lleva algo extra (vaso, hielo, empaque), agrégalo abajo.'}</p>
           ${(row.resale.signals || []).length ? `<div class="rb-resale-signals">${row.resale.signals.map((sg) => `<span>${esc(sg)}</span>`).join('')}</div>` : ''}
-          <button type="button" class="rb-resale-off" data-rb-resale-off="${row.productId}">${row.resale.saved ? 'Quitar marca de reventa' : 'No es reventa: armar receta'}</button>
-        </div>` : '';
-      const resaleOfferHtml = (!row.resale && !row.items.length && !row.hasExistingRecipe)
-        ? `<button type="button" class="rb-resale-on" data-rb-resale-on="${row.productId}" title="Úsalo para lo que compras y vendes tal cual (refresco, botana): sin receta, con su propio costo e inventario"><i class="ph-bold ph-tag"></i> Es el mismo artículo (reventa)</button>`
+          <button type="button" class="rb-resale-off" data-rb-resale-off="${row.productId}">${resaleOffLabel}</button>
+        </div>
+        <div class="rb-extras-head">Insumos extra <small>(opcional: vaso, hielo, empaque…)</small></div>` : '';
+      const resaleOfferHtml = (!row.resale && !row.hasExistingRecipe)
+        ? `<button type="button" class="rb-resale-on" data-rb-resale-on="${row.productId}" title="Úsalo para lo que compras y vendes tal cual (refresco, botana) con su propio costo e inventario. Si ya tiene insumos, quedan como extras (reventa con receta)"><i class="ph-bold ph-tag"></i> Es el mismo artículo (reventa)</button>`
         : '';
+      const selectTemplate = isResaleRow ? compSelectTemplate.replace('Selecciona insumo o producto…', 'Agregar insumo extra…') : compSelectTemplate;
 
       return `<tr data-rb-pid="${row.productId}">
         <td><input type="checkbox" data-rb-check="${row.productId}" ${isChecked ? 'checked' : ''} aria-label="Marcar ${esc(row.productName)}" /></td>
@@ -408,18 +503,19 @@
           <div style="font-size:11.5px;color:var(--ink-3)">${esc(row.categoryName)} · Venta ${fmtMoney(row.salePrice)}</div>
           ${row.replacesExisting ? `<span class="rb-replace-badge" title="Al guardar sustituirá la receta anterior de este producto">↻ Sustituirá receta actual (${row.previousCount || 1} comp.)</span>` : ''}
           ${row.source === 'ai' ? '<span class="item-type-pill recipe">IA</span>' : ''}
-          ${row.resale ? '<div><span class="rb-resale-tag" title="Mismo artículo que se compra y se vende: sin receta, con su propio costo e inventario">Reventa</span></div>' : ''}
+          ${row.resale ? `<div><span class="rb-resale-tag" title="Mismo artículo que se compra y se vende, con su propio costo e inventario${row.items.length ? ' más los insumos extra' : ''}">${row.items.length ? 'Reventa + receta' : 'Reventa'}</span></div>` : ''}
         </td>
         <td>${confBadge}</td>
         <td>
-          ${hideEditor ? resaleCardHtml : `<div class="rb-comp-list">${itemsHtml}</div>
-          ${row.items.length ? `<div class="rb-comp-total"><span>Suma de insumos</span><b data-rb-sum>${rbFmtLine(row.draftCost)}</b></div>` : ''}
+          ${resaleCardHtml}
+          <div class="rb-comp-list">${itemsHtml}</div>
+          ${row.items.length ? `<div class="rb-comp-total"><span>${isResaleRow ? 'Suma de extras' : 'Suma de insumos'}</span><b data-rb-sum>${rbFmtLine(isResaleRow ? rbExtrasCost(row) : row.draftCost)}</b></div>` : ''}
           <div class="rb-inline-add">
-            <select data-rb-add-sel="${row.productId}">${compSelectTemplate}</select>
+            <select data-rb-add-sel="${row.productId}">${selectTemplate}</select>
             <button type="button" class="btn btn-ghost btn-sm" data-rb-add-btn="${row.productId}"><i class="ph-bold ph-plus"></i></button>
           </div>
-          ${missingHtml}
-          ${resaleOfferHtml}`}
+          ${isResaleRow ? '' : missingHtml}
+          ${resaleOfferHtml}
         </td>
         <td>${deductHtml}${alertsHtml}</td>
         <td class="num" style="white-space:nowrap" data-rb-cost-cell>${rbCostCellHtml(row)}</td>
@@ -441,7 +537,7 @@
         const pid = Number(btn.dataset.rbConfirmRow);
         const row = RB_AUTO_ROWS.find((r) => r.productId === pid);
         if (!row || (!row.items.length && !row.resale)) return;
-        if (row.resale && !row.items.length) {
+        if (row.resale) {
           row.resale.confirmed = true;
           rbRecalcAutoRowLocal(row);
         } else {
@@ -501,6 +597,21 @@
       });
     });
 
+    tbody.querySelectorAll('[data-rb-full]').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        const [pidStr, idxStr] = cb.dataset.rbFull.split(':');
+        const row = RB_AUTO_ROWS.find((r) => r.productId === Number(pidStr));
+        const item = row?.items?.[Number(idxStr)];
+        if (!item) return;
+        item.deductFull = cb.checked;
+        row.dirty = true;
+        row.expandedDeductions = [];
+        RB_AUTO_CHECKED.add(row.productId);
+        rbRecalcAutoRowLocal(row);
+        rbRenderAutoTable();
+      });
+    });
+
     // Auto-add immediately when picking a component from the dropdown (so user never forgets clicking "+")
     tbody.querySelectorAll('[data-rb-add-sel]').forEach((sel) => {
       sel.addEventListener('change', () => {
@@ -545,7 +656,7 @@
 
     tbody.querySelectorAll('[data-rb-resale-on]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        if (rbMarkRowResale(Number(btn.dataset.rbResaleOn))) rbRenderAutoTable();
+        if (rbMarkRowResale(Number(btn.dataset.rbResaleOn), { keepItems: true })) rbRenderAutoTable();
       });
     });
     tbody.querySelectorAll('[data-rb-resale-off]').forEach((btn) => {
@@ -557,10 +668,11 @@
 
   // Reventa: lo que se compra y se vende tal cual no lleva receta. Marcar es explícito y
   // reversible hasta guardar; guardar es lo que deja la marca en el negocio.
-  function rbMarkRowResale(pid) {
+  // Con `keepItems` los insumos que ya tenía la fila pasan a ser extras (reventa con receta).
+  function rbMarkRowResale(pid, { keepItems = false } = {}) {
     const row = RB_AUTO_ROWS.find((r) => r.productId === pid);
-    if (!row || row.items.length || row.hasExistingRecipe) return false;
-    if (!row.resale) row.resale = { saved: false, manual: true, signals: ['Marcado por ti'] };
+    if (!row || row.hasExistingRecipe || (row.items.length && !keepItems)) return false;
+    if (!row.resale) row.resale = { saved: false, manual: true, signals: [row.items.length ? 'Reventa con insumos extra (marcado por ti)' : 'Marcado por ti'] };
     row.resale.confirmed = true;
     rbRecalcAutoRowLocal(row);
     RB_AUTO_CHECKED.add(pid);
@@ -573,10 +685,19 @@
     if (!row?.resale) return;
     if (!row.resale.saved) {
       row.resale = null;
-      RB_AUTO_CHECKED.delete(pid);
+      if (!row.items.length) RB_AUTO_CHECKED.delete(pid);
       rbRecalcAutoRowLocal(row);
       rbRenderAutoTable();
       return;
+    }
+    const keptAsRecipe = Boolean(row.resale.withRecipe);
+    if (keptAsRecipe) {
+      const ok = await askConfirm(
+        '¿Quitar la reventa?',
+        'Sus insumos extra quedarán como la receta completa del producto: dejará de descontar su propio inventario y su costo será sólo la suma de la receta.',
+        { yesLabel: 'Quitar reventa', tone: 'primary', icon: 'ph-warning' },
+      );
+      if (!ok) return;
     }
     try {
       await api('/api/supplies/recipes/resale', {
@@ -584,7 +705,7 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ productIds: [pid], resale: false }),
       });
-      toast('Marca de reventa quitada: el producto vuelve a pendientes');
+      toast(keptAsRecipe ? 'Reventa quitada: ahora es una receta normal con esos insumos' : 'Marca de reventa quitada: el producto vuelve a pendientes');
       await rbLoadOverview();
       await rbRunAutoSuggest({ reanalyzeExisting: false });
     } catch (err) {
@@ -979,7 +1100,7 @@
       let confirmedCount = 0;
       let incomplete = 0;
       for (const row of RB_AUTO_ROWS) {
-        if (row.resale && !row.items.length) {
+        if (row.resale) {
           if (!row.resale.saved) {
             row.resale.confirmed = true;
             rbRecalcAutoRowLocal(row);
@@ -1040,15 +1161,18 @@
       });
 
       const saveable = RB_AUTO_ROWS.filter((r) => RB_AUTO_CHECKED.has(r.productId) && rbRowIsSaveable(r));
-      const resaleIds = saveable.filter((r) => r.resale && !r.items.length).map((r) => r.productId);
+      // Reventa simple (sin extras) sólo deja la marca; con extras se guarda como receta y conserva la marca.
+      const isPlainResale = (r) => r.resale && !r.items.length && !(r.resale.saved && r.resale.withRecipe);
+      const resaleIds = saveable.filter(isPlainResale).map((r) => r.productId);
       const toSave = saveable
-        .filter((r) => !(r.resale && !r.items.length))
+        .filter((r) => !isPlainResale(r))
         .map((r) => ({
           productId: r.productId,
-          items: r.items.map((it) => ({ componentId: it.componentId, quantity: it.quantity, notes: it.reason || '' })),
+          resale: Boolean(r.resale),
+          items: r.items.map((it) => ({ componentId: it.componentId, quantity: it.quantity, notes: it.reason || '', deductFull: Boolean(it.deductFull) })),
         }));
       if (!toSave.length && !resaleIds.length) return toast('Selecciona al menos una receta o un artículo de reventa', true);
-      const incomplete = RB_AUTO_ROWS.filter((r) => RB_AUTO_CHECKED.has(r.productId) && r.items.length && r.missingComponents?.length).length;
+      const incomplete = RB_AUTO_ROWS.filter((r) => RB_AUTO_CHECKED.has(r.productId) && !r.resale && r.items.length && r.missingComponents?.length).length;
       if (incomplete && !(await askConfirm(
         '¿Guardar recetas incompletas?',
         `${incomplete} receta${incomplete === 1 ? ' marcada tiene' : 's marcadas tienen'} insumos faltantes y no descontará${incomplete === 1 ? '' : 'n'} todo lo que se vende.`,

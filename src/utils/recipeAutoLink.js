@@ -2,6 +2,7 @@ const {
   productDisplayUnit,
   detectRecipeCycle,
   expandProductRecipe,
+  deductQuantity,
 } = require('./recipes');
 const { money, preciseCost } = require('./costing');
 
@@ -609,11 +610,15 @@ function evaluateResaleCost(product = {}) {
   };
 }
 
+// resaleBaseCost: sólo para "reventa con receta" (artículo que se compra y se vende tal
+// cual, con insumos extra). El costo suma la compra del artículo y el propio artículo
+// también descuenta inventario. Para el resto de productos se deja en null.
 function evaluateRecipeGuardrails({
   product,
   draftItems = [],
   componentMap = new Map(),
   recipeGraph = new Map(),
+  resaleBaseCost = null,
 }) {
   const pid = Number(product.id);
   const salePrice = money(product.price || 0);
@@ -631,6 +636,7 @@ function evaluateRecipeGuardrails({
       componentId: Number(row.componentId),
       quantity: n(row.quantity),
       notes: String(row.notes || ''),
+      deductFull: row.deductFull === true || row.deductFull === 1,
     }));
 
   const hasCycle = normalizedDraft.length > 0 && detectRecipeCycle(recipeGraph, pid, normalizedDraft);
@@ -641,10 +647,28 @@ function evaluateRecipeGuardrails({
       message: 'Referencia circular detectada: un producto no puede depender de sí mismo directa ni indirectamente.',
     });
   } else {
-    tempGraph.set(pid, normalizedDraft);
+    const isResale = resaleBaseCost !== null && resaleBaseCost !== undefined;
+    // Las aristas llevan lo que se descuenta (con "descontar completa" son piezas enteras);
+    // el costo de abajo sigue usando la cantidad real, decimales incluidos.
+    const deductEdges = normalizedDraft.map((item) => ({
+      componentId: item.componentId,
+      quantity: deductQuantity(item.quantity, item.deductFull),
+      notes: item.notes,
+    }));
+    tempGraph.set(pid, isResale && deductEdges.length
+      ? [{ componentId: pid, quantity: 1 }, ...deductEdges]
+      : deductEdges);
   }
 
-  let draftCost = 0;
+  const resaleBase = resaleBaseCost !== null && resaleBaseCost !== undefined ? preciseCost(resaleBaseCost) : null;
+  let draftCost = resaleBase !== null ? resaleBase : 0;
+  if (resaleBase !== null && !(resaleBase > 0)) {
+    alerts.push({
+      code: 'resale_no_cost',
+      severity: 'warning',
+      message: 'Sin costo de compra del artículo: captúralo en Compras o en el producto para costear la venta.',
+    });
+  }
   for (const item of normalizedDraft) {
     const comp = componentMap.get(item.componentId);
     if (!comp) continue;

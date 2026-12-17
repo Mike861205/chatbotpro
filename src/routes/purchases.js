@@ -2,6 +2,7 @@ const express = require('express');
 const { requireAuth, requireOwner, requireModules } = require('../middleware/auth');
 const { ensureCostingSchema, money, preciseCost, computeWeightedAverageCost, recordCostLedgerEntry } = require('../utils/costing');
 const { ensurePurchasingSchema, writePurchaseAudit } = require('../utils/purchasing');
+const { getResaleBaseCost, applyResaleBaseCost } = require('../utils/recipeResale');
 const { ensureBranchStockSchema, initializeBranchStock, n } = require('../utils/branchStock');
 const {
   ensureSupplyRecipeSchema,
@@ -291,10 +292,13 @@ router.post('/orders/:id/receive', async (req,res,next)=>{
       for(const item of items){
         const product=await tx.get('SELECT id,COALESCE(unit_cost,0)::float AS unit_cost FROM {s}.products WHERE id=$1 FOR UPDATE',[item.productId]);
         if(!product)throw badRequest(`El producto ${item.productName} ya no existe`);
-        const stock=await currentProductStock(tx,item.productId); const oldCost=preciseCost(product.unit_cost);
+        // Reventa con receta: el promedio se calcula sobre el costo de compra, sin mezclar los extras.
+        const resaleBase=await getResaleBaseCost(tx,item.productId);
+        const stock=await currentProductStock(tx,item.productId); const oldCost=resaleBase!==null?resaleBase:preciseCost(product.unit_cost);
         const cpp=computeWeightedAverageCost({ previousStock: stock, previousCost: oldCost, entryQuantity: item.quantity, entryCost: item.unitCost });
         const weighted=cpp.newCost;
-        await tx.run('UPDATE {s}.products SET unit_cost=$1 WHERE id=$2',[weighted,item.productId]);
+        if(resaleBase!==null)await applyResaleBaseCost(tx,item.productId,weighted);
+        else await tx.run('UPDATE {s}.products SET unit_cost=$1 WHERE id=$2',[weighted,item.productId]);
         await tx.run(`INSERT INTO {s}.inventory_movements (product_id,type,quantity,unit_cost,total_cost,notes,created_by,branch_id,purchase_order_id,source_type) VALUES ($1,'entrada',$2,$3,$4,$5,$6,$7,$8,'purchase')`,[item.productId,item.quantity,item.unitCost,item.lineTotal,`Compra ${order.order_number}`,req.user.username,order.branch_id,id]);
         await tx.run(`INSERT INTO {s}.branch_inventory (branch_id,product_id,quantity,initial_quantity,baseline_started_at,updated_at) VALUES ($1,$2,$3,0,now(),now()) ON CONFLICT(branch_id,product_id) DO UPDATE SET quantity={s}.branch_inventory.quantity+EXCLUDED.quantity,updated_at=now()`,[order.branch_id,item.productId,item.quantity]);
         await recordCostLedgerEntry(tx, {

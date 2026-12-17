@@ -12811,6 +12811,30 @@ body[data-business-type="grocery"] .ai-draft-config section:not(.ai-grocery-conf
   font-weight: 800;
 }
 .rb-stat-chip.resale { background: #ecfeff; color: #0e7490; border-color: #a5f3fc; }
+/* Reventa con receta: tarjeta arriba, extras debajo con su propio encabezado */
+.rb-extras-head {
+  margin: 8px 0 4px;
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--ink-2, var(--ink));
+}
+.rb-extras-head small { font-weight: 600; color: var(--ink-3); }
+.rb-cost-split { font-size: 11px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.rb-deduct-tag.own { background: #ecfeff; color: #0e7490; }
+/* Descontar completa: el decimal sólo costea */
+.rb-full-toggle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 3px;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: #b45309;
+  cursor: pointer;
+}
+.rb-full-toggle.on { color: #0e7490; }
+.rb-full-toggle input { margin: 0; flex: none; }
 .rb-resale-card {
   display: flex;
   flex-direction: column;

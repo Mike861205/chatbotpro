@@ -494,9 +494,127 @@ test('la reventa quedó conectada: tabla perezosa, ruta, IA excluida y botones',
   assert.ok(resaleJs.includes('ON DELETE CASCADE'));
   assert.ok(suppliesRouteJs.includes("router.post('/recipes/resale'"));
   assert.ok(suppliesRouteJs.includes('generated.filter((row) => !row.resale)'));
-  assert.ok(suppliesRouteJs.includes('await clearResale(tx, orderedPids)'));
+  assert.ok(suppliesRouteJs.includes('await clearResale(tx, orderedPids.filter((pid) => !resalePids.has(pid)))'));
   assert.ok(recipeBulkJs.includes('data-rb-resale-on'));
   assert.ok(recipeBulkJs.includes('/api/supplies/recipes/resale'));
   assert.ok(appHtml.includes('id="rbMarkResaleBtn"'));
   assert.ok(!dbJs.includes('recipe_resale_items'), 'no cambia el esquema que se migra al desplegar');
+});
+
+test('reventa con receta: costo = compra + extras y el propio artículo también descuenta', () => {
+  const { expandProductRecipe } = require('../src/utils/recipes');
+  const indexed = buildComponentIndex([
+    { id: 20, name: 'Vaso', itemType: 'supply', unit: 'pcs', unitCost: 1.2 },
+    { id: 21, name: 'Hielo', itemType: 'supply', unit: 'pcs', unitCost: 0.8 },
+  ]);
+  const componentMap = new Map(indexed.map((c) => [c.id, c]));
+  componentMap.set(5, { id: 5, name: 'Refresco 600', itemType: 'product', unit: 'pcs', unitCost: 14.8 });
+
+  const resale = evaluateRecipeGuardrails({
+    product: { id: 5, name: 'Refresco 600', price: 30 },
+    draftItems: [{ componentId: 20, quantity: 1 }, { componentId: 21, quantity: 2 }],
+    componentMap,
+    recipeGraph: new Map(),
+    resaleBaseCost: 12,
+  });
+  assert.equal(resale.draftCost, 14.8);
+  assert.equal(resale.margin, 15.2);
+  const own = resale.expandedDeductions.find((d) => d.componentId === 5);
+  assert.ok(own && own.quantity === 1, 'descuenta su propio inventario');
+  assert.equal(resale.expandedDeductions.find((d) => d.componentId === 21).quantity, 2);
+
+  const plain = evaluateRecipeGuardrails({
+    product: { id: 5, name: 'Refresco 600', price: 30 },
+    draftItems: [{ componentId: 20, quantity: 1 }],
+    componentMap,
+    recipeGraph: new Map(),
+  });
+  assert.ok(!plain.expandedDeductions.some((d) => d.componentId === 5), 'una receta normal no descuenta el propio producto');
+  assert.equal(plain.draftCost, 1.2);
+
+  const noCost = evaluateRecipeGuardrails({
+    product: { id: 5, name: 'Refresco 600', price: 30 },
+    draftItems: [{ componentId: 20, quantity: 1 }],
+    componentMap,
+    recipeGraph: new Map(),
+    resaleBaseCost: 0,
+  });
+  assert.ok(noCost.alerts.some((a) => a.code === 'resale_no_cost'));
+
+  // Así lo arma loadRecipeGraph: la arista a sí mismo baja 1 pieza y el resto sus cantidades.
+  const graph = new Map([[5, [{ componentId: 5, quantity: 1, self: true }, { componentId: 20, quantity: 1 }]]]);
+  const expanded = expandProductRecipe(5, graph);
+  assert.deepEqual(expanded.map((e) => [e.productId, e.quantity]).sort(), [[20, 1], [5, 1]]);
+  // Dentro de un combo (la reventa es un componente) también baja el propio artículo.
+  const combo = expandProductRecipe(9, new Map([[9, [{ componentId: 5, quantity: 2 }]], ...graph]));
+  assert.deepEqual(combo.map((e) => [e.productId, e.quantity]).sort(), [[20, 2], [5, 2]]);
+});
+
+test('descontar completa: el decimal sólo costea y el inventario baja piezas enteras', () => {
+  const { deductQuantity, expandProductRecipe } = require('../src/utils/recipes');
+  assert.equal(deductQuantity(0.4, true), 1);
+  assert.equal(deductQuantity(0.3, true), 1);
+  assert.equal(deductQuantity(2, true), 2);
+  assert.equal(deductQuantity(2.5, true), 3);
+  assert.equal(deductQuantity(0.4, false), 0.4, 'sin la casilla todo sigue proporcional');
+  assert.equal(deductQuantity(1.0000001, true), 1, 'el ruido de decimales no sube una pieza');
+
+  const indexed = buildComponentIndex([
+    { id: 30, name: 'Plato mediano', itemType: 'supply', unit: 'pcs', unitCost: 2 },
+    { id: 31, name: 'Carne', itemType: 'supply', unit: 'g', unitCost: 0.1 },
+  ]);
+  const componentMap = new Map(indexed.map((c) => [c.id, c]));
+  componentMap.set(40, { id: 40, name: 'Hamburguesa', itemType: 'product', unit: 'pcs', unitCost: 17 });
+  const graph = new Map([[40, [{ componentId: 30, quantity: 1 }, { componentId: 31, quantity: 150 }]]]);
+
+  const proportional = evaluateRecipeGuardrails({
+    product: { id: 90, name: 'Combo especial', price: 300 },
+    draftItems: [{ componentId: 40, quantity: 0.4 }],
+    componentMap,
+    recipeGraph: graph,
+  });
+  assert.equal(proportional.expandedDeductions.find((d) => d.componentId === 30).quantity, 0.4);
+  assert.equal(proportional.expandedDeductions.find((d) => d.componentId === 31).quantity, 60);
+  assert.equal(proportional.draftCost, 6.8);
+
+  const full = evaluateRecipeGuardrails({
+    product: { id: 90, name: 'Combo especial', price: 300 },
+    draftItems: [{ componentId: 40, quantity: 0.4, deductFull: true }],
+    componentMap,
+    recipeGraph: graph,
+  });
+  assert.equal(full.expandedDeductions.find((d) => d.componentId === 30).quantity, 1, 'el plato baja entero');
+  assert.equal(full.expandedDeductions.find((d) => d.componentId === 31).quantity, 150);
+  assert.equal(full.draftCost, 6.8, 'el costo del combo conserva el decimal');
+  // El graph de la base ya trae la cantidad a descontar (así lo arma loadRecipeGraph).
+  const live = expandProductRecipe(90, new Map([[90, [{ componentId: 40, quantity: deductQuantity(0.4, true) }]], ...graph]));
+  assert.deepEqual(live.map((e) => [e.productId, e.quantity]).sort(), [[30, 1], [31, 150]]);
+});
+
+test('reventa con extras y descontar completa quedaron conectados sin migrar el esquema', () => {
+  const read = (...parts) => fs.readFileSync(path.join(__dirname, '..', ...parts), 'utf8');
+  const recipesJs = read('src', 'utils', 'recipes.js');
+  const resaleJs = read('src', 'utils', 'recipeResale.js');
+  const dbJs = read('src', 'db', 'index.js');
+  const purchasesJs = read('src', 'routes', 'purchases.js');
+  const inventoryJs = read('src', 'routes', 'inventory.js');
+
+  // costo y descuento
+  assert.ok(recipesJs.includes('loadResaleRecipeInfo'));
+  assert.ok(recipesJs.includes("componentId: productId, quantity: 1, notes: '', self: true"));
+  assert.ok(recipesJs.includes('deduct_full'));
+  assert.ok(recipesJs.includes('deductQuantity(quantity, Number(row.deduct_full) === 1)'));
+  // el promedio ponderado de compras y entradas parte del costo de compra, sin los extras
+  assert.ok(purchasesJs.includes('getResaleBaseCost') && purchasesJs.includes('applyResaleBaseCost'));
+  assert.ok(inventoryJs.includes('getResaleBaseCost') && inventoryJs.includes('applyResaleBaseCost'));
+  // columnas perezosas: nada se agrega a lo que se migra al desplegar
+  assert.ok(resaleJs.includes('ADD COLUMN IF NOT EXISTS with_recipe'));
+  assert.ok(!dbJs.includes('deduct_full') && !dbJs.includes('with_recipe'));
+  // pantalla
+  assert.ok(recipeBulkJs.includes('data-rb-full'));
+  assert.ok(recipeBulkJs.includes('rbClientDeductions'));
+  assert.ok(recipeBulkJs.includes('deductFull: Boolean(it.deductFull)'));
+  assert.ok(recipeBulkJs.includes('Reventa con receta'));
+  assert.ok(suppliesRouteJs.includes('prepareResaleRecipe') && suppliesRouteJs.includes('resalePids'));
+  assert.match(appHtml, /recipe-bulk\.js\?v=20261216-rb-resale2/);
 });

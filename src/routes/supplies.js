@@ -27,7 +27,7 @@ const {
   applyAiRows,
   evaluateResaleCost,
 } = require('../utils/recipeAutoLink');
-const { loadResaleIds, setResale, clearResale, ensureResaleSchema } = require('../utils/recipeResale');
+const { loadResaleStates, setResale, clearResale, ensureResaleSchema, prepareResaleRecipe } = require('../utils/recipeResale');
 
 // Tope de productos por consulta a la IA; la pantalla parte las selecciones grandes.
 const AI_BATCH_MAX = 25;
@@ -219,7 +219,7 @@ router.get('/components', async (req, res, next) => {
 });
 
 async function loadRecipeWorkbenchContext(t) {
-  const resaleIds = await loadResaleIds(t);
+  const resaleStates = await loadResaleStates(t);
   const [finishedRows, componentRows, categories, stocks, recipeGraph, recipeSummaries, purchasedRows] = await Promise.all([
     t.all(
       `SELECT p.id, p.name, COALESCE(p.description, '') AS description, p.category_id, COALESCE(p.barcode, '') AS barcode,
@@ -284,11 +284,15 @@ async function loadRecipeWorkbenchContext(t) {
     const id = Number(row.id);
     const summary = recipeSummaries.get(id) || { count: 0, recipeCost: 0, items: [] };
     const hasRecipe = summary.count > 0;
+    // Reventa con receta: marcada, con extras guardados y con el costo de compra aparte.
+    const resaleState = resaleStates.get(id);
+    const resaleWithRecipe = Boolean(resaleState?.withRecipe && hasRecipe);
     const guardrails = evaluateRecipeGuardrails({
       product: { id, name: row.name, price: row.price },
       draftItems: summary.items,
       componentMap,
       recipeGraph,
+      resaleBaseCost: resaleWithRecipe ? (resaleState.baseCost ?? 0) : null,
     });
     return {
       id,
@@ -296,7 +300,9 @@ async function loadRecipeWorkbenchContext(t) {
       description: row.description || '',
       barcode: row.barcode || '',
       hasPurchases: purchasedIds.has(id),
-      isResale: resaleIds.has(id) && !hasRecipe,
+      isResale: resaleStates.has(id) && !hasRecipe,
+      resaleWithRecipe,
+      resaleBaseCost: resaleWithRecipe ? (resaleState.baseCost ?? 0) : null,
       categoryId: row.category_id ? Number(row.category_id) : null,
       categoryName: row.category_name || 'Sin categoría',
       price: money(row.price),
@@ -410,8 +416,9 @@ router.get('/recipes/overview', async (req, res, next) => {
     res.set('Cache-Control', 'no-store');
     const ctx = await loadRecipeWorkbenchContext(req.tdb);
     const totalProducts = ctx.products.length;
-    const withRecipe = ctx.products.filter((p) => p.hasRecipe).length;
-    const resale = ctx.products.filter((p) => p.isResale).length;
+    const resaleWithRecipe = ctx.products.filter((p) => p.resaleWithRecipe).length;
+    const withRecipe = ctx.products.filter((p) => p.hasRecipe && !p.resaleWithRecipe).length;
+    const resale = ctx.products.filter((p) => p.isResale).length + resaleWithRecipe;
     const withoutRecipe = totalProducts - withRecipe - resale;
     const alertsCount = ctx.products.filter((p) => p.alerts.some((a) => a.severity === 'error')).length;
     res.json({
@@ -419,6 +426,7 @@ router.get('/recipes/overview', async (req, res, next) => {
         totalProducts,
         withRecipe,
         resale,
+        resaleWithRecipe,
         withoutRecipe,
         coveragePercent: totalProducts > 0 ? Number((((withRecipe + resale) / totalProducts) * 100).toFixed(1)) : 0,
         alertsCount,
@@ -459,9 +467,13 @@ router.post('/recipes/auto-suggest', async (req, res, next) => {
     const existingSaved = [];
     const needsAutoSuggest = [];
     const savedResale = [];
+    const savedResaleRecipe = [];
     for (const p of targetProducts) {
       if (p.isResale) {
         savedResale.push(p);
+      } else if (p.resaleWithRecipe) {
+        // Reventa con receta confirmada: no se vuelve a adivinar ni a sustituir con reglas o IA.
+        savedResaleRecipe.push(p);
       } else if (!reanalyzeExisting && p.hasRecipe && Array.isArray(p.recipeItems) && p.recipeItems.length > 0) {
         existingSaved.push(p);
       } else {
@@ -501,6 +513,7 @@ router.post('/recipes/auto-suggest', async (req, res, next) => {
           unit: it.unit || comp?.unit || 'pcs',
           unitCost: comp ? comp.unitCost : it.unitCost,
           quantity: n(it.quantity),
+          deductFull: Boolean(it.deductFull),
           reason: it.notes || 'Guardado en receta',
           needsQtyReview: false,
           saved: true,
@@ -527,6 +540,50 @@ router.post('/recipes/auto-suggest', async (req, res, next) => {
       };
     });
 
+    const resaleRecipeRows = savedResaleRecipe.map((p) => {
+      const items = p.recipeItems.map((it) => {
+        const comp = ctx.componentMap.get(Number(it.componentId));
+        return {
+          componentId: Number(it.componentId),
+          componentName: it.componentName || comp?.name || `#${it.componentId}`,
+          itemType: it.itemType || comp?.itemType || 'product',
+          unit: it.unit || comp?.unit || 'pcs',
+          unitCost: comp ? comp.unitCost : it.unitCost,
+          quantity: n(it.quantity),
+          deductFull: Boolean(it.deductFull),
+          reason: it.notes || 'Insumo extra guardado',
+          needsQtyReview: false,
+          saved: true,
+        };
+      });
+      const guardrails = evaluateRecipeGuardrails({
+        product: p,
+        draftItems: items,
+        componentMap: ctx.componentMap,
+        recipeGraph: ctx.recipeGraph,
+        resaleBaseCost: p.resaleBaseCost ?? 0,
+      });
+      return {
+        productId: p.id,
+        productName: p.name,
+        categoryId: p.categoryId,
+        categoryName: p.categoryName,
+        missingDetails: [],
+        missingComponents: [],
+        hasExistingRecipe: true,
+        confidence: guardrails.alerts.some((a) => a.severity === 'error') ? 'review' : 'saved',
+        items,
+        source: 'saved',
+        resale: {
+          saved: true,
+          withRecipe: true,
+          baseCost: p.resaleBaseCost ?? 0,
+          signals: ['Reventa con insumos extra'],
+        },
+        ...guardrails,
+      };
+    });
+
     const resaleRows = savedResale.map((p) => ({
       productId: p.id,
       productName: p.name,
@@ -544,6 +601,7 @@ router.post('/recipes/auto-suggest', async (req, res, next) => {
 
     const byPid = new Map([
       ...resaleRows.map((r) => [r.productId, r]),
+      ...resaleRecipeRows.map((r) => [r.productId, r]),
       ...savedRows.map((r) => [r.productId, r]),
       ...generated.map((r) => [r.productId, r]),
     ]);
@@ -573,8 +631,20 @@ router.post('/recipes/resale', async (req, res, next) => {
     if (ids.length > 500) return res.status(400).json({ error: 'Máximo 500 productos por lote' });
     const on = req.body?.resale !== false;
     await ensureResaleSchema(req.tdb);
-    const result = await req.tdb.tx((tx) => setResale(tx, ids, on, req.user?.username || 'admin'));
-    res.json({ ok: true, resale: on, ...result });
+    const result = await req.tdb.tx(async (tx) => {
+      const out = await setResale(tx, ids, on, req.user?.username || 'admin');
+      // Quitar la marca a una reventa con extras la deja como receta normal: su costo
+      // ya no incluye la compra del artículo.
+      if (!on && out.hadExtras?.length) {
+        await recalculateAffectedRecipeCosts(tx, out.hadExtras, out.hadExtras, {
+          referenceLabel: 'Reventa sin marca',
+          notes: 'Se quitó la marca de reventa: el costo es la suma de la receta',
+          actor: req.user?.username || 'admin',
+        });
+      }
+      return out;
+    });
+    res.json({ ok: true, resale: on, changed: result.changed, skipped: result.skipped });
   } catch (error) {
     next(error);
   }
@@ -590,12 +660,15 @@ router.post('/recipes/bulk-save', async (req, res, next) => {
     const result = await req.tdb.tx(async (tx) => {
       // Order base products before combos that reference products in the same batch
       const batchByPid = new Map();
+      // Reventa (con o sin extras): el propio artículo sigue descontando su inventario.
+      const resalePids = new Set();
       for (const entry of recipes) {
         const pid = Number(entry?.productId ?? entry?.product_id ?? 0);
         if (!Number.isInteger(pid) || pid <= 0) {
           throw Object.assign(new Error('productId inválido en lote de recetas'), { statusCode: 400 });
         }
         batchByPid.set(pid, Array.isArray(entry.items) ? entry.items : []);
+        if (entry.resale === true) resalePids.add(pid);
       }
 
       // Topological sort within batch so base products update before combos referencing them
@@ -618,19 +691,35 @@ router.post('/recipes/bulk-save', async (req, res, next) => {
       };
       for (const pid of batchByPid.keys()) visit(pid);
 
+      // Una receta normal reemplaza la marca de reventa (antes de guardar, para que su
+      // costo sea sólo la suma de la receta).
+      await clearResale(tx, orderedPids.filter((pid) => !resalePids.has(pid)));
+
       const saved = [];
       const updatedCostIds = new Set();
+      const resaleStates = await loadResaleStates(tx);
       for (const pid of orderedPids) {
+        const items = batchByPid.get(pid);
+        const isResale = resalePids.has(pid);
+        if (isResale && !items.length && !resaleStates.get(pid)?.withRecipe) {
+          // Reventa simple: sólo queda la marca; no se toca ninguna receta existente.
+          await setResale(tx, [pid], true, req.user?.username || 'admin');
+          saved.push({ productId: pid });
+          continue;
+        }
+        // La marca con extras fija el costo de compra aparte antes de guardar los extras.
+        if (isResale && items.length) await prepareResaleRecipe(tx, pid, req.user?.username || 'admin');
         const { details, affectedProducts } = await saveProductRecipe(
           tx,
           pid,
-          batchByPid.get(pid),
+          items,
           req.user?.username || 'admin'
         );
+        // Sin extras sigue siendo reventa simple.
+        if (isResale && !items.length) await setResale(tx, [pid], true, req.user?.username || 'admin');
         saved.push(details);
         for (const row of affectedProducts || []) updatedCostIds.add(Number(row.productId));
       }
-      await clearResale(tx, orderedPids);
 
       return { savedCount: saved.length, updatedCostsCount: updatedCostIds.size, saved };
     });
@@ -669,6 +758,7 @@ router.post('/recipes/bulk-add-component', async (req, res, next) => {
 
     const result = await req.tdb.tx(async (tx) => {
       const summaries = await listRecipeSummaries(tx, productIds);
+      const resaleMarks = await loadResaleStates(tx);
       const saved = [];
       for (const pid of productIds) {
         const current = summaries.get(pid)?.items || [];
@@ -676,6 +766,7 @@ router.post('/recipes/bulk-add-component', async (req, res, next) => {
           componentId: Number(it.componentId),
           quantity: n(it.quantity),
           notes: it.notes || '',
+          deductFull: Boolean(it.deductFull),
         }]));
         for (const add of cleanAdd) {
           if (add.componentId === pid) continue;
@@ -686,6 +777,11 @@ router.post('/recipes/bulk-add-component', async (req, res, next) => {
           } else {
             merged.set(add.componentId, { ...add });
           }
+        }
+        // Un artículo de reventa recibe el insumo como extra: sigue descontando su propio inventario.
+        const mark = resaleMarks.get(pid);
+        if (mark && (mark.withRecipe || !current.length) && merged.size) {
+          await prepareResaleRecipe(tx, pid, req.user?.username || 'admin');
         }
         const { details } = await saveProductRecipe(tx, pid, [...merged.values()], req.user?.username || 'admin');
         saved.push(details);
@@ -731,6 +827,7 @@ router.post('/recipes/clone', async (req, res, next) => {
         componentId: Number(it.componentId),
         quantity: n(it.quantity * multiplier),
         notes: it.notes || '',
+        deductFull: Boolean(it.deductFull),
       }));
 
       const extras = extraItems
@@ -748,6 +845,7 @@ router.post('/recipes/clone', async (req, res, next) => {
               componentId: Number(it.componentId),
               quantity: n(it.quantity),
               notes: it.notes || '',
+              deductFull: Boolean(it.deductFull),
             }))
           : [];
         const combined = [...baseList, ...scaledSource, ...extras].filter((it) => it.componentId !== targetId);

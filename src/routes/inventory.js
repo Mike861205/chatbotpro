@@ -2,6 +2,7 @@ const express = require('express');
 const { requireAuth, requireOwner, requireModules } = require('../middleware/auth');
 const { ensureCostingSchema, preciseCost, computeWeightedAverageCost, recordCostLedgerEntry } = require('../utils/costing');
 const { ensurePurchasingSchema } = require('../utils/purchasing');
+const { getResaleBaseCost, applyResaleBaseCost } = require('../utils/recipeResale');
 const { ensureBranchStockSchema, initializeBranchStock } = require('../utils/branchStock');
 const {
   ensureSupplyRecipeSchema,
@@ -530,14 +531,21 @@ router.post('/movements', async (req, res, next) => {
       let weightedCost = preciseCost(product.unit_cost);
       let affectedRecipeProducts = [];
       if (type === 'entrada') {
+        // Reventa con receta: el promedio se calcula sobre el costo de compra, sin mezclar los extras.
+        const resaleBase = await getResaleBaseCost(tx, pid);
         const cpp = computeWeightedAverageCost({
           previousStock: currentStock,
-          previousCost: weightedCost,
+          previousCost: resaleBase !== null ? resaleBase : weightedCost,
           entryQuantity: qty,
           entryCost,
         });
         weightedCost = cpp.newCost;
-        await tx.run('UPDATE {s}.products SET unit_cost = $1 WHERE id = $2', [weightedCost, pid]);
+        if (resaleBase !== null) {
+          const applied = await applyResaleBaseCost(tx, pid, weightedCost);
+          weightedCost = applied.unitCost;
+        } else {
+          await tx.run('UPDATE {s}.products SET unit_cost = $1 WHERE id = $2', [weightedCost, pid]);
+        }
         await recordCostLedgerEntry(tx, {
           productId: pid,
           sourceType: 'inventory_entry',
