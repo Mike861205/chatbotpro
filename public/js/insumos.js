@@ -275,17 +275,17 @@
     }
   }
 
-  function openSupplyModal(supply = null, { onCreated = null, prefillName = '' } = {}) {
+  function openSupplyModal(supply = null, { onCreated = null, prefillName = '', prefillUnit = '' } = {}) {
     if (!SUPPLIES_DATA.units?.length) {
-      loadInsumos().then(() => fillSupplyModal(supply, onCreated, prefillName));
+      loadInsumos().then(() => fillSupplyModal(supply, onCreated, prefillName, prefillUnit));
     } else {
-      fillSupplyModal(supply, onCreated, prefillName);
+      fillSupplyModal(supply, onCreated, prefillName, prefillUnit);
     }
   }
 
   let SUPPLY_ON_CREATED_CB = null;
 
-  function fillSupplyModal(supply, onCreated, prefillName = '') {
+  function fillSupplyModal(supply, onCreated, prefillName = '', prefillUnit = '') {
     SUPPLY_ON_CREATED_CB = typeof onCreated === 'function' ? onCreated : null;
     populateSupplySelects(supply ? supply.supplyCategory : 'Congelados');
     $('#supplyModalTitle').innerHTML = supply
@@ -295,7 +295,8 @@
     $('#supplyName').value = supply ? supply.name : String(prefillName || '');
     $('#supplyCategory').value = supply ? supply.supplyCategory : 'Congelados';
     syncSupplyCategoryCustomField();
-    $('#supplyUnit').value = supply ? supply.stockUnit : 'pcs';
+    $('#supplyUnit').value = supply ? supply.stockUnit : (prefillUnit || 'pcs');
+    if (!$('#supplyUnit').value) $('#supplyUnit').value = 'pcs';
     $('#supplyUnitCost').value = supply ? String(supply.unitCost) : '';
     $('#supplyMinStock').value = supply ? String(supply.minStock || '') : '';
     $('#supplyBarcode').value = supply ? (supply.barcode || '') : '';

@@ -16,16 +16,19 @@ const {
   productDisplayUnit,
   ensureSupplyRecipeSchema,
   loadRecipeGraph,
-  detectRecipeCycle,
   listRecipeSummaries,
   saveProductRecipe,
   recalculateAffectedRecipeCosts,
 } = require('../utils/recipes');
 const {
-  buildComponentIndex,
   evaluateRecipeGuardrails,
   suggestRecipesForCatalog,
+  selectAiComponents,
+  applyAiRows,
 } = require('../utils/recipeAutoLink');
+
+// Tope de productos por consulta a la IA; la pantalla parte las selecciones grandes.
+const AI_BATCH_MAX = 25;
 
 const router = express.Router();
 router.use(requireAuth);
@@ -320,28 +323,26 @@ async function getRecipeAiClient() {
 }
 
 async function enrichSuggestionsWithAi(suggestions, productsById, components, componentMap, recipeGraph) {
-  // Send ALL target products (up to 35) to AI so even partial 1-ingredient rule matches (like "Combo Burger" -> only meat) get completed!
-  const targets = suggestions.slice(0, 35);
-  if (!targets.length) return { usedAi: false, aiNote: 'No hay productos en el filtro actual para analizar.' };
+  if (!suggestions.length) return { usedAi: false, aiNote: 'No hay productos en el filtro actual para analizar.' };
 
   const runtime = await getRecipeAiClient();
   if (!runtime) {
     return { usedAi: false, aiNote: 'Motor inteligente de reglas aplicado (configura OpenAI en SuperAdmin para activar enriquecimiento por IA).' };
   }
 
-  const catalogComponents = components.slice(0, 180).map((c) => ({
+  const catalogComponents = selectAiComponents(suggestions.map((s) => s.productName), components).map((c) => ({
     id: c.id,
     name: c.name,
     type: c.itemType,
     unit: c.unit,
     hasRecipe: c.hasRecipe,
   }));
-  const targetPayload = targets.map((t) => {
+  const targetPayload = suggestions.map((t) => {
     const prod = productsById.get(t.productId);
     return {
       productId: t.productId,
       name: t.productName,
-      description: prod?.description || '',
+      description: String(prod?.description || '').slice(0, 200),
       category: t.categoryName,
       price: t.salePrice,
       ruleDraft: (t.items || []).map((i) => ({ componentId: i.componentId, name: i.componentName, quantity: i.quantity, unit: i.unit })),
@@ -358,14 +359,16 @@ async function enrichSuggestionsWithAi(suggestions, productsById, components, co
           role: 'system',
           content: [
             'Eres un experto en costeo e inventarios de restaurantes y comercios.',
-            'Tu tarea es mapear productos terminados a los componentes REALES (insumos o productos base) provistos en `components`.',
+            'Arma la receta de cada producto con los componentes REALES provistos en `components`.',
             'REGLAS ESTRICTAS:',
-            '1) SOLO usa `componentId` existentes en `components`. Nunca inventes IDs ni incluyas el mismo `productId`.',
-            '2) Si existe un producto base (especialmente con hasRecipe=true) que coincide con el combo (ej. "2 PAPAS CON POLLO MEDIANO + COCA 1L" -> 2x "Papas con pollo mediano" + 1x "Coca 1L"), prefiere el producto base en lugar de desglosar sus ingredientes.',
-            '3) En promociones AxB (ej. 3x2, 2x1), la cantidad a descontar es el PRIMER número (ej. 3x2 -> quantity=3).',
-            '4) Para insumos por peso/volumen (kg, g, L, ml), marca `needsQtyReview: true` y sugiere una porción realista en esa unidad.',
-            '5) Si falta un componente que no existe en `components`, pon su nombre en `missingComponents`.',
-            'Responde SOLO JSON válido: {"suggestions":[{"productId":1,"items":[{"componentId":2,"quantity":2,"reason":"...","needsQtyReview":false}],"missingComponents":[]}]}',
+            '1) Primero los insumos (type=supply): ingrediente principal, guarnición, salsa y empaque que correspondan al producto.',
+            '2) Usa un producto (type=product) sólo cuando no exista insumo para esa parte: un producto base con hasRecipe=true o una bebida o artículo de reventa idéntico.',
+            '3) Respeta piezas, tamaño, volumen y sabor del nombre: "12 pza" son 12 piezas. Nunca uses un componente de otra cantidad de piezas, tamaño o sabor.',
+            '4) SOLO usa `componentId` existentes en `components`. Nunca inventes IDs ni incluyas el mismo `productId`.',
+            '5) Todo ingrediente que el producto necesite y no exista en `components` va en `missing` con name (sin cantidades), quantity y unit (pcs, g, kg, ml o L). Ningún producto puede quedar sin items y sin missing.',
+            '6) En promociones AxB (ej. 3x2, 2x1), la cantidad es el PRIMER número.',
+            '7) Para insumos por peso o volumen marca `needsQtyReview: true` y sugiere una porción realista en esa unidad.',
+            'Responde SOLO JSON válido: {"suggestions":[{"productId":1,"items":[{"componentId":2,"quantity":2,"reason":"...","needsQtyReview":false}],"missing":[{"name":"Salsa BBQ","quantity":30,"unit":"ml"}]}]}',
           ].join('\n'),
         },
         {
@@ -374,58 +377,15 @@ async function enrichSuggestionsWithAi(suggestions, productsById, components, co
         },
       ],
     });
-    const rawContent = response?.choices?.[0]?.message?.content || '{}';
-    const parsed = JSON.parse(rawContent);
-    const aiRows = Array.isArray(parsed?.suggestions) ? parsed.suggestions : [];
-    const aiByPid = new Map(aiRows.map((row) => [Number(row.productId), row]));
-
-    let enrichedCount = 0;
-    for (const s of suggestions) {
-      const aiRow = aiByPid.get(Number(s.productId));
-      if (!aiRow || !Array.isArray(aiRow.items)) continue;
-      const validItems = [];
-      const seen = new Set();
-      for (const item of aiRow.items) {
-        const cid = Number(item?.componentId || 0);
-        const qty = n(item?.quantity || 0);
-        const comp = componentMap.get(cid);
-        if (!comp || cid === s.productId || qty <= 0 || seen.has(cid)) continue;
-        if (detectRecipeCycle(recipeGraph, s.productId, [...validItems, { componentId: cid, quantity: qty }])) continue;
-        seen.add(cid);
-        validItems.push({
-          componentId: cid,
-          componentName: comp.name,
-          itemType: comp.itemType,
-          unit: comp.unit,
-          unitCost: comp.unitCost,
-          quantity: qty,
-          reason: String(item?.reason || 'Sugerido por IA').slice(0, 120),
-          needsQtyReview: Boolean(item?.needsQtyReview || ['kg', 'g', 'L', 'ml'].includes(comp.unit)),
-        });
-      }
-      if (!validItems.length && s.items.length) continue;
-      const missing = Array.isArray(aiRow.missingComponents)
-        ? aiRow.missingComponents.map((m) => String(m || '').trim()).filter(Boolean).slice(0, 8)
-        : s.missingComponents;
-      const prod = productsById.get(s.productId);
-      const guardrails = evaluateRecipeGuardrails({
-        product: prod || { id: s.productId, name: s.productName, price: s.salePrice },
-        draftItems: validItems,
-        componentMap,
-        recipeGraph,
-      });
-      s.items = validItems;
-      s.missingComponents = missing;
-      s.source = 'ai';
-      Object.assign(s, guardrails);
-      s.confidence = !validItems.length
-        ? 'missing'
-        : (missing.length > 0 || validItems.some((i) => i.needsQtyReview) || guardrails.alerts.some((a) => a.severity === 'error'))
-          ? 'review'
-          : 'high';
-      enrichedCount += 1;
-    }
-    return { usedAi: true, aiNote: `IA + reglas completado (${enrichedCount} producto${enrichedCount === 1 ? '' : 's'} enriquecidos con ${runtime.model}).` };
+    const parsed = JSON.parse(response?.choices?.[0]?.message?.content || '{}');
+    const enrichedCount = applyAiRows({
+      suggestions,
+      aiRows: Array.isArray(parsed?.suggestions) ? parsed.suggestions : [],
+      componentMap,
+      recipeGraph,
+      productsById,
+    });
+    return { usedAi: true, aiNote: `IA + reglas completado (${enrichedCount} producto${enrichedCount === 1 ? '' : 's'} con ${runtime.model}).` };
   } catch (err) {
     return { usedAi: false, aiNote: `Reglas aplicadas (IA no disponible en este momento: ${err.message || 'error de conexión'}).` };
   }
@@ -465,6 +425,11 @@ router.post('/recipes/auto-suggest', async (req, res, next) => {
       : null;
     const useAi = Boolean(req.body?.useAi);
     const reanalyzeExisting = Boolean(req.body?.reanalyzeExisting);
+
+    // La IA sólo corre sobre productos nombrados, nunca sobre "todo lo que haya".
+    if (useAi && !(requestedIds?.size && requestedIds.size <= AI_BATCH_MAX)) {
+      return res.status(400).json({ error: `Elige qué productos analizar con IA (máximo ${AI_BATCH_MAX} por consulta). Recarga la página si el botón no indica cuántos.` });
+    }
 
     const ctx = await loadRecipeWorkbenchContext(req.tdb);
     let targetProducts = ctx.products;
@@ -531,6 +496,7 @@ router.post('/recipes/auto-suggest', async (req, res, next) => {
         productName: p.name,
         categoryId: p.categoryId,
         categoryName: p.categoryName,
+        missingDetails: [],
         hasExistingRecipe: true,
         confidence: guardrails.alerts.some((a) => a.severity === 'error') ? 'review' : 'saved',
         items,

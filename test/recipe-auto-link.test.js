@@ -8,6 +8,10 @@ const {
   suggestRecipesForCatalog,
   evaluateRecipeGuardrails,
   buildComponentIndex,
+  selectAiComponents,
+  checkComponentForProduct,
+  similarWord,
+  applyAiRows,
 } = require('../src/utils/recipeAutoLink');
 
 const suppliesRouteJs = fs.readFileSync(path.join(__dirname, '..', 'src', 'routes', 'supplies.js'), 'utf8');
@@ -257,4 +261,182 @@ test('saveProductRecipe completely replaces any prior recipe in product_recipe_i
   // Cost = 1*2 + 250*0.12 + 250*0.06 = 2 + 30 + 15 = 47
   assert.equal(products.get(1).unit_cost, 47);
   assert.equal(details.recipeCost, 47);
+});
+
+const wingProducts = [
+  { id: 17, name: 'Alitas 17 BBQ', itemType: 'product', unit: 'pcs', unitCost: 85 },
+  { id: 8, name: 'Alitas 8 pza Picositas', itemType: 'product', unit: 'pcs', unitCost: 55 },
+];
+const potato = { id: 90, name: 'PAPA', itemType: 'supply', unit: 'g', unitCost: 0.063 };
+const wingCombos = [
+  { id: 501, name: 'ALITAS BBQ 12 + PAPAS', price: 199 },
+  { id: 502, name: 'ALITAS PICOSITAS 12 PZA + PAPAS', price: 199 },
+  { id: 503, name: 'ALITAS PICOSITAS 17 PZA + PAPAS', price: 239 },
+];
+
+test('nunca descuenta un producto de otro número de piezas: lo marca como insumo faltante', () => {
+  const rows = suggestRecipesForCatalog(wingCombos, [...wingProducts, potato], new Map());
+  for (const row of rows) {
+    assert.ok(!row.items.some((i) => [17, 8].includes(i.componentId)), `${row.productName} usó otra presentación`);
+    assert.equal(row.items.find((i) => i.componentId === 90)?.needsQtyReview, true);
+    assert.equal(row.confidence, 'review');
+  }
+  assert.deepEqual(rows.map((r) => [r.missingDetails[0].name, r.missingDetails[0].quantity]), [
+    ['alitas bbq', 12], ['alitas picositas', 12], ['alitas picositas', 17],
+  ]);
+});
+
+test('con insumo de alitas la cantidad sale del nombre y el sabor no se cruza', () => {
+  const rows = suggestRecipesForCatalog(wingCombos, [
+    ...wingProducts, potato,
+    { id: 91, name: 'Alitas', itemType: 'supply', unit: 'pcs', unitCost: 6 },
+    { id: 92, name: 'Salsa BBQ', itemType: 'supply', unit: 'ml', unitCost: 0.1 },
+  ], new Map());
+  assert.deepEqual(rows.map((r) => r.items.find((i) => i.componentId === 91)?.quantity), [12, 12, 17]);
+  assert.ok(rows[0].items.some((i) => i.componentId === 92));
+  assert.ok(!rows[1].items.some((i) => i.componentId === 92), 'picositas no lleva salsa BBQ');
+  assert.ok(rows.every((r) => r.missingComponents.length === 0));
+});
+
+test('una base con receta se multiplica sólo si las piezas cuadran exactas', () => {
+  const base = [{ id: 8, name: 'Alitas BBQ 8 pza', itemType: 'product', unit: 'pcs', unitCost: 55, hasRecipe: true }];
+  const [sixteen, twelve] = suggestRecipesForCatalog([
+    { id: 601, name: 'ALITAS BBQ 16 PZA', price: 300 },
+    { id: 602, name: 'ALITAS BBQ 12 PZA', price: 240 },
+  ], base, new Map());
+  assert.equal(sixteen.items[0].quantity, 2);
+  assert.equal(sixteen.items[0].needsQtyReview, true);
+  assert.equal(twelve.items.length, 0);
+});
+
+test('a la IA sólo se le manda lo relacionado y se rechaza lo que no cuadra con el nombre', () => {
+  const sent = selectAiComponents(['ALITAS BBQ 12 + PAPAS'], [
+    ...wingProducts, potato,
+    { id: 300, name: 'Hamburguesa clásica', itemType: 'product', unit: 'pcs' },
+    { id: 301, name: 'Coca 600 ml', itemType: 'product', unit: 'pcs' },
+  ]);
+  assert.deepEqual(sent.map((c) => c.id).sort(), [17, 8, 90].sort());
+
+  const wings = { id: 91, name: 'Alitas', itemType: 'supply', unit: 'pcs', unitCost: 6 };
+  assert.deepEqual(checkComponentForProduct('ALITAS BBQ 12 + PAPAS', wings), { fits: true, quantity: 12, review: false });
+  assert.equal(checkComponentForProduct('ALITAS BBQ 12 + PAPAS', wingProducts[0]).fits, false);
+
+  const components = [...wingProducts, wings, potato].map((c) => ({ ...c }));
+  const suggestions = suggestRecipesForCatalog([wingCombos[0]], components.filter((c) => c.id !== 91), new Map());
+  applyAiRows({
+    suggestions,
+    aiRows: [{
+      productId: 501,
+      items: [{ componentId: 17, quantity: 1 }, { componentId: 90, quantity: 200 }],
+      missing: [{ name: 'Salsa BBQ', quantity: 30, unit: 'ml' }],
+    }],
+    componentMap: new Map(components.map((c) => [c.id, c])),
+    productsById: new Map([[501, wingCombos[0]]]),
+  });
+  assert.deepEqual(suggestions[0].items.map((i) => [i.componentId, i.quantity]), [[90, 150]]);
+  assert.deepEqual(suggestions[0].missingComponents, ['Salsa BBQ', 'alitas bbq']);
+  assert.equal(suggestions[0].confidence, 'review');
+});
+
+test('la IA sólo corre sobre productos nombrados y todo el catálogo pide confirmación', () => {
+  assert.match(suppliesRouteJs, /useAi && !\(requestedIds\?\.size && requestedIds\.size <= AI_BATCH_MAX\)/);
+  assert.match(recipeBulkJs, /kind === 'all'\) \{[\s\S]{0,500}?askConfirm\(/);
+  assert.match(recipeBulkJs, /productIds: chunk, useAi: true/);
+  assert.doesNotMatch(recipeBulkJs, /categoryId: [^\n]*\n\s*useAi: true/);
+});
+
+const wingCatalog = [
+  { id: 1, name: 'Alitas', itemType: 'supply', unit: 'pcs', unitCost: 6 },
+  { id: 2, name: 'PLATO CHICO', itemType: 'supply', supplyCategory: 'Desechables y Empaques', unit: 'pcs', unitCost: 2 },
+  { id: 3, name: 'Plato mediano', itemType: 'supply', supplyCategory: 'Desechables y Empaques', unit: 'pcs', unitCost: 3 },
+  { id: 4, name: 'plato Grande', itemType: 'supply', supplyCategory: 'Desechables y Empaques', unit: 'pcs', unitCost: 4 },
+  { id: 5, name: 'Salsa BBQ', itemType: 'supply', unit: 'ml', unitCost: 0.1 },
+  { id: 6, name: 'PAPA', itemType: 'supply', unit: 'g', unitCost: 0.063 },
+];
+const rawWings = [
+  { id: 7, name: 'Alitas crudas', itemType: 'supply', unit: 'kg', unitCost: 95 },
+  ...wingCatalog.filter((c) => c.id !== 1),
+];
+const suggestFor = (name, catalog) => suggestRecipesForCatalog([{ id: 1000, name, price: 150 }], catalog, new Map())[0];
+const packagingOf = (row) => row.items.filter((i) => /^plato/i.test(i.componentName)).map((i) => i.componentName.toLowerCase());
+
+test('mayúsculas, minúsculas, mezclas, plurales y errores de dedo dan el mismo resultado', () => {
+  const baseline = suggestFor('ALITAS BBQ 12', wingCatalog);
+  for (const name of ['alitas bbq 12', 'AlItAs BbQ 12', 'Alitas BBQ 12 pzas', 'ALITAS DE 12 BBQ', 'wings bbq 12']) {
+    const row = suggestFor(name, wingCatalog);
+    assert.deepEqual(row.items.map((i) => [i.componentId, i.quantity]), baseline.items.map((i) => [i.componentId, i.quantity]), name);
+  }
+  assert.ok(similarWord('hamburgesa', 'hamburguesa'));
+  assert.ok(parseSegmentQuantity('PAPITAS').tokens.includes('papas'));
+  assert.ok(similarWord('Alitas', 'alita'));
+  assert.ok(!similarWord('pollo', 'polvo'), 'palabras cortas distintas no se mezclan');
+  assert.ok(!similarWord('papa', 'pasta'));
+  const burger = suggestFor('HAMBURGESA doble', [{ id: 8, name: 'Hamburguesa', itemType: 'supply', unit: 'pcs', unitCost: 12 }]);
+  assert.equal(burger.items[0]?.componentId, 8);
+});
+
+test('8, 12 y 17 piezas (o 300, 500 y 700 g) llevan plato chico, mediano y grande', () => {
+  const byPieces = [['ALITAS 8', 'plato chico'], ['Alitas ed 12', 'plato mediano'], ['alitas de 17', 'plato grande']];
+  for (const [name, plate] of byPieces) assert.deepEqual(packagingOf(suggestFor(name, wingCatalog)), [plate], name);
+
+  const byGrams = [['Alitas 300 gr', 'plato chico', 8], ['ALITAS 500 g', 'plato mediano', 12], ['alitas 700g', 'plato grande', 17]];
+  for (const [name, plate, pieces] of byGrams) {
+    const row = suggestFor(name, wingCatalog);
+    assert.deepEqual(packagingOf(row), [plate], name);
+    assert.equal(row.items.find((i) => i.componentId === 1).quantity, pieces, name);
+    assert.equal(row.items.find((i) => i.componentId === 1).needsQtyReview, true);
+  }
+  // Un empaque con tamaño explícito en el nombre no se contradice.
+  assert.deepEqual(packagingOf(suggestFor('ALITAS 8 mediano', wingCatalog)), ['plato mediano']);
+  // Una bebida no lleva plato.
+  assert.deepEqual(packagingOf(suggestFor('Coca 600 ml', wingCatalog)), []);
+});
+
+test('con alitas controladas en kg el gramaje del nombre es exacto y las piezas usan la media nacional', () => {
+  const exact = suggestFor('Alitas 500 g', rawWings);
+  const wings = exact.items.find((i) => i.componentId === 7);
+  assert.equal(wings.quantity, 0.5);
+  assert.equal(wings.needsQtyReview, false);
+
+  const grams = [['alitas 8', 0.3], ['alitas 12', 0.5], ['alitas 17', 0.7], ['alitas 700 gramos', 0.7], ['alitas 1 kilo', 1]];
+  for (const [name, kg] of grams) {
+    assert.equal(suggestFor(name, rawWings).items.find((i) => i.componentId === 7).quantity, kg, name);
+  }
+  const estimated = suggestFor('alitas 12', rawWings).items.find((i) => i.componentId === 7);
+  assert.equal(estimated.needsQtyReview, true);
+  assert.match(estimated.reason, /Porción media: 500 g para 12 piezas/);
+});
+
+test('el costo de cada insumo y el total cuadran: cantidad × costo unitario', () => {
+  const row = suggestFor('ALITAS BBQ 12 + PAPAS', [...rawWings, { id: 9, name: 'Salsa BBQ', itemType: 'supply', unit: 'ml', unitCost: 0.1 }]);
+  const lines = row.items.map((i) => [i.componentName, Number((i.quantity * i.unitCost).toFixed(4))]);
+  assert.deepEqual(lines, [
+    ['Plato mediano', 3],
+    ['Alitas crudas', 47.5],
+    ['Salsa BBQ', 5],
+    ['PAPA', 9.45],
+  ]);
+  const sum = lines.reduce((total, [, cost]) => total + cost, 0);
+  assert.equal(Number(sum.toFixed(2)), 64.95);
+  assert.equal(row.draftCost, 64.95);
+  assert.equal(row.marginPercent, 56.7);
+  assert.equal(row.alerts.some((a) => a.code === 'cost_ratio_high'), false);
+});
+
+test('avisa cuando el costo se come demasiado del precio aunque todavía no lo supere', () => {
+  const result = evaluateRecipeGuardrails({
+    product: { id: 1, name: 'Platillo', price: 100 },
+    draftItems: [{ componentId: 5, quantity: 1 }],
+    componentMap: new Map([[5, { id: 5, name: 'Insumo', itemType: 'supply', unit: 'pcs', unitCost: 80 }]]),
+    recipeGraph: new Map(),
+  });
+  assert.ok(result.alerts.some((a) => a.code === 'cost_ratio_high' && a.severity === 'warning'));
+});
+
+test('la pantalla muestra costo por insumo, suma y porcentaje del precio', () => {
+  assert.match(recipeBulkJs, /rb-comp-cost" data-rb-line=/);
+  assert.match(recipeBulkJs, /rbRefreshRowCosts\(row\)/);
+  assert.match(recipeBulkJs, /Suma de insumos/);
+  assert.match(recipeBulkJs, /Costo \$\{share\}% del precio/);
+  assert.match(appHtml, /recipe-bulk\.js\?v=20261216-rb-grid/);
 });

@@ -9,6 +9,10 @@
   const RB_CLONE_TARGETS = new Set();
   let RB_CLONE_MULT = 1;
   let RB_BOUND = false;
+  // La IA cuesta: sólo analiza lo marcado por el negocio o la categoría elegida.
+  let RB_SELECTION_TOUCHED = false;
+  let RB_AI_RUNNING = false;
+  const RB_AI_CHUNK = 20;
 
   function rbFmtQty(v) {
     const num = Number(v || 0);
@@ -20,6 +24,63 @@
     const num = Number(v || 0);
     if (!Number.isFinite(num)) return fmtMoney(0);
     return Math.abs(num) > 0 && Math.abs(num) < 1 ? `$${num.toFixed(4)}` : fmtMoney(num);
+  }
+
+  // Costos para auditar: cada insumo muestra cantidad × costo unitario y el total los suma.
+  function rbFmtLine(v) {
+    const num = Number(v || 0);
+    if (!Number.isFinite(num)) return fmtMoney(0);
+    return num > 0 && num < 0.01 ? `$${num.toFixed(4)}` : fmtMoney(num);
+  }
+
+  function rbFmtUnitCost(v) {
+    const num = Number(v || 0);
+    return `$${Number((Number.isFinite(num) ? num : 0).toFixed(4))}`;
+  }
+
+  function rbItemUnitCost(item) {
+    const comp = rbComponentById(item.componentId);
+    return Number(comp?.unitCost ?? item.unitCost ?? 0);
+  }
+
+  function rbLineCost(item) {
+    return Number((Number(item.quantity || 0) * rbItemUnitCost(item)).toFixed(4));
+  }
+
+  function rbLineTitle(item) {
+    return `${rbFmtQty(item.quantity)} ${item.unit} × ${rbFmtUnitCost(rbItemUnitCost(item))}/${item.unit} = ${rbFmtLine(rbLineCost(item))}`;
+  }
+
+  function rbCostCellHtml(row) {
+    const price = Number(row.salePrice || 0);
+    const total = Number(row.draftCost || 0);
+    const share = price > 0 ? Math.round((total / price) * 100) : null;
+    const breakdown = (row.items || []).map((it) => `${it.componentName}: ${rbLineTitle(it)}`).join('\n');
+    const tip = esc(`${breakdown}${breakdown ? '\n' : ''}Total: ${rbFmtLine(total)}`);
+    if (row.missingComponents?.length) {
+      return `<div title="${tip}"><b>${rbFmtCost(total)}</b></div>
+        <div style="font-size:11.5px;color:var(--ink-3)" title="Falta costear lo que no tiene insumo">incompleto</div>`;
+    }
+    const marginClass = row.margin < 0 ? 'inv-diff-neg' : 'inv-diff-pos';
+    return `<div title="${tip}"><b>${rbFmtCost(total)}</b></div>
+      <div class="${marginClass}" style="font-size:11.5px">${price > 0 ? `Margen ${row.marginPercent}%` : '—'}</div>
+      ${share === null ? '' : `<div class="rb-cost-share${share > 65 ? ' high' : ''}" title="En alimentos lo normal es 30–40% del precio">Costo ${share}% del precio</div>`}`;
+  }
+
+  // Refresca importes sin redibujar la tabla (así no se pierde el cursor al teclear).
+  function rbRefreshRowCosts(row) {
+    const tr = document.querySelector(`#rbAutoTbody tr[data-rb-pid="${row.productId}"]`);
+    if (!tr) return;
+    row.items.forEach((item, idx) => {
+      const el = tr.querySelector(`[data-rb-line="${row.productId}:${idx}"]`);
+      if (!el) return;
+      el.textContent = rbFmtLine(rbLineCost(item));
+      el.title = rbLineTitle(item);
+    });
+    const sumEl = tr.querySelector('[data-rb-sum]');
+    if (sumEl) sumEl.textContent = rbFmtLine(row.draftCost);
+    const cell = tr.querySelector('[data-rb-cost-cell]');
+    if (cell) cell.innerHTML = rbCostCellHtml(row);
   }
 
   function rbComponentById(id) {
@@ -118,6 +179,8 @@
     draftCost = Number(draftCost.toFixed(4));
     if (row.items.length > 0 && salePrice > 0.05 && draftCost > salePrice) {
       alerts.push({ severity: 'error', message: `Costo (${rbFmtCost(draftCost)}) supera el precio (${fmtMoney(salePrice)})` });
+    } else if (row.items.length > 0 && salePrice > 0.05 && draftCost > salePrice * 0.65) {
+      alerts.push({ severity: 'warning', message: `El costo (${rbFmtCost(draftCost)}) es el ${Math.round((draftCost / salePrice) * 100)}% del precio; en alimentos lo normal es 30–40%. Revisa cantidades y costos.` });
     }
     row.draftCost = draftCost;
     row.salePrice = salePrice;
@@ -139,6 +202,34 @@
     return row && (row.items.length > 0 || (row.hasExistingRecipe && row.dirty));
   }
 
+  // Una receta a la que le falta un insumo no se marca sola para guardarse.
+  function rbRowAutoChecks(row) {
+    return row.items.length > 0 && !row.missingComponents?.length && (row.confidence !== 'saved' || row.replacesExisting);
+  }
+
+  function rbAiScope() {
+    const marked = RB_AUTO_ROWS.filter((r) => RB_AUTO_CHECKED.has(r.productId));
+    if (RB_SELECTION_TOUCHED && marked.length && marked.length < RB_AUTO_ROWS.length) {
+      return { kind: 'marked', ids: marked.map((r) => r.productId) };
+    }
+    const kind = Number($('#rbAutoCategory')?.value || 0) ? 'category' : 'all';
+    // Lo que el negocio ya corrigió a mano no se vuelve a mandar ni se sobrescribe.
+    return { kind, ids: RB_AUTO_ROWS.filter((r) => !r.dirty).map((r) => r.productId) };
+  }
+
+  function rbUpdateAiButton() {
+    const btn = $('#rbRunAiBtn');
+    if (!btn || RB_AI_RUNNING) return;
+    const { kind, ids } = rbAiScope();
+    const category = $('#rbAutoCategory')?.selectedOptions?.[0]?.textContent || 'la categoría';
+    const detail = !ids.length ? ''
+      : kind === 'marked' ? ` (${ids.length} marcado${ids.length === 1 ? '' : 's'})`
+        : kind === 'category' ? ` (${ids.length} de ${category})`
+          : ` (todo: ${ids.length})`;
+    btn.innerHTML = `<i class="ph-bold ph-sparkle"></i> Analizar con IA${esc(detail)}`;
+    btn.disabled = !ids.length;
+  }
+
   function rbUpdateAutoFooter() {
     const validChecked = RB_AUTO_ROWS.filter((r) => RB_AUTO_CHECKED.has(r.productId) && rbRowIsSaveable(r));
     const lbl = $('#rbAutoSelectedLabel');
@@ -147,9 +238,9 @@
     if (lbl) lbl.textContent = `${validChecked.length} receta${validChecked.length === 1 ? '' : 's'} seleccionada${validChecked.length === 1 ? '' : 's'} para guardar`;
     if (saveBtn) saveBtn.disabled = validChecked.length === 0;
     if (checkAll) {
-      const eligible = RB_AUTO_ROWS.filter((r) => rbRowIsSaveable(r));
-      checkAll.checked = eligible.length > 0 && validChecked.length === eligible.length;
+      checkAll.checked = RB_AUTO_ROWS.length > 0 && RB_AUTO_ROWS.every((r) => RB_AUTO_CHECKED.has(r.productId));
     }
+    rbUpdateAiButton();
   }
 
   function rbAddManualComponentToRow(pid, cid) {
@@ -220,7 +311,6 @@
 
     tbody.innerHTML = RB_AUTO_ROWS.map((row) => {
       const isChecked = RB_AUTO_CHECKED.has(row.productId);
-      const canCheck = rbRowIsSaveable(row);
       const confBadge = row.confidence === 'saved'
         ? '<span class="rb-conf-pill saved">✓ Guardada</span>'
         : row.confidence === 'edited'
@@ -232,17 +322,19 @@
               : '<span class="rb-conf-pill missing">🔴 Pendiente</span>';
 
       const itemsHtml = row.items.map((it, idx) => `
-        <div class="rb-comp-row${it.needsQtyReview ? ' needs-review' : ''}" title="${esc(it.reason || '')}">
+        <div class="rb-comp-row rb-comp-line${it.needsQtyReview ? ' needs-review' : ''}" title="${esc(it.reason || '')}">
           <input type="number" class="rb-comp-qty" data-rb-qty="${row.productId}:${idx}" min="0.0001" step="any" value="${rbFmtQty(it.quantity)}" />
           <span class="rb-comp-unit">${esc(it.unit)}</span>
-          <span class="rb-comp-name">${esc(it.componentName)}</span>
+          <span class="rb-comp-name">${esc(it.componentName)}<small class="rb-comp-ucost">${rbFmtUnitCost(rbItemUnitCost(it))} / ${esc(it.unit)}</small></span>
+          <span class="rb-comp-cost" data-rb-line="${row.productId}:${idx}" title="${esc(rbLineTitle(it))}">${rbFmtLine(rbLineCost(it))}</span>
           <button type="button" class="rb-comp-del" data-rb-del="${row.productId}:${idx}" title="Quitar"><i class="ph-bold ph-x"></i></button>
         </div>`).join('');
 
-      const missingHtml = (row.missingComponents || []).length
-        ? `<div class="rb-missing-chips">${row.missingComponents.map((m) => `
-            <button type="button" class="rb-missing-btn" data-rb-create-supply="${esc(m)}" title="Crear insumo rápido">
-              <i class="ph-bold ph-plus-circle"></i> Crear "${esc(m)}"
+      const missingList = row.missingDetails?.length ? row.missingDetails : (row.missingComponents || []).map((name) => ({ name }));
+      const missingHtml = missingList.length
+        ? `<div class="rb-missing-chips">${missingList.map((m) => `
+            <button type="button" class="rb-missing-btn" data-rb-create-supply="${esc(m.name)}" data-rb-create-unit="${esc(m.unit || 'pcs')}" title="No hay insumo que corresponda. Créalo y se agrega a la receta">
+              <i class="ph-bold ph-plus-circle"></i> Falta: ${esc(m.name)}${m.quantity ? ` (${rbFmtQty(m.quantity)} ${esc(m.unit || 'pcs')})` : ''}
             </button>`).join('')}</div>`
         : '';
 
@@ -257,10 +349,8 @@
           <i class="ph-bold ph-warning"></i><span>${esc(a.message)}</span>
         </div>`).join('');
 
-      const marginClass = row.margin < 0 ? 'inv-diff-neg' : 'inv-diff-pos';
-
       return `<tr data-rb-pid="${row.productId}">
-        <td><input type="checkbox" data-rb-check="${row.productId}" ${isChecked ? 'checked' : ''} ${canCheck ? '' : 'disabled'} /></td>
+        <td><input type="checkbox" data-rb-check="${row.productId}" ${isChecked ? 'checked' : ''} aria-label="Marcar ${esc(row.productName)}" /></td>
         <td>
           <b>${esc(row.productName)}</b>
           <div style="font-size:11.5px;color:var(--ink-3)">${esc(row.categoryName)} · Venta ${fmtMoney(row.salePrice)}</div>
@@ -270,6 +360,7 @@
         <td>${confBadge}</td>
         <td>
           <div class="rb-comp-list">${itemsHtml}</div>
+          ${row.items.length ? `<div class="rb-comp-total"><span>Suma de insumos</span><b data-rb-sum>${rbFmtLine(row.draftCost)}</b></div>` : ''}
           <div class="rb-inline-add">
             <select data-rb-add-sel="${row.productId}">${compSelectTemplate}</select>
             <button type="button" class="btn btn-ghost btn-sm" data-rb-add-btn="${row.productId}"><i class="ph-bold ph-plus"></i></button>
@@ -277,10 +368,7 @@
           ${missingHtml}
         </td>
         <td>${deductHtml}${alertsHtml}</td>
-        <td class="num" style="white-space:nowrap">
-          <div><b>${rbFmtCost(row.draftCost)}</b></div>
-          <div class="${marginClass}" style="font-size:11.5px">${row.salePrice > 0 ? `${row.marginPercent}%` : '—'}</div>
-        </td>
+        <td class="num" style="white-space:nowrap" data-rb-cost-cell>${rbCostCellHtml(row)}</td>
       </tr>`;
     }).join('');
 
@@ -289,6 +377,7 @@
         const pid = Number(cb.dataset.rbCheck);
         if (cb.checked) RB_AUTO_CHECKED.add(pid);
         else RB_AUTO_CHECKED.delete(pid);
+        RB_SELECTION_TOUCHED = true;
         rbUpdateAutoFooter();
       });
     });
@@ -317,6 +406,8 @@
         item.needsQtyReview = false;
         row.dirty = true;
         row.expandedDeductions = [];
+        rbRecalcAutoRowLocal(row);
+        rbRefreshRowCosts(row);
         RB_AUTO_CHECKED.add(row.productId);
         rbUpdateAutoFooter();
       });
@@ -383,9 +474,10 @@
         if (typeof window.openSupplyModal === 'function') {
           window.openSupplyModal(null, {
             prefillName: suggestedName,
-            onCreated: async () => {
+            prefillUnit: btn.dataset.rbCreateUnit || '',
+            onCreated: async (supplyId) => {
               await rbLoadOverview();
-              await rbRunAutoSuggest(false);
+              rbAttachNewSupply(suggestedName, Number(supplyId));
             },
           });
         }
@@ -395,42 +487,127 @@
     rbUpdateAutoFooter();
   }
 
-  async function rbRunAutoSuggest(useAi = false, { reanalyzeExisting = false } = {}) {
-    const btnRules = $('#rbRunRulesBtn');
-    const btnAi = $('#rbRunAiBtn');
+  // El insumo recién creado se agrega a las filas que lo pedían, sin volver a analizar
+  // (así no se pierde ni se vuelve a pagar lo que ya hizo la IA).
+  function rbAttachNewSupply(name, componentId) {
+    const comp = rbComponentById(componentId);
+    if (!comp) return;
+    const key = String(name).toLowerCase();
+    for (const row of RB_AUTO_ROWS) {
+      const missing = (row.missingDetails || []).find((m) => m.name.toLowerCase() === key);
+      if (!missing) continue;
+      row.missingDetails = row.missingDetails.filter((m) => m !== missing);
+      row.missingComponents = row.missingDetails.map((m) => m.name);
+      if (!row.items.some((i) => Number(i.componentId) === comp.id)) {
+        const sameUnit = missing.unit === comp.unit;
+        row.items.push({
+          componentId: comp.id,
+          componentName: comp.name,
+          itemType: comp.itemType,
+          unit: comp.unit,
+          unitCost: comp.unitCost,
+          quantity: sameUnit ? missing.quantity : (comp.unit === 'kg' || comp.unit === 'L' ? 0.25 : 1),
+          reason: 'Insumo recién creado',
+          needsQtyReview: !sameUnit,
+        });
+      }
+      row.dirty = true;
+      row.expandedDeductions = [];
+      rbRecalcAutoRowLocal(row);
+      if (!row.missingComponents.length) RB_AUTO_CHECKED.add(row.productId);
+    }
+    rbRenderAutoTable();
+  }
+
+  function rbRequestSuggestions(payload) {
+    return api('/api/supplies/recipes/auto-suggest', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  function rbSetAnalysisBusy(busy) {
+    ['#rbRunRulesBtn', '#rbRunAiBtn', '#rbAutoCategory', '#rbAutoOnlyMissing'].forEach((sel) => {
+      const el = $(sel);
+      if (el) el.disabled = busy;
+    });
+  }
+
+  // Reglas: gratis e instantáneo, sobre la categoría elegida.
+  async function rbRunAutoSuggest({ reanalyzeExisting = false } = {}) {
     const note = $('#rbAutoStatusNote');
-    if (btnRules) btnRules.disabled = true;
-    if (btnAi) btnAi.disabled = true;
-    if (note) note.textContent = useAi ? 'Analizando catálogo con Reglas + IA…' : (reanalyzeExisting ? 'Analizando catálogo por reglas…' : 'Cargando estado de recetas…');
+    rbSetAnalysisBusy(true);
+    if (note) note.textContent = reanalyzeExisting ? 'Analizando por reglas…' : 'Cargando estado de recetas…';
 
     try {
-      const payload = {
+      const data = await rbRequestSuggestions({
         onlyWithoutRecipe: Boolean($('#rbAutoOnlyMissing')?.checked),
         categoryId: Number($('#rbAutoCategory')?.value || 0),
-        useAi: Boolean(useAi),
+        useAi: false,
         reanalyzeExisting: Boolean(reanalyzeExisting),
-      };
-      const data = await api('/api/supplies/recipes/auto-suggest', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
       });
       RB_AUTO_ROWS = Array.isArray(data.suggestions) ? data.suggestions : [];
       RB_AUTO_CHECKED.clear();
-      // Select all newly suggested rows that have components (both green & yellow, or explicit re-analysis) so Save works right away
-      for (const row of RB_AUTO_ROWS) {
-        if (row.items.length > 0 && (row.confidence !== 'saved' || row.replacesExisting)) {
-          RB_AUTO_CHECKED.add(row.productId);
-        }
-      }
+      RB_SELECTION_TOUCHED = false;
+      RB_AUTO_ROWS.filter(rbRowAutoChecks).forEach((row) => RB_AUTO_CHECKED.add(row.productId));
       if (note) note.textContent = data.aiNote || '';
-      rbRenderAutoTable();
     } catch (err) {
       toast(err.message || 'Error al analizar recetas', true);
       if (note) note.textContent = '';
     } finally {
-      if (btnRules) btnRules.disabled = false;
-      if (btnAi) btnAi.disabled = false;
+      rbSetAnalysisBusy(false);
+      rbRenderAutoTable();
+    }
+  }
+
+  // IA: sólo los productos del alcance que muestra el botón, en consultas pequeñas.
+  async function rbRunAi() {
+    if (RB_AI_RUNNING) return;
+    const { kind, ids } = rbAiScope();
+    if (!ids.length) return toast('No hay productos para analizar con IA', true);
+    if (kind === 'all') {
+      const calls = Math.ceil(ids.length / RB_AI_CHUNK);
+      const confirmed = await askConfirm(
+        '¿Analizar todo el catálogo con IA?',
+        `Son ${ids.length} producto${ids.length === 1 ? '' : 's'} en ${calls} consulta${calls === 1 ? '' : 's'} de IA. Para gastar menos, elige una categoría o marca sólo los productos que quieras.`,
+        { yesLabel: '<i class="ph-bold ph-sparkle"></i> Analizar todo', tone: 'primary', icon: 'ph-sparkle' },
+      );
+      if (!confirmed) return;
+    }
+
+    const note = $('#rbAutoStatusNote');
+    let done = 0;
+    let problem = '';
+    RB_AI_RUNNING = true;
+    rbSetAnalysisBusy(true);
+    try {
+      for (let start = 0; start < ids.length; start += RB_AI_CHUNK) {
+        // Si se cierra la ventana no se siguen pagando consultas.
+        if (!$('#recipeBulkModal')?.classList.contains('show')) break;
+        const chunk = ids.slice(start, start + RB_AI_CHUNK);
+        if (note) note.textContent = `Analizando con IA ${done} de ${ids.length}…`;
+        const data = await rbRequestSuggestions({ productIds: chunk, useAi: true, reanalyzeExisting: true });
+        for (const row of data.suggestions || []) {
+          const index = RB_AUTO_ROWS.findIndex((r) => r.productId === row.productId);
+          if (index < 0) continue;
+          RB_AUTO_ROWS[index] = row;
+          if (rbRowAutoChecks(row)) RB_AUTO_CHECKED.add(row.productId);
+          else RB_AUTO_CHECKED.delete(row.productId);
+        }
+        rbRenderAutoTable();
+        if (!data.usedAi) { problem = data.aiNote; break; }
+        done += chunk.length;
+      }
+      if (note) note.textContent = problem || `IA: ${done} producto${done === 1 ? '' : 's'} analizado${done === 1 ? '' : 's'}.`;
+    } catch (err) {
+      toast(err.message || 'Error al analizar con IA', true);
+      if (note) note.textContent = done ? `IA: ${done} de ${ids.length} analizados.` : '';
+    } finally {
+      RB_AI_RUNNING = false;
+      RB_SELECTION_TOUCHED = false;
+      rbSetAnalysisBusy(false);
+      rbRenderAutoTable();
     }
   }
 
@@ -683,23 +860,24 @@
     });
 
     // Explicit button clicks re-analyze ALL matching products (including replacing existing recipes if "Solo sin receta" is unchecked!)
-    $('#rbRunRulesBtn')?.addEventListener('click', () => rbRunAutoSuggest(false, { reanalyzeExisting: true }));
-    $('#rbRunAiBtn')?.addEventListener('click', () => rbRunAutoSuggest(true, { reanalyzeExisting: true }));
-    $('#rbAutoCategory')?.addEventListener('change', () => rbRunAutoSuggest(false, { reanalyzeExisting: false }));
-    $('#rbAutoOnlyMissing')?.addEventListener('change', () => rbRunAutoSuggest(false, { reanalyzeExisting: false }));
+    $('#rbRunRulesBtn')?.addEventListener('click', () => rbRunAutoSuggest({ reanalyzeExisting: true }));
+    $('#rbRunAiBtn')?.addEventListener('click', rbRunAi);
+    $('#rbAutoCategory')?.addEventListener('change', () => rbRunAutoSuggest({ reanalyzeExisting: false }));
+    $('#rbAutoOnlyMissing')?.addEventListener('change', () => rbRunAutoSuggest({ reanalyzeExisting: false }));
     $('#rbAutoCheckAll')?.addEventListener('change', (e) => {
       RB_AUTO_CHECKED.clear();
-      if (e.target.checked) {
-        RB_AUTO_ROWS.filter((r) => rbRowIsSaveable(r)).forEach((r) => RB_AUTO_CHECKED.add(r.productId));
-      }
+      if (e.target.checked) RB_AUTO_ROWS.forEach((r) => RB_AUTO_CHECKED.add(r.productId));
+      RB_SELECTION_TOUCHED = true;
       rbRenderAutoTable();
     });
     $('#rbSelectHighBtn')?.addEventListener('click', () => {
       let confirmedCount = 0;
+      let incomplete = 0;
       for (const row of RB_AUTO_ROWS) {
-        if (row.items.length > 0) {
+        if (row.items.length > 0 && row.missingComponents?.length) {
+          incomplete += 1;
+        } else if (row.items.length > 0) {
           row.items.forEach((it) => { it.needsQtyReview = false; });
-          row.missingComponents = [];
           if (row.confidence === 'review') row.confidence = 'high';
           RB_AUTO_CHECKED.add(row.productId);
           confirmedCount += 1;
@@ -709,7 +887,7 @@
       if (confirmedCount > 0) {
         toast(`${confirmedCount} receta${confirmedCount === 1 ? '' : 's'} marcada${confirmedCount === 1 ? '' : 's'} como seguras — presiona Guardar recetas seleccionadas`);
       } else {
-        toast('No hay filas con insumos sugeridos para marcar', true);
+        toast(incomplete ? 'Las filas con insumos faltantes no se marcan: créalos o revísalas una por una' : 'No hay filas con insumos sugeridos para marcar', true);
       }
     });
 
@@ -736,6 +914,12 @@
           items: r.items.map((it) => ({ componentId: it.componentId, quantity: it.quantity, notes: it.reason || '' })),
         }));
       if (!toSave.length) return toast('Selecciona al menos una receta con componentes', true);
+      const incomplete = RB_AUTO_ROWS.filter((r) => RB_AUTO_CHECKED.has(r.productId) && r.items.length && r.missingComponents?.length).length;
+      if (incomplete && !(await askConfirm(
+        '¿Guardar recetas incompletas?',
+        `${incomplete} receta${incomplete === 1 ? ' marcada tiene' : 's marcadas tienen'} insumos faltantes y no descontará${incomplete === 1 ? '' : 'n'} todo lo que se vende.`,
+        { yesLabel: '<i class="ph-bold ph-floppy-disk"></i> Guardar así', tone: 'primary', icon: 'ph-warning' },
+      ))) return;
       const btn = $('#rbAutoSaveBtn');
       if (btn) btn.disabled = true;
       try {
@@ -746,7 +930,7 @@
         });
         await rbAfterRecipesMutated(`¡Listo! ${res.savedCount} receta${res.savedCount === 1 ? '' : 's'} guardada${res.savedCount === 1 ? '' : 's'} y actualizada${res.savedCount === 1 ? '' : 's'} en Insumos y Productos`);
         // Reload showing the real saved DB state (not overwriting with fresh guesses)
-        await rbRunAutoSuggest(false, { reanalyzeExisting: false });
+        await rbRunAutoSuggest({ reanalyzeExisting: false });
         const note = $('#rbAutoStatusNote');
         if (note) {
           note.textContent = `✓ ${res.savedCount} receta${res.savedCount === 1 ? '' : 's'} guardada${res.savedCount === 1 ? '' : 's'} correctamente en base de datos.`;
@@ -871,7 +1055,7 @@
     try {
       await rbLoadOverview();
       if (initialTab === 'auto') {
-        await rbRunAutoSuggest(false);
+        await rbRunAutoSuggest();
       }
     } catch (err) {
       toast(err.message || 'No se pudo abrir el asistente de recetas', true);
