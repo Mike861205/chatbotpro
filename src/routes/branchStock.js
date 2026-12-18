@@ -1,5 +1,5 @@
 const express = require('express');
-const { requireAuth, requireOwner, requireModules } = require('../middleware/auth');
+const { requireAuth, requireOwner, requireModules, allowCashierModules } = require('../middleware/auth');
 const { ensureCostingSchema, money } = require('../utils/costing');
 const { ensurePurchasingSchema, writePurchaseAudit } = require('../utils/purchasing');
 const { ensureBranchStockSchema, initializeBranchStock, n } = require('../utils/branchStock');
@@ -13,8 +13,21 @@ const {
 
 const router = express.Router();
 router.use(requireAuth);
+router.use(allowCashierModules('stock-sucursales'));
 router.use(requireModules('stock-sucursales', 'compras', 'inventarios'));
 router.use(requireOwner);
+
+// Una caja sólo consulta el stock de su sucursal (si el dueño le abrió el módulo):
+// no ajusta existencias ni ve la auditoría.
+router.use((req, res, next) => {
+  if (req.user.role !== 'cashier') return next();
+  const allowed = req.method === 'GET' && req.path === '/'
+    && (req.user.cashierModules || []).includes('stock-sucursales')
+    && Number(req.user.branchId) > 0;
+  if (!allowed) return res.status(403).json({ error: 'No tienes permiso para acceder a este modulo' });
+  next();
+});
+
 router.use(async (req, res, next) => {
   try {
     await ensureCostingSchema(req.tdb);
@@ -42,7 +55,10 @@ router.get('/', async (req, res, next) => {
     ]);
     const recipeSet = new Set(recipeParents.map((row) => Number(row.product_id)));
     const stockMap = new Map(stocks.map((row) => [`${row.branch_id}:${row.product_id}`, row]));
-    const stockBranches = branches;
+    // Todo lo que sigue (columnas, resúmenes y total global) se arma con estas sucursales.
+    const stockBranches = req.user.role === 'cashier'
+      ? branches.filter((branch) => Number(branch.id) === Number(req.user.branchId))
+      : branches;
     const rows = products.map((product) => {
       const itemType = product.item_type === 'supply' ? 'supply' : 'product';
       const locations = stockBranches.map((branch) => {

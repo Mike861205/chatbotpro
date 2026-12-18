@@ -38,6 +38,7 @@ const TRACKABLE_MODULES = new Set([
   'gastos',
   'cancelaciones',
   'cortes',
+  'semaforo',
   'facturacion',
   'sar',
   'cfdi',
@@ -914,6 +915,7 @@ router.get('/me', requireAuth, async (req, res, next) => {
     branchId: req.user.branchId,
     branchName: req.user.branchName,
     cashierSlug: req.user.cashierSlug,
+    cashierModules: req.user.role === 'cashier' ? req.user.cashierModules : [],
     onboardingCompleted: req.user.onboardingCompleted,
     onboardingRequired: req.user.role === 'owner'
       && (!req.user.onboardingCompleted || !req.user.identityCompleted)

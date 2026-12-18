@@ -1,5 +1,5 @@
 const express = require('express');
-const { requireAuth, requireOwner, requireModules } = require('../middleware/auth');
+const { requireAuth, requireOwner, requireModules, allowCashierModules } = require('../middleware/auth');
 const { ensureCostingSchema, money } = require('../utils/costing');
 const { ensurePurchasingSchema } = require('../utils/purchasing');
 const { getSetting } = require('../db');
@@ -13,8 +13,34 @@ const {
 
 const router = express.Router();
 router.use(requireAuth);
+router.use(allowCashierModules('ventas', 'ventas-productos', 'plataformas'));
 router.use(requireModules('ventas', 'ventas-productos', 'plataformas', 'cortes', 'cancelaciones', 'pos'));
 router.use(requireOwner);
+
+// Una caja entra aquí sólo al reporte que el dueño le abrió y sólo con los datos de su sucursal.
+const CASHIER_SALES_MODULE = { '/report': 'ventas', '/detail': 'ventas', '/by-product': 'ventas-productos', '/platforms': 'plataformas' };
+router.use((req, res, next) => {
+  if (req.user.role !== 'cashier') return next();
+  const needed = CASHIER_SALES_MODULE[req.path];
+  if (!needed || !(req.user.cashierModules || []).includes(needed)) {
+    return res.status(403).json({ error: 'No tienes permiso para acceder a este modulo' });
+  }
+  if (!Number(req.user.branchId)) return res.status(403).json({ error: 'Tu caja no tiene una sucursal asignada' });
+  next();
+});
+
+// La sucursal de una caja la fija el servidor; ignora lo que pida la pantalla.
+function scopedBranch(req) {
+  return req.user.role === 'cashier' ? String(Number(req.user.branchId)) : req.query.branch;
+}
+
+// Listas que no se arman con el filtro (todas las sucursales) se recortan para una caja.
+function ownBranchOnly(req, rows, keyOf) {
+  if (req.user.role !== 'cashier') return rows;
+  const own = String(Number(req.user.branchId));
+  return rows.filter((row) => String(keyOf(row)) === own);
+}
+
 router.use(async (req, res, next) => {
   try {
     await ensureCostingSchema(req.tdb);
@@ -80,7 +106,7 @@ router.get('/report', async (req, res, next) => {
     const year = parseInteger(req.query.year, now.getFullYear(), 2000, 2100);
     const month = parseInteger(req.query.month, now.getMonth() + 1, 1, 12);
     const params = [year, month];
-    const branchFilter = branchSql(req.query.branch, params);
+    const branchFilter = branchSql(scopedBranch(req), params);
 
     const costedOrdersCte = `costed_orders AS (
       SELECT o.*,
@@ -421,7 +447,7 @@ router.get('/report', async (req, res, next) => {
 
     res.json({
       filters: { year, month, branch: branchFilter.key },
-      branches: branches.map((row) => ({ id: Number(row.id), name: row.name, active: Number(row.active) })),
+      branches: ownBranchOnly(req, branches, (row) => row.id).map((row) => ({ id: Number(row.id), name: row.name, active: Number(row.active) })),
       summary: {
         selectedMonthSales,
         selectedMonthTickets,
@@ -499,7 +525,7 @@ router.get('/report', async (req, res, next) => {
           const current = map.get(row.key) || { key: row.key, name: row.name, sales: 0, cogs: 0, cash: 0, card: 0, transfer: 0, platform: 0, other: 0, expenses: 0, purchases: 0, tickets: 0 };
           current.purchases = Number(row.purchases || 0); map.set(row.key,current);
         }
-        return [...map.values()].map((row) => ({
+        return ownBranchOnly(req, [...map.values()], (row) => row.key).map((row) => ({
           ...row,
           cashResult: money(row.sales - row.expenses - row.purchases),
           ...withProfit(row.sales, row.cogs, row.expenses),
@@ -523,7 +549,7 @@ router.get('/detail', async (req, res, next) => {
     if (rangeDays > 731) return res.status(400).json({ error: 'El rango máximo es de 24 meses' });
 
     const params = [startDate, endDate];
-    const branchFilter = branchSql(req.query.branch, params);
+    const branchFilter = branchSql(scopedBranch(req), params);
     const ordersSql = `
       WITH costed_orders AS (
         SELECT o.*,
@@ -794,7 +820,7 @@ router.get('/by-product', async (req, res, next) => {
     const tz = req.timezone || TZ;
     const period = resolveProductSalesPeriod(req.query, tz);
     const params = [period.startDate, period.endDate];
-    const branchFilter = branchSql(req.query.branch, params);
+    const branchFilter = branchSql(scopedBranch(req), params);
     const categoryFilter = String(req.query.category || 'all').trim();
 
     const ordersSql = `
@@ -996,7 +1022,7 @@ router.get('/by-product', async (req, res, next) => {
         branchName: selectedBranchName,
         category: categoryFilter || 'all',
       },
-      branches: branches.map((row) => ({ id: Number(row.id), name: row.name, active: Number(row.active) })),
+      branches: ownBranchOnly(req, branches, (row) => row.id).map((row) => ({ id: Number(row.id), name: row.name, active: Number(row.active) })),
       categories: categories.map((row) => ({ id: Number(row.id), name: row.name })),
       summary: {
         totalSales,
@@ -1188,7 +1214,7 @@ router.get('/platforms', async (req, res, next) => {
     const tz = req.timezone || TZ;
     const period = resolveProductSalesPeriod(req.query, tz);
     const params = [period.startDate, period.endDate];
-    const branchFilter = branchSql(req.query.branch, params);
+    const branchFilter = branchSql(scopedBranch(req), params);
     const rawProv = String(req.query.provider || 'all').trim().toLowerCase();
     const providerFilter = ['uber', 'didi', 'rappi', 'other'].includes(rawProv) ? rawProv : 'all';
 
@@ -1246,7 +1272,7 @@ router.get('/platforms', async (req, res, next) => {
           enabled: platformEnabled === '1' && ({ uber: uberFlag, didi: didiFlag, rappi: rappiFlag }[p.id] !== '0'),
         })),
       },
-      branches: branches.map((row) => ({ id: Number(row.id), name: row.name, active: Number(row.active) })),
+      branches: ownBranchOnly(req, branches, (row) => row.id).map((row) => ({ id: Number(row.id), name: row.name, active: Number(row.active) })),
       ...analytics,
     });
   } catch (error) {

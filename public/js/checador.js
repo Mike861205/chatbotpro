@@ -8,6 +8,8 @@
 (() => {
   const $c = (selector) => document.querySelector(selector);
   const $$c = (selector) => [...document.querySelectorAll(selector)];
+  // Una caja con el checador sólo consulta la distribución de horas de su sucursal.
+  const cashierMode = () => typeof isCashierUser === 'function' && isCashierUser();
 
   const WEEKDAYS = [
     [1, 'Lunes'], [2, 'Martes'], [3, 'Miércoles'], [4, 'Jueves'],
@@ -25,6 +27,8 @@
   const STATUS_META = {
     trabajado: ['Trabajado', 'ok'],
     falta: ['Falta', 'bad'],
+    pendiente: ['Pendiente', 'rest'],
+    sin_entrada: ['Sin entrada', 'warn'],
     descanso: ['Descanso', 'rest'],
     sin_horario: ['Sin horario', 'rest'],
     vacaciones: ['Vacaciones', 'info'],
@@ -106,10 +110,65 @@
     return `<div class="chk-empty"><i class="ph-bold ${icon}"></i><h4>${esc(title)}</h4><p>${esc(text)}</p></div>`;
   }
 
+  /* ═══════════ Avance contra la jornada semanal ═══════════ */
+  const PROGRESS_META = {
+    done: ['Jornada completa', 'ok', 'ph-seal-check'],
+    ahead: ['Adelantado', 'ok', 'ph-trend-up'],
+    on_track: ['En ritmo', 'info', 'ph-gauge'],
+    behind: ['Atrasado', 'warn', 'ph-trend-down'],
+    none: ['Sin meta', 'rest', 'ph-minus-circle'],
+  };
+
+  function formatDuration(minutes) {
+    const total = Math.max(0, Math.round(Number(minutes) || 0));
+    if (total < 60) return `${total} min`;
+    const rest = total % 60;
+    return rest ? `${Math.floor(total / 60)} h ${rest} min` : `${Math.floor(total / 60)} h`;
+  }
+
+  function pct(value) {
+    const n = Math.round((Number(value) || 0) * 10) / 10;
+    return `${Number.isInteger(n) ? n : n.toFixed(1)}%`;
+  }
+
+  /** Barra de progreso de horas trabajadas contra la meta, con la marca de «dónde debería ir hoy». */
+  function progressBar(progress, { compact = false } = {}) {
+    if (!progress || !progress.goal_minutes) return '';
+    const [label, tone, icon] = PROGRESS_META[progress.status] || PROGRESS_META.none;
+    const fill = Math.max(0, Math.min(100, progress.percent));
+    const pace = Math.max(0, Math.min(100, progress.pace_percent));
+    const showPace = pace > 0 && pace < 100 && progress.status !== 'done';
+    const paceTitle = `Al cierre de hoy debería llevar ${hours(progress.pace_minutes)} h`;
+    const detail = progress.status === 'done'
+      ? `<span><i class="ph-bold ph-confetti"></i> Jornada cubierta${progress.extra_minutes ? ` · ${hours(progress.extra_minutes)} h extra` : ''}</span>`
+      : `<span><i class="ph-bold ph-hourglass-medium"></i> Faltan <b>${hours(progress.remaining_minutes)} h</b></span>
+         ${progress.days_left ? `<span><i class="ph-bold ph-calendar-dots"></i> ≈ ${hours(progress.needed_per_day_minutes)} h/día en ${progress.days_left} día(s)</span>` : ''}
+         ${showPace ? `<span><i class="ph-bold ph-flag-pennant"></i> ${esc(paceTitle)}</span>` : ''}`;
+    return `<div class="chk-progress tone-${tone} ${compact ? 'compact' : ''}" style="--chk-fill:${fill}%;--chk-pace:${pace}%">
+      <div class="chk-progress-top">
+        <span class="chk-progress-value"><b>${hours(progress.worked_minutes)}</b><small> / ${hours(progress.goal_minutes)} h</small><em>${pct(progress.percent)}</em></span>
+        <span class="chk-tag ${tone}"><i class="ph-bold ${icon}"></i> ${label}</span>
+      </div>
+      <div class="chk-progress-track" role="progressbar" aria-label="Horas trabajadas contra la meta"
+        aria-valuemin="0" aria-valuemax="${progress.goal_minutes}" aria-valuenow="${Math.min(progress.worked_minutes, progress.goal_minutes)}"
+        aria-valuetext="${hours(progress.worked_minutes)} de ${hours(progress.goal_minutes)} horas">
+        <span class="chk-progress-fill"></span>
+        ${showPace ? `<span class="chk-progress-pace" title="${esc(paceTitle)}"></span>` : ''}
+      </div>
+      ${compact ? '' : `<div class="chk-progress-foot">${detail}</div>`}
+    </div>`;
+  }
+
+  function noticeChips(notices = []) {
+    return notices.map((notice) => (
+      `<span class="chk-notice ${esc(notice.tone)}"><i class="ph-bold ${esc(notice.icon || 'ph-info')}"></i> ${esc(notice.text)}</span>`
+    )).join('');
+  }
+
   function openModal(id) { $c(`#${id}`)?.classList.add('show'); }
   function closeModal(id) { $c(`#${id}`)?.classList.remove('show'); }
 
-  function printDocument(title, body) {
+  function printDocument(title, body, extraCss = '') {
     const win = window.open('', '_blank', 'width=900,height=700');
     if (!win) { toast('Permite las ventanas emergentes para imprimir', true); return; }
     win.document.write(`<!DOCTYPE html><html lang="es"><head><meta charset="utf-8" /><title>${esc(title)}</title>
@@ -121,15 +180,16 @@
         th,td{border:1px solid #d9dee9;padding:6px 8px;text-align:left}
         th{background:#f3f5fa;font-weight:700}
         td.num,th.num{text-align:right}
-        .badge-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:14px}
-        .badge{border:1px solid #d9dee9;border-radius:12px;padding:14px;text-align:center;page-break-inside:avoid}
-        .badge img{width:150px;height:150px}
-        .badge b{display:block;font-size:14px;margin-top:8px}
-        .badge small{color:#5c6378;font-size:11px}
+        ${extraCss}
       </style></head><body>${body}</body></html>`);
     win.document.close();
     win.focus();
-    setTimeout(() => win.print(), 450);
+    // Imprimir hasta que carguen logos y fotos (con tope), para que no salgan en blanco.
+    const pending = [...win.document.images].filter((image) => !image.complete)
+      .map((image) => new Promise((resolve) => { image.onload = resolve; image.onerror = resolve; }));
+    const fonts = win.document.fonts?.ready || Promise.resolve();
+    Promise.race([Promise.all([...pending, fonts]), new Promise((resolve) => setTimeout(resolve, 4000))])
+      .then(() => setTimeout(() => win.print(), 150));
   }
 
   function exportSheet(rows, sheetName, fileName) {
@@ -176,6 +236,11 @@
     if ($c('#chkBranchFilter').value) params.set('branch_id', $c('#chkBranchFilter').value);
     if ($c('#chkEmployeeFilter').value) params.set('employee_id', $c('#chkEmployeeFilter').value);
     ATTENDANCE = await api(`/api/checador/reports/attendance?${params}`);
+    if (cashierMode() && !$c('#chkEmployeeFilter').value) {
+      // La caja no consulta el directorio de empleados: arma el filtro con el personal de su sucursal.
+      EMPLOYEES = ATTENDANCE.rows.map((row) => ({ id: row.employee.id, name: row.employee.name, emp_code: row.employee.emp_code, active: 1 }));
+      $c('#chkEmployeeFilter').innerHTML = employeeOptions('');
+    }
     RANGE.from = ATTENDANCE.from;
     RANGE.to = ATTENDANCE.to;
     $c('#chkFrom').value = ATTENDANCE.from;
@@ -242,9 +307,9 @@
       ['#6c47ff', 'ph-users-three', OVERVIEW.employees_tracked, 'Empleados en el checador'],
       ['#10b981', 'ph-user-check', OVERVIEW.present_now, 'Dentro ahora mismo'],
       ['#f59e0b', 'ph-timer', OVERVIEW.late_today, 'Retardos de hoy'],
-      ['#ef4444', 'ph-user-minus', OVERVIEW.absent_today, 'Faltas de hoy'],
+      ['#ef4444', 'ph-user-minus', OVERVIEW.absent_today, 'Faltas o sin entrada hoy'],
       ['#3b82f6', 'ph-hourglass-medium', `${hours(OVERVIEW.totals_week.worked_minutes)} h`, 'Horas de la semana'],
-      ['#ec4899', 'ph-arrow-fat-line-up', `${hours(OVERVIEW.totals_week.overtime_minutes)} h`, 'Tiempo extra semanal'],
+      ['#ec4899', 'ph-arrow-fat-line-up', `${hours(OVERVIEW.week_extra_minutes ?? 0)} h`, 'Extra sobre la jornada semanal'],
     ];
     $c('#chkKpis').innerHTML = cards.map(([color, icon, value, label]) => `
       <div class="chk-kpi">
@@ -260,7 +325,7 @@
 
     const rows = OVERVIEW.today_rows || [];
     $c('#chkTodayGrid').innerHTML = rows.length
-      ? rows.map(({ employee, day }) => {
+      ? rows.map(({ employee, day, week_progress: weekProgress }) => {
         const [label, tone] = STATUS_META[day.status] || [day.status, 'rest'];
         const live = day.open_shift;
         return `<article class="chk-today-card ${live ? 'live' : ''}">
@@ -279,6 +344,7 @@
             ${day.late_minutes ? `<span class="chk-tag warn">+${day.late_minutes} min tarde</span>` : ''}
             ${day.overtime_minutes ? `<span class="chk-tag info">Extra ${hours(day.overtime_minutes)} h</span>` : ''}
           </div>
+          ${weekProgress?.goal_minutes ? `<div class="chk-today-week"><small>Semana</small>${progressBar(weekProgress, { compact: true })}</div>` : ''}
         </article>`;
       }).join('')
       : emptyState('ph-user-plus', 'Aún no hay empleados en el checador', 'Da de alta a tu personal en la pestaña Empleados y asígnales un horario.');
@@ -286,31 +352,25 @@
     const punches = OVERVIEW.recent_punches || [];
     $c('#chkRecentTable').innerHTML = punches.length
       ? `<table class="chk-table">
-          <thead><tr><th>Hora</th><th>Empleado</th><th>Movimiento</th><th>Método</th><th>Dispositivo</th><th>Evidencia</th></tr></thead>
+          <thead><tr><th>Hora</th><th>Empleado</th><th>Movimiento</th><th>Método</th><th>Dispositivo</th><th>Evidencia</th><th></th></tr></thead>
           <tbody>${punches.map((punch) => `
-            <tr>
+            <tr class="${punch.status === 'valid' ? '' : 'chk-punch-voided'}">
               <td><b>${timeLabel(punch.punched_at)}</b></td>
               <td>${esc(punch.employee_name)}${punch.emp_code ? `<small> · ${esc(punch.emp_code)}</small>` : ''}</td>
               <td><span class="chk-tag ${punch.punch_type === 'in' ? 'ok' : punch.punch_type === 'out' ? 'bad' : 'warn'}">${esc(PUNCH_LABELS[punch.punch_type] || punch.punch_type)}</span></td>
               <td>${esc(METHOD_LABELS[punch.method] || punch.method)}</td>
               <td>${esc(punch.device_name || (punch.source === 'admin' ? 'Capturada en el panel' : '—'))}</td>
               <td>${punch.photo_url ? `<a href="${esc(punch.photo_url)}" target="_blank" rel="noopener"><img class="chk-thumb" src="${esc(punch.photo_url)}" alt="" /></a>` : '—'}</td>
+              <td class="num">${punch.status === 'valid'
+                ? `<button class="btn btn-ghost btn-sm" type="button" data-chk-punch-void="${punch.id}" title="Anular checada"><i class="ph-bold ph-prohibit"></i> Anular</button>`
+                : '<span class="chk-tag rest">Anulada</span>'}</td>
             </tr>`).join('')}
           </tbody></table>`
       : emptyState('ph-clock-countdown', 'Sin movimientos hoy', 'Las checadas aparecerán aquí en cuanto el personal use la liga del checador.');
   }
 
   /* ═══════════ Asistencia ═══════════ */
-  function totalsCards(totals, extra = []) {
-    const cards = [
-      ['#3b82f6', 'ph-hourglass-medium', `${hours(totals.worked_minutes)} h`, 'Horas trabajadas'],
-      ['#6c47ff', 'ph-target', `${hours(totals.expected_minutes)} h`, 'Horas esperadas'],
-      ['#ec4899', 'ph-arrow-fat-line-up', `${hours(totals.overtime_minutes)} h`, 'Tiempo extra'],
-      ['#f59e0b', 'ph-timer', `${totals.late_count}`, 'Retardos'],
-      ['#ef4444', 'ph-user-minus', `${totals.absent_days}`, 'Faltas'],
-      ['#10b981', 'ph-calendar-check', `${totals.worked_days}`, 'Días laborados'],
-      ...extra,
-    ];
+  function kpiCards(cards) {
     return cards.map(([color, icon, value, label]) => `
       <div class="chk-kpi">
         <span class="chk-kpi-icon" style="background:${color}1f;color:${color}"><i class="ph-fill ${icon}"></i></span>
@@ -318,52 +378,144 @@
       </div>`).join('');
   }
 
+  /** «92:00 h por quincena» o, en rangos libres, la jornada semanal prorrateada. */
+  function goalCaption(goal) {
+    if (!goal) return '';
+    if (goal.minutes) return `${hours(goal.minutes)} h por ${goal.label}`;
+    return `${hours(goal.weekly_minutes)} h/semana, proporcional al ${goal.label}`;
+  }
+
+  /** Extra sólo cuando rebasa la jornada del periodo; si no la cubre, lo que falta por completar. */
+  function extraCell(progress) {
+    if (!progress?.goal_minutes) return '<span class="chk-pill">—</span>';
+    if (progress.extra_minutes > 0) {
+      return `<span class="chk-pill ok"><i class="ph-bold ph-arrow-fat-line-up"></i> +${hours(progress.extra_minutes)} h extra</span>`;
+    }
+    if (progress.remaining_minutes > 0) {
+      return `<span class="chk-pill warn" title="Horas que le faltan para completar su jornada"><i class="ph-bold ph-hourglass-medium"></i> Faltan ${hours(progress.remaining_minutes)} h</span>`;
+    }
+    return '<span class="chk-pill ok"><i class="ph-bold ph-check"></i> Jornada completa</span>';
+  }
+
+  function teamProgress(rows) {
+    const withGoal = rows.map((row) => row.progress).filter((progress) => progress?.goal_minutes);
+    if (!withGoal.length) return null;
+    const sum = (key) => withGoal.reduce((total, progress) => total + (progress[key] || 0), 0);
+    const goal = sum('goal_minutes');
+    const worked = sum('worked_minutes');
+    return {
+      goal,
+      worked,
+      extra: sum('extra_minutes'),
+      remaining: sum('remaining_minutes'),
+      percent: goal ? (worked / goal) * 100 : 0,
+      behind: withGoal.filter((progress) => progress.status === 'behind').length,
+    };
+  }
+
   function renderAttendance() {
     if (!ATTENDANCE) return;
-    $c('#chkAttendanceTotals').innerHTML = totalsCards(ATTENDANCE.totals);
-    $c('#chkAttendanceRange').textContent = `${dayLabel(ATTENDANCE.from)} — ${dayLabel(ATTENDANCE.to)} · ${ATTENDANCE.rows.length} empleado(s)`;
+    const cashier = cashierMode();
+    const goalVisible = !cashier || ATTENDANCE.goal?.visible !== false;
+    const weeklyHours = ATTENDANCE.goal?.weekly_hours ?? BASE?.config?.standard_weekly_hours;
+    const periodGoal = goalVisible ? ATTENDANCE.period_goal : null;
+    const team = goalVisible ? teamProgress(ATTENDANCE.rows) : null;
+    const totals = ATTENDANCE.totals;
+    const cards = [['#3b82f6', 'ph-hourglass-medium', `${hours(totals.worked_minutes)} h`, 'Horas trabajadas']];
+    if (team) {
+      cards.push(
+        ['#6c47ff', 'ph-target', `${hours(team.goal)} h`, `Jornada · ${goalCaption(periodGoal)}`],
+        ['#10b981', 'ph-arrow-fat-line-up', `${hours(team.extra)} h`, 'Extra sobre la jornada'],
+        ['#f97316', 'ph-hourglass-medium', `${hours(team.remaining)} h`, 'Por completar'],
+      );
+    }
+    cards.push(
+      ['#f59e0b', 'ph-timer', `${totals.late_count}`, 'Retardos'],
+      ['#ef4444', 'ph-user-minus', `${totals.absent_days}`, 'Faltas'],
+      ['#14b8a6', 'ph-calendar-check', `${totals.worked_days}`, 'Días laborados'],
+    );
+    if (team) cards.push(['#0ea5e9', 'ph-flag-checkered', pct(team.percent), 'Avance de la jornada']);
+    $c('#chkAttendanceTotals').innerHTML = kpiCards(cards);
+    $c('#chkAttendanceRange').textContent = `${dayLabel(ATTENDANCE.from)} — ${dayLabel(ATTENDANCE.to)} · ${ATTENDANCE.rows.length} empleado(s)`
+      + (periodGoal ? ` · Jornada: ${goalCaption(periodGoal)}` : '')
+      + (team?.behind ? ` · ${team.behind} atrasado(s)` : '');
 
     if (!ATTENDANCE.rows.length) {
       $c('#chkAttendanceTable').innerHTML = emptyState('ph-calendar-x', 'Sin datos en el rango', 'Verifica que tu personal tenga el checador habilitado y un horario asignado.');
       return;
     }
 
-    $c('#chkAttendanceTable').innerHTML = `<table class="chk-table">
+    // Horarios que programan más horas que la jornada semanal: un aviso por horario, no por empleado.
+    const overSchedules = new Map();
+    if (!cashier) {
+      for (const row of ATTENDANCE.rows) {
+        const progress = row.progress;
+        if (!progress?.goal_minutes || !progress.work_days_per_week || !progress.goal_days) continue;
+        const weekly = Math.round((progress.scheduled_minutes / progress.goal_days) * progress.work_days_per_week);
+        if (weekly <= weeklyHours * 60) continue;
+        const name = row.employee.schedule_name || 'Sin horario';
+        const current = overSchedules.get(name) || { weekly: 0, people: 0 };
+        overSchedules.set(name, { weekly: Math.max(current.weekly, weekly), people: current.people + 1 });
+      }
+    }
+    const scheduleAlerts = [...overSchedules.entries()].map(([name, info]) => (
+      `<span class="chk-notice warn"><i class="ph-bold ph-scales"></i> El horario «${esc(name)}» programa ${hours(info.weekly)} h por semana, ${hours(info.weekly - weeklyHours * 60)} h más que la jornada de ${esc(String(weeklyHours))} h (${info.people} empleado(s)).</span>`
+    )).join('');
+
+    const headers = ['Empleado', 'Horario', 'Días', 'Trabajadas', 'Jornada', 'Extra / Por completar', 'Retardos', 'Faltas', ''];
+    const cell = (index, content, className = '') => `<td class="${className}" data-label="${esc(headers[index])}">${content}</td>`;
+
+    $c('#chkAttendanceTable').innerHTML = `${scheduleAlerts ? `<div class="chk-schedule-alerts">${scheduleAlerts}</div>` : ''}<table class="chk-table chk-att-table">
       <thead><tr>
         <th>Empleado</th><th>Horario</th><th class="num">Días</th><th class="num">Trabajadas</th>
-        <th class="num">Esperadas</th><th class="num">Balance</th><th class="num">Extra 2x</th>
-        <th class="num">Extra 3x</th><th class="num">Retardos</th><th class="num">Faltas</th><th></th>
+        <th class="num" title="${esc(goalCaption(periodGoal))}">Jornada</th><th class="num">Extra / Por completar</th>
+        <th class="num">Retardos</th><th class="num">Faltas</th><th></th>
       </tr></thead>
-      <tbody>${ATTENDANCE.rows.map((row) => {
-        const balance = row.totals.worked_minutes - row.totals.expected_minutes;
-        return `<tr>
-          <td>
-            <div class="chk-cell-emp">
-              <span class="chk-avatar sm" style="background:${esc(row.employee.avatar_color)}">${esc(initials(row.employee.name))}</span>
-              <div><b>${esc(row.employee.name)}</b><small>${esc(row.employee.emp_code ? `No. ${row.employee.emp_code}` : '')} ${esc(row.employee.branch_name || '')}</small></div>
-            </div>
-          </td>
-          <td>${esc(row.employee.schedule_name || 'Sin horario')}</td>
-          <td class="num">${row.totals.worked_days}/${row.totals.scheduled_days}</td>
-          <td class="num"><b>${hours(row.totals.worked_minutes)}</b></td>
-          <td class="num">${hours(row.totals.expected_minutes)}</td>
-          <td class="num ${balance < 0 ? 'neg' : 'pos'}">${hours(balance)}</td>
-          <td class="num">${hours(row.totals.double_overtime_minutes)}</td>
-          <td class="num">${hours(row.totals.triple_overtime_minutes)}</td>
-          <td class="num">${row.totals.late_count}${row.totals.late_minutes ? ` <small>(${row.totals.late_minutes}m)</small>` : ''}</td>
-          <td class="num ${row.totals.absent_days ? 'neg' : ''}">${row.totals.absent_days}</td>
-          <td class="num"><button class="btn btn-ghost btn-sm" type="button" data-chk-detail="${row.employee.id}"><i class="ph-bold ph-list-magnifying-glass"></i> Detalle</button></td>
-        </tr>`;
-      }).join('')}</tbody>
+      ${ATTENDANCE.rows.map((row) => {
+        const progress = goalVisible ? row.progress : null;
+        const notices = noticeChips(row.notices);
+        const late = row.totals.late_count
+          ? `<span class="chk-pill warn">${row.totals.late_count}<small>${formatDuration(row.totals.late_minutes)}</small></span>`
+          : '<span class="chk-pill">0</span>';
+        const early = row.totals.early_leave_count
+          ? ` <span class="chk-pill warn" title="Salidas anticipadas"><i class="ph-bold ph-sign-out"></i>${row.totals.early_leave_count}</span>`
+          : '';
+        return `<tbody class="chk-emp-block">
+          <tr class="chk-emp-main">
+            <td class="chk-emp-cell" data-label="Empleado">
+              <div class="chk-cell-emp">
+                <span class="chk-avatar sm" style="background:${esc(row.employee.avatar_color)}">${esc(initials(row.employee.name))}</span>
+                <div><b>${esc(row.employee.name)}</b><small>${esc([row.employee.emp_code && `No. ${row.employee.emp_code}`, row.employee.branch_name].filter(Boolean).join(' · '))}</small></div>
+              </div>
+            </td>
+            ${cell(1, `<span class="chk-chip"><i class="ph-bold ph-calendar-dots"></i> ${esc(row.employee.schedule_name || 'Sin horario')}</span>`)}
+            ${cell(2, `${row.totals.worked_days}/${row.totals.scheduled_days}`, 'num')}
+            ${cell(3, `<b>${hours(row.totals.worked_minutes)}</b>`, 'num')}
+            ${cell(4, progress?.goal_minutes ? hours(progress.goal_minutes) : '—', 'num')}
+            ${cell(5, extraCell(progress), 'num')}
+            ${cell(6, late + early, 'num')}
+            ${cell(7, row.totals.absent_days ? `<span class="chk-pill bad">${row.totals.absent_days}</span>` : '<span class="chk-pill">0</span>', 'num')}
+            <td class="num chk-emp-action">${cashier ? '' : `<button class="btn btn-ghost btn-sm" type="button" data-chk-detail="${row.employee.id}"><i class="ph-bold ph-list-magnifying-glass"></i> Detalle</button>`}</td>
+          </tr>
+          ${progress?.goal_minutes || notices ? `<tr class="chk-progress-row">
+            <td colspan="9">
+              <div class="chk-progress-wrap">
+                ${progressBar(progress)}
+                ${notices ? `<div class="chk-notices">${notices}</div>` : ''}
+              </div>
+            </td>
+          </tr>` : ''}
+        </tbody>`;
+      }).join('')}
       <tfoot><tr>
         <td colspan="3"><b>Totales</b></td>
-        <td class="num"><b>${hours(ATTENDANCE.totals.worked_minutes)}</b></td>
-        <td class="num">${hours(ATTENDANCE.totals.expected_minutes)}</td>
-        <td class="num">${hours(ATTENDANCE.totals.worked_minutes - ATTENDANCE.totals.expected_minutes)}</td>
-        <td class="num">${hours(ATTENDANCE.totals.double_overtime_minutes)}</td>
-        <td class="num">${hours(ATTENDANCE.totals.triple_overtime_minutes)}</td>
-        <td class="num">${ATTENDANCE.totals.late_count}</td>
-        <td class="num">${ATTENDANCE.totals.absent_days}</td>
+        <td class="num" data-label="Trabajadas"><b>${hours(totals.worked_minutes)}</b></td>
+        <td class="num" data-label="Jornada">${team ? hours(team.goal) : '—'}</td>
+        <td class="num" data-label="Extra / Por completar">${team
+          ? `${team.extra ? `<span class="chk-pill ok">+${hours(team.extra)} h extra</span> ` : ''}${team.remaining ? `<span class="chk-pill warn">Faltan ${hours(team.remaining)} h</span>` : ''}${!team.extra && !team.remaining ? '<span class="chk-pill ok">Jornada completa</span>' : ''}`
+          : '—'}</td>
+        <td class="num" data-label="Retardos">${totals.late_count}</td>
+        <td class="num" data-label="Faltas">${totals.absent_days}</td>
         <td></td>
       </tr></tfoot>
     </table>`;
@@ -378,7 +530,7 @@
     const buckets = row.buckets.length > 1 ? `
       <h4 class="chk-subhead"><i class="ph-bold ph-chart-bar"></i> Distribución por ${{ day: 'día', week: 'semana', biweek: 'quincena', month: 'mes' }[ATTENDANCE.grouping]}</h4>
       <table class="chk-table chk-table-compact">
-        <thead><tr><th>Periodo</th><th class="num">Trabajadas</th><th class="num">Esperadas</th><th class="num">Extra</th><th class="num">Retardos</th><th class="num">Faltas</th></tr></thead>
+        <thead><tr><th>Periodo</th><th class="num">Trabajadas</th><th class="num">Esperadas</th><th class="num">Extra diario</th><th class="num">Retardos</th><th class="num">Faltas</th></tr></thead>
         <tbody>${row.buckets.map((bucket) => `<tr>
           <td>${esc(bucket.label)}</td>
           <td class="num"><b>${hours(bucket.totals.worked_minutes)}</b></td>
@@ -392,14 +544,14 @@
     $c('#chkDetailTable').innerHTML = `${buckets}
       <h4 class="chk-subhead"><i class="ph-bold ph-calendar-dots"></i> Día por día</h4>
       <table class="chk-table chk-table-compact">
-        <thead><tr><th>Fecha</th><th>Horario</th><th>Entrada</th><th>Salida</th><th class="num">Trabajadas</th><th class="num">Comida</th><th class="num">Extra</th><th>Estado</th></tr></thead>
+        <thead><tr><th>Fecha</th><th>Horario</th><th>Entrada</th><th>Salida</th><th class="num">Trabajadas</th><th class="num">Comida</th><th class="num">Extra del día</th><th>Estado</th></tr></thead>
         <tbody>${row.days.map((day) => {
           const [label, tone] = STATUS_META[day.status] || [day.status, 'rest'];
           return `<tr class="${day.counts_absent ? 'is-absent' : ''}">
             <td><b>${dayLabel(day.date)}</b></td>
             <td>${day.schedule ? `${esc(day.schedule.start)}–${esc(day.schedule.end)}` : '—'}</td>
             <td>${timeLabel(day.first_in)}${day.late_minutes ? ` <span class="chk-tag warn">+${day.late_minutes}m</span>` : ''}</td>
-            <td>${day.open_shift ? '<span class="chk-tag warn">Turno abierto</span>' : timeLabel(day.last_out)}</td>
+            <td>${day.open_shift ? '<span class="chk-tag warn">Turno abierto</span>' : timeLabel(day.last_out)}${day.early_leave_minutes ? ` <span class="chk-tag warn">-${day.early_leave_minutes}m</span>` : ''}</td>
             <td class="num"><b>${hours(day.worked_minutes)}</b></td>
             <td class="num">${hours(day.break_minutes)}</td>
             <td class="num">${hours(day.overtime_minutes)}</td>
@@ -838,6 +990,11 @@
     const config = BASE?.config || {};
     $c('#chkStdDaily').value = config.standard_daily_hours;
     $c('#chkStdWeekly').value = config.standard_weekly_hours;
+    $c('#chkGoalBiweekly').value = config.goal_biweekly_hours;
+    $c('#chkGoalMonthly').value = config.goal_monthly_hours;
+    // Vinculadas si ya guardan la proporción 1 : 2 : 4.
+    $c('#chkGoalLinked').checked = Math.abs(config.goal_biweekly_hours - config.standard_weekly_hours * 2) < 0.01
+      && Math.abs(config.goal_monthly_hours - config.standard_weekly_hours * 4) < 0.01;
     $c('#chkLateTolerance').value = config.late_tolerance_min;
     $c('#chkEarlyTolerance').value = config.early_leave_tolerance_min;
     $c('#chkOvertimeMode').value = config.overtime_mode;
@@ -856,6 +1013,10 @@
     $c('#chkSundayPremium').checked = Boolean(config.sunday_premium);
     $c('#chkRestOvertime').checked = Boolean(config.rest_day_counts_as_overtime);
     $c('#chkOpenShiftPay').checked = Boolean(config.allow_open_shift_pay);
+    $c('#chkShowProgress').checked = Boolean(config.show_progress_to_employees);
+    $c('#chkWarnLate').checked = Boolean(config.warn_late_entry);
+    $c('#chkWarnEarly').checked = Boolean(config.warn_early_leave);
+    $c('#chkWarningNote').value = config.warning_note || '';
     syncRuleVisibility();
   }
 
@@ -868,6 +1029,8 @@
     const payload = {
       standard_daily_hours: Number($c('#chkStdDaily').value),
       standard_weekly_hours: Number($c('#chkStdWeekly').value),
+      goal_biweekly_hours: Number($c('#chkGoalBiweekly').value),
+      goal_monthly_hours: Number($c('#chkGoalMonthly').value),
       late_tolerance_min: Number($c('#chkLateTolerance').value),
       early_leave_tolerance_min: Number($c('#chkEarlyTolerance').value),
       overtime_mode: $c('#chkOvertimeMode').value,
@@ -886,6 +1049,10 @@
       sunday_premium: $c('#chkSundayPremium').checked ? 1 : 0,
       rest_day_counts_as_overtime: $c('#chkRestOvertime').checked ? 1 : 0,
       allow_open_shift_pay: $c('#chkOpenShiftPay').checked ? 1 : 0,
+      show_progress_to_employees: $c('#chkShowProgress').checked ? 1 : 0,
+      warn_late_entry: $c('#chkWarnLate').checked ? 1 : 0,
+      warn_early_leave: $c('#chkWarnEarly').checked ? 1 : 0,
+      warning_note: $c('#chkWarningNote').value.trim(),
     };
     const result = await api('/api/checador/config', {
       method: 'PUT',
@@ -1082,22 +1249,346 @@
     $c('#chkEmpPhotoHint').textContent = 'Foto lista. Guarda el empleado para conservarla.';
   }
 
-  function badgeMarkup(employee) {
-    return `<div class="badge">
-      <img src="${qrImage(`CBP:${employee.qr_token}`, 200)}" alt="" />
-      <b>${esc(employee.name)}</b>
-      <small>No. ${esc(employee.emp_code || '—')} · ${esc(employee.branch_name || '')}</small>
-      <small>${esc(ME?.tenant?.businessName || '')}</small>
-    </div>`;
+  /* ═══════════ Gafete / credencial del empleado ═══════════ */
+  // Un solo diseño para vista previa, impresión (CR80: 54 × 85.6 mm) y la imagen descargable.
+  const BADGE_CSS = `
+    .idc{--brand:#6c47ff;--brand-ink:#fff;position:relative;width:54mm;height:85.6mm;font-size:2.35mm;box-sizing:border-box;
+      display:flex;flex-direction:column;align-items:center;overflow:hidden;border-radius:3.2mm;background:#fff;color:#0f172a;
+      font-family:'Plus Jakarta Sans',system-ui,-apple-system,sans-serif;box-shadow:0 0 0 .25mm #dfe3ec;
+      -webkit-print-color-adjust:exact;print-color-adjust:exact;break-inside:avoid;page-break-inside:avoid}
+    .idc *{box-sizing:border-box;margin:0}
+    .idc-band{position:absolute;inset:0 0 auto 0;height:12.6em;background:linear-gradient(135deg,var(--brand),color-mix(in srgb,var(--brand) 62%,#000));
+      clip-path:ellipse(95% 100% at 50% 0)}
+    .idc-band::after{content:'';position:absolute;right:-3em;top:-3em;width:10em;height:10em;border-radius:50%;background:rgba(255,255,255,.12)}
+    .idc-top{position:relative;z-index:1;width:100%;display:flex;align-items:center;gap:.9em;padding:1.3em 1.4em 0;color:var(--brand-ink)}
+    .idc-logo{width:3.6em;height:3.6em;border-radius:1em;background:#fff;display:grid;place-items:center;overflow:hidden;flex:0 0 auto;
+      box-shadow:0 .3em .8em rgba(0,0,0,.18);color:var(--brand);font-weight:800;font-size:1.05em}
+    .idc-logo img{width:100%;height:100%;object-fit:contain;padding:.25em}
+    .idc-biz{min-width:0;line-height:1.15}
+    .idc-biz b{display:block;font-size:1.12em;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .idc-biz small{display:block;font-size:.72em;font-weight:700;letter-spacing:.08em;text-transform:uppercase;opacity:.85}
+    .idc-photo{position:relative;z-index:1;margin-top:1.5em;width:7.6em;height:7.6em;border-radius:50%;border:.38em solid #fff;
+      background:var(--avatar,#6c47ff);display:grid;place-items:center;overflow:hidden;color:#fff;font-weight:800;font-size:1.05em;
+      box-shadow:0 .4em 1.1em rgba(15,23,42,.2)}
+    .idc-photo span{font-size:2.3em}
+    .idc-photo img{width:100%;height:100%;object-fit:cover}
+    .idc-name{margin-top:.75em;padding:0 1.2em;text-align:center;font-size:1.35em;font-weight:800;line-height:1.15;letter-spacing:-.01em;
+      display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+    .idc-role{margin-top:.3em;padding:0 1.2em;text-align:center;font-size:.86em;font-weight:650;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+    .idc-qr{margin-top:auto;width:12.4em;height:12.4em;padding:.45em;border-radius:1em;background:#fff;border:.13em solid #e2e8f0}
+    .idc-qr svg{display:block;width:100%;height:100%}
+    .idc-code{margin-top:.45em;font-size:.95em;font-weight:800;letter-spacing:.06em;color:#0f172a}
+    .idc-foot{width:100%;margin-top:.7em;padding:.75em 1em;text-align:center;background:var(--brand);color:var(--brand-ink);
+      font-size:.74em;font-weight:800;letter-spacing:.06em;text-transform:uppercase}
+    .idc-sheet{display:flex;flex-wrap:wrap;gap:6mm}
+    .idc-cut{padding:1.2mm;border:.2mm dashed #cbd5e1;border-radius:4mm}
+    @page{size:letter;margin:12mm}
+  `;
+
+  function ensureBadgeStyles() {
+    if (document.getElementById('chkBadgeStyles')) return;
+    const style = document.createElement('style');
+    style.id = 'chkBadgeStyles';
+    style.textContent = BADGE_CSS;
+    document.head.appendChild(style);
   }
 
-  function openBadgeModal(employee) {
-    BADGE_EMPLOYEE = employee;
+  function absoluteUrl(url) {
+    if (!url) return '';
+    try { return new URL(url, location.origin).href; } catch { return ''; }
+  }
+
+  function brandInfo() {
+    const color = /^#[0-9a-f]{6}$/i.test(ME?.tenant?.primaryColor || '') ? ME.tenant.primaryColor : '#6c47ff';
+    const [r, g, b] = [1, 3, 5].map((index) => parseInt(color.slice(index, index + 2), 16));
+    // Texto oscuro sobre colores de marca claros (amarillos, verdes limón…).
+    const light = (0.299 * r + 0.587 * g + 0.114 * b) > 170;
+    return {
+      name: ME?.tenant?.businessName || 'Mi negocio',
+      logo: absoluteUrl(ME?.tenant?.logo),
+      color,
+      ink: light ? '#0f172a' : '#ffffff',
+    };
+  }
+
+  function badgeRole(badge) {
+    return [badge.position, badge.branch_name].filter(Boolean).join(' · ') || 'Personal';
+  }
+
+  function badgeCard(badge, brand = brandInfo()) {
+    const photo = badge.photo_url
+      ? `<img src="${esc(absoluteUrl(badge.photo_url))}" alt="" />`
+      : `<span>${esc(initials(badge.name))}</span>`;
+    // El SVG del QR lo genera el servidor (librería qrcode) a partir del token del empleado.
+    return `<article class="idc" style="--brand:${brand.color};--brand-ink:${brand.ink};--avatar:${esc(badge.avatar_color || '#6c47ff')}">
+      <div class="idc-band"></div>
+      <header class="idc-top">
+        <span class="idc-logo">${brand.logo ? `<img src="${esc(brand.logo)}" alt="" />` : esc(initials(brand.name))}</span>
+        <div class="idc-biz"><b>${esc(brand.name)}</b><small>Credencial de personal</small></div>
+      </header>
+      <div class="idc-photo">${photo}</div>
+      <h2 class="idc-name">${esc(badge.name)}</h2>
+      <p class="idc-role">${esc(badgeRole(badge))}</p>
+      <div class="idc-qr">${badge.qr_svg}</div>
+      <p class="idc-code">No. ${esc(badge.emp_code || '—')}</p>
+      <footer class="idc-foot">Escanea al entrar y salir</footer>
+    </article>`;
+  }
+
+  async function fetchBadges(employeeId = 0) {
+    const data = await api(`/api/checador/badges${employeeId ? `?employee_id=${encodeURIComponent(employeeId)}` : ''}`);
+    return data.badges || [];
+  }
+
+  function printBadges(badges, title) {
+    const brand = brandInfo();
+    printDocument(title, `<h1>${esc(title)}</h1>
+      <p class="meta">${esc(brand.name)} · ${badges.length} empleado(s) · Recorta por la línea punteada (tamaño credencial 54 × 85.6 mm)</p>
+      <div class="idc-sheet">${badges.map((badge) => `<div class="idc-cut">${badgeCard(badge, brand)}</div>`).join('')}</div>`, BADGE_CSS);
+  }
+
+  /* — Imagen descargable (PNG) para el celular del empleado — */
+  function loadImage(src, { cors = false } = {}) {
+    return new Promise((resolve) => {
+      if (!src) { resolve(null); return; }
+      const image = new Image();
+      // Con CORS el canvas no queda «contaminado»; si el servidor no lo permite se dibuja sin esa imagen.
+      if (cors) image.crossOrigin = 'anonymous';
+      image.onload = () => resolve(image);
+      image.onerror = () => resolve(null);
+      image.src = src;
+    });
+  }
+
+  function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function drawCover(ctx, image, x, y, w, h, contain = false) {
+    const scale = contain ? Math.min(w / image.width, h / image.height) : Math.max(w / image.width, h / image.height);
+    const dw = image.width * scale;
+    const dh = image.height * scale;
+    ctx.drawImage(image, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+  }
+
+  function fitText(ctx, text, maxWidth) {
+    if (ctx.measureText(text).width <= maxWidth) return text;
+    let out = text;
+    while (out.length > 1 && ctx.measureText(`${out}…`).width > maxWidth) out = out.slice(0, -1);
+    return `${out}…`;
+  }
+
+  function wrapLines(ctx, text, maxWidth, maxLines) {
+    const words = String(text).split(/\s+/);
+    const lines = [];
+    let line = '';
+    for (const word of words) {
+      const next = line ? `${line} ${word}` : word;
+      if (ctx.measureText(next).width <= maxWidth || !line) line = next;
+      else { lines.push(line); line = word; }
+    }
+    if (line) lines.push(line);
+    if (lines.length > maxLines) {
+      const kept = lines.slice(0, maxLines);
+      kept[maxLines - 1] = fitText(ctx, `${kept[maxLines - 1]} ${lines.slice(maxLines).join(' ')}`, maxWidth);
+      return kept;
+    }
+    return lines;
+  }
+
+  async function badgeCanvas(badge) {
+    const brand = brandInfo();
+    const W = 720;
+    const H = Math.round(W * (85.6 / 54));
+    const font = "'Plus Jakarta Sans', system-ui, -apple-system, sans-serif";
+    await document.fonts?.ready;
+    const qrSvg = String(badge.qr_svg).replace('<svg ', '<svg width="900" height="900" ');
+    const [logo, photo, qr] = await Promise.all([
+      loadImage(brand.logo, { cors: true }),
+      loadImage(absoluteUrl(badge.photo_url), { cors: true }),
+      loadImage(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(qrSvg)}`),
+    ]);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    roundRect(ctx, 0, 0, W, H, 44);
+    ctx.save();
+    ctx.clip();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, W, H);
+
+    // Banda superior con la curva del diseño impreso.
+    const band = ctx.createLinearGradient(0, 0, W, 380);
+    band.addColorStop(0, brand.color);
+    band.addColorStop(1, `color-mix(in srgb, ${brand.color} 62%, #000)`);
+    ctx.fillStyle = band;
+    if (ctx.fillStyle === '#000000') ctx.fillStyle = brand.color; // navegadores sin color-mix en canvas
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(W, 0);
+    ctx.lineTo(W, 300);
+    ctx.quadraticCurveTo(W / 2, 430, 0, 300);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.12)';
+    ctx.beginPath();
+    ctx.arc(W - 40, 20, 150, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Logo y negocio.
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,0.18)';
+    ctx.shadowBlur = 18;
+    ctx.shadowOffsetY = 6;
+    roundRect(ctx, 44, 44, 112, 112, 28);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.restore();
+    if (logo) {
+      ctx.save();
+      roundRect(ctx, 52, 52, 96, 96, 22);
+      ctx.clip();
+      drawCover(ctx, logo, 52, 52, 96, 96, true);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = brand.color;
+      ctx.font = `800 40px ${font}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(initials(brand.name), 100, 102);
+    }
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = brand.ink;
+    ctx.font = `800 38px ${font}`;
+    ctx.fillText(fitText(ctx, brand.name, W - 230), 182, 96);
+    ctx.globalAlpha = 0.85;
+    ctx.font = `700 19px ${font}`;
+    ctx.fillText('CREDENCIAL DE PERSONAL', 182, 130);
+    ctx.globalAlpha = 1;
+
+    // Foto o iniciales.
+    const cx = W / 2;
+    const cy = 330;
+    const radius = 118;
+    ctx.save();
+    ctx.shadowColor = 'rgba(15,23,42,0.22)';
+    ctx.shadowBlur = 30;
+    ctx.shadowOffsetY = 10;
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius + 12, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.restore();
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.fillStyle = badge.avatar_color || '#6c47ff';
+    ctx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
+    if (photo) drawCover(ctx, photo, cx - radius, cy - radius, radius * 2, radius * 2);
+    else {
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `800 92px ${font}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(initials(badge.name), cx, cy + 4);
+    }
+    ctx.restore();
+
+    // Nombre y puesto.
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = '#0f172a';
+    ctx.font = `800 48px ${font}`;
+    const nameLines = wrapLines(ctx, badge.name, W - 90, 2);
+    let y = 520;
+    nameLines.forEach((line) => { ctx.fillText(line, cx, y); y += 54; });
+    ctx.fillStyle = '#64748b';
+    ctx.font = `650 26px ${font}`;
+    ctx.fillText(fitText(ctx, badgeRole(badge), W - 90), cx, y + 2);
+
+    // QR, número y pie.
+    const footH = 74;
+    const codeY = H - footH - 34;
+    const qrSize = 380;
+    const qrY = codeY - 44 - qrSize;
+    roundRect(ctx, cx - qrSize / 2 - 16, qrY - 16, qrSize + 32, qrSize + 32, 30);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.stroke();
+    if (qr) {
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(qr, cx - qrSize / 2, qrY, qrSize, qrSize);
+      ctx.imageSmoothingEnabled = true;
+    }
+    ctx.fillStyle = '#0f172a';
+    ctx.font = `800 30px ${font}`;
+    ctx.fillText(`No. ${badge.emp_code || '—'}`, cx, codeY);
+    ctx.fillStyle = brand.color;
+    ctx.fillRect(0, H - footH, W, footH);
+    ctx.fillStyle = brand.ink;
+    ctx.font = `800 22px ${font}`;
+    ctx.fillText('ESCANEA AL ENTRAR Y SALIR', cx, H - footH / 2 + 8);
+    ctx.restore();
+    return canvas;
+  }
+
+  function badgeFileName(badge) {
+    const slug = String(badge.name || 'empleado').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    return `gafete-${badge.emp_code || badge.id}-${slug || 'empleado'}.png`;
+  }
+
+  async function badgeBlob(badge) {
+    const canvas = await badgeCanvas(badge);
+    return new Promise((resolve, reject) => {
+      canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('No se pudo generar la imagen del gafete'))), 'image/png');
+    });
+  }
+
+  async function downloadBadge(badge) {
+    const blob = await badgeBlob(badge);
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = badgeFileName(badge);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 4000);
+    toast('Gafete descargado');
+  }
+
+  async function shareBadge(badge) {
+    const file = new File([await badgeBlob(badge)], badgeFileName(badge), { type: 'image/png' });
+    if (!navigator.canShare?.({ files: [file] })) { await downloadBadge(badge); return; }
+    try {
+      await navigator.share({ files: [file], title: `Gafete de ${badge.name}`, text: 'Muestra este QR en el checador al entrar y salir.' });
+    } catch (error) {
+      if (error?.name !== 'AbortError') throw error;
+    }
+  }
+
+  async function openBadgeModal(employee) {
+    if (!employee) return;
+    ensureBadgeStyles();
+    const [badge] = await fetchBadges(employee.id);
+    if (!badge) { toast('Este empleado no tiene código de gafete', true); return; }
+    BADGE_EMPLOYEE = badge;
     $c('#chkBadgeBody').innerHTML = `
-      <img src="${qrImage(`CBP:${employee.qr_token}`, 220)}" alt="Código QR del empleado" />
-      <b>${esc(employee.name)}</b>
-      <small>No. ${esc(employee.emp_code || '—')}${employee.branch_name ? ` · ${esc(employee.branch_name)}` : ''}</small>
-      <p class="hint">Imprime este gafete o guárdalo en el celular del empleado. Cualquier lector de códigos conectado al checador también lo reconoce.</p>`;
+      <div class="chk-badge-preview">${badgeCard(badge)}</div>
+      <p class="hint">QR único de ${esc(badge.name)}. Imprímelo como credencial o descárgalo para que lo muestre desde su celular en el checador. Al renovar el código, el anterior deja de funcionar.</p>`;
+    $c('#chkBadgeShare').hidden = !navigator.canShare;
     openModal('chkBadgeModal');
   }
 
@@ -1131,6 +1622,11 @@
   }
 
   async function refreshCurrentTab() {
+    if (cashierMode()) {
+      await loadAttendance();
+      toast('Información actualizada');
+      return;
+    }
     await loadBase();
     if (TAB === 'attendance') await loadAttendance();
     else if (TAB === 'payroll') { await loadPayroll(); await loadPeriods(); }
@@ -1139,7 +1635,23 @@
   }
 
   /* ═══════════ Punto de entrada ═══════════ */
+  async function loadCashierChecador() {
+    try {
+      TAB = 'attendance';
+      ['#chkPanelBoard', '#chkPanelEmployees', '#chkPanelPayroll', '#chkPanelConfig', '#chkDetailCard'].forEach((selector) => {
+        const element = $c(selector);
+        if (element) element.hidden = true;
+      });
+      $c('#chkPanelAttendance').hidden = false;
+      $c('#chkBranchFilter').value = '';
+      await loadAttendance();
+    } catch (error) {
+      toast(error.message || 'No se pudo cargar el reloj checador', true);
+    }
+  }
+
   async function loadChecador() {
+    if (cashierMode()) return loadCashierChecador();
     try {
       await loadBase();
       if (!BOOTED) {
@@ -1189,11 +1701,11 @@
   $c('#chkGroup')?.addEventListener('change', guard(loadAttendance));
   $c('#chkAttendanceTable')?.addEventListener('click', (event) => {
     const button = event.target.closest('[data-chk-detail]');
-    if (button) renderDetail(button.dataset.chkDetail);
+    if (button && !cashierMode()) renderDetail(button.dataset.chkDetail);
   });
   $c('#chkDetailClose')?.addEventListener('click', () => { $c('#chkDetailCard').hidden = true; });
   $c('#chkExportBtn')?.addEventListener('click', () => {
-    if (!ATTENDANCE) return;
+    if (!ATTENDANCE || cashierMode()) return;
     exportSheet(ATTENDANCE.rows.map((row) => ({
       Empleado: row.employee.name,
       Numero: row.employee.emp_code,
@@ -1202,12 +1714,19 @@
       'Dias laborados': row.totals.worked_days,
       'Dias programados': row.totals.scheduled_days,
       'Horas trabajadas': hours(row.totals.worked_minutes),
-      'Horas esperadas': hours(row.totals.expected_minutes),
-      'Tiempo extra 2x': hours(row.totals.double_overtime_minutes),
-      'Tiempo extra 3x': hours(row.totals.triple_overtime_minutes),
+      'Jornada del periodo': hours(row.progress?.goal_minutes),
+      'Extra sobre la jornada': hours(row.progress?.extra_minutes),
+      'Por completar': hours(row.progress?.remaining_minutes),
+      'Horas programadas por horario': hours(row.totals.expected_minutes),
+      'Extra diario 2x (nómina)': hours(row.totals.double_overtime_minutes),
+      'Extra diario 3x (nómina)': hours(row.totals.triple_overtime_minutes),
       Retardos: row.totals.late_count,
       'Minutos de retardo': row.totals.late_minutes,
+      'Salidas anticipadas': row.totals.early_leave_count,
+      'Minutos de salida anticipada': row.totals.early_leave_minutes,
       Faltas: row.totals.absent_days,
+      'Avance de la jornada': pct(row.progress?.percent),
+      Ritmo: (PROGRESS_META[row.progress?.status] || PROGRESS_META.none)[0],
     })), 'Asistencia', `asistencia_${ATTENDANCE.from}_${ATTENDANCE.to}.xlsx`);
   });
 
@@ -1316,12 +1835,42 @@
     renderEmployees();
   }));
 
+  // Jornada por periodo: con la proporción vinculada, al escribir una se calculan las otras dos.
+  $$c('[data-goal-factor]').forEach((input) => {
+    input.addEventListener('input', () => {
+      if (!$c('#chkGoalLinked').checked) return;
+      const value = Number(input.value);
+      if (!(value > 0)) return;
+      const weekly = value / Number(input.dataset.goalFactor);
+      $$c('[data-goal-factor]').forEach((other) => {
+        if (other !== input) other.value = String(Math.round(weekly * Number(other.dataset.goalFactor) * 100) / 100);
+      });
+    });
+  });
+  $c('#chkGoalLinked')?.addEventListener('change', (event) => {
+    if (event.target.checked) $c('#chkStdWeekly').dispatchEvent(new Event('input'));
+  });
+
+  $c('#chkRecentTable')?.addEventListener('click', guard(async (event) => {
+    const button = event.target.closest('[data-chk-punch-void]');
+    if (!button) return;
+    const ok = await askConfirm('¿Anular esta checada?', 'Deja de contar para asistencia y nómina; el empleado podrá volver a registrar ese movimiento.', { yesLabel: '<i class="ph-bold ph-prohibit"></i> Sí, anular' });
+    if (!ok) return;
+    await api(`/api/checador/punches/${button.dataset.chkPunchVoid}/void`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason: 'Anulada desde el panel' }),
+    });
+    await loadBoard();
+    toast('Checada anulada');
+  }));
+
   $c('#chkEmployeeGrid')?.addEventListener('click', guard(async (event) => {
     const edit = event.target.closest('[data-chk-emp-edit]');
     if (edit) { openEmployeeModal(EMPLOYEES.find((item) => String(item.id) === edit.dataset.chkEmpEdit)); return; }
 
     const badge = event.target.closest('[data-chk-emp-badge]');
-    if (badge) { openBadgeModal(EMPLOYEES.find((item) => String(item.id) === badge.dataset.chkEmpBadge)); return; }
+    if (badge) { await openBadgeModal({ id: badge.dataset.chkEmpBadge }); return; }
 
     const creds = event.target.closest('[data-chk-emp-creds]');
     if (creds) {
@@ -1352,22 +1901,25 @@
   $c('#chkBadgeRotate')?.addEventListener('click', guard(async () => {
     const ok = await askConfirm('¿Renovar el código del gafete?', 'El gafete impreso anterior dejará de funcionar.', { yesLabel: '<i class="ph-bold ph-arrows-clockwise"></i> Sí, renovar' });
     if (!ok) return;
-    const result = await api(`/api/checador/employees/${BADGE_EMPLOYEE.id}/qr/rotate`, { method: 'POST' });
-    BADGE_EMPLOYEE.qr_token = result.qr_token;
+    await api(`/api/checador/employees/${BADGE_EMPLOYEE.id}/qr/rotate`, { method: 'POST' });
     await loadBase();
-    openBadgeModal(EMPLOYEES.find((item) => Number(item.id) === Number(BADGE_EMPLOYEE.id)));
+    await openBadgeModal({ id: BADGE_EMPLOYEE.id });
     toast('Código renovado');
   }));
   $c('#chkBadgePrint')?.addEventListener('click', () => {
-    printDocument(`Gafete ${BADGE_EMPLOYEE.name}`, `<div class="badge-grid">${badgeMarkup(BADGE_EMPLOYEE)}</div>`);
+    if (BADGE_EMPLOYEE) printBadges([BADGE_EMPLOYEE], `Gafete de ${BADGE_EMPLOYEE.name}`);
   });
-  $c('#chkPrintBadgesBtn')?.addEventListener('click', () => {
-    const active = EMPLOYEES.filter((employee) => employee.active && employee.clock_enabled);
-    if (!active.length) { toast('No hay empleados activos', true); return; }
-    printDocument('Gafetes del checador', `<h1>Gafetes del reloj checador</h1>
-      <p class="meta">${esc(ME?.tenant?.businessName || '')} · ${active.length} empleado(s)</p>
-      <div class="badge-grid">${active.map(badgeMarkup).join('')}</div>`);
-  });
+  $c('#chkBadgeDownload')?.addEventListener('click', guard(async () => {
+    if (BADGE_EMPLOYEE) await downloadBadge(BADGE_EMPLOYEE);
+  }));
+  $c('#chkBadgeShare')?.addEventListener('click', guard(async () => {
+    if (BADGE_EMPLOYEE) await shareBadge(BADGE_EMPLOYEE);
+  }));
+  $c('#chkPrintBadgesBtn')?.addEventListener('click', guard(async () => {
+    const badges = await fetchBadges();
+    if (!badges.length) { toast('No hay empleados activos con checador', true); return; }
+    printBadges(badges, 'Gafetes del reloj checador');
+  }));
 
   /* — Nómina — */
   $c('#chkPayrollPresets')?.addEventListener('click', guard(async (event) => {

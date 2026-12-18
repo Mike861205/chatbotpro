@@ -12,11 +12,12 @@
  */
 const express = require('express');
 const crypto = require('node:crypto');
+const QRCode = require('qrcode');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const config = require('../config');
 const { q, tdb, getSetting, setSetting } = require('../db');
-const { requireAuth, requireOwner, requireModules } = require('../middleware/auth');
+const { requireAuth, requireOwner, requireModules, allowCashierModules } = require('../middleware/auth');
 const { createRateLimiter } = require('../middleware/security');
 const { normalizeTimeZone } = require('../utils/regional');
 const { saveImageBuffer, deleteManagedUpload } = require('../utils/uploads');
@@ -24,6 +25,7 @@ const { randomChallenge, rpIdFromHost, verifyAssertion, verifyRegistration } = r
 const { pendingAdvanceAdjustments } = require('../utils/payrollAdvances');
 const {
   INCIDENCE_TYPES,
+  attendanceNotices,
   buildAttendance,
   buildDaySessions,
   computePayroll,
@@ -107,6 +109,19 @@ function normalizeDeviceMethods(raw) {
     ? [...new Set(value.map((item) => String(item || '').trim().toLowerCase()).filter((item) => KIOSK_METHODS.includes(item)))]
     : [];
   return methods.length ? methods : ['pin'];
+}
+
+/** Fecha y minuto local del negocio: deciden qué días programados ya transcurrieron. */
+async function businessClock(tenantDb, timezone) {
+  const row = await tenantDb.get(
+    `SELECT ((now() AT TIME ZONE $1)::date)::text AS today,
+            (EXTRACT(HOUR FROM now() AT TIME ZONE $1) * 60 + EXTRACT(MINUTE FROM now() AT TIME ZONE $1))::int AS now_minutes`,
+    [timezone]
+  );
+  return {
+    today: row?.today || new Date().toISOString().slice(0, 10),
+    nowMinutes: Number.isFinite(Number(row?.now_minutes)) ? Number(row.now_minutes) : null,
+  };
 }
 
 /** Hoy en la zona horaria del negocio, como texto YYYY-MM-DD. */
@@ -247,14 +262,18 @@ async function loadIncidences(tenantDb, { from, to, employeeId = 0 }) {
 }
 
 /** Resumen de asistencia listo para reportes y nómina. */
-async function buildRangeAttendance(tenantDb, timezone, { from, to, employeeId = 0, branchId = 0, grouping = 'day' }) {
+async function buildRangeAttendance(tenantDb, timezone, { from, to, employeeId = 0, branchId = 0, grouping = 'day', today = '' }) {
   const cfg = await loadConfig(tenantDb);
-  const [employees, punches, schedules, incidences] = await Promise.all([
+  const [employees, punches, schedules, incidences, clock] = await Promise.all([
     loadEmployees(tenantDb, { branchId, employeeId }),
     loadPunches(tenantDb, timezone, { from, to, employeeId, branchId }),
     loadSchedules(tenantDb),
     loadIncidences(tenantDb, { from, to, employeeId }),
+    businessClock(tenantDb, timezone),
   ]);
+  // Si el llamador fijó otro «hoy», la hora actual no aplica a ese día.
+  const businessDate = isIsoDate(today) ? today : clock.today;
+  const nowMinutes = businessDate === clock.today ? clock.nowMinutes : null;
   return buildAttendance({
     employees: employees.filter((employee) => Number(employee.clock_enabled) === 1),
     punches,
@@ -264,7 +283,28 @@ async function buildRangeAttendance(tenantDb, timezone, { from, to, employeeId =
     from,
     to,
     grouping: normalizeGrouping(grouping),
+    today: businessDate,
+    nowMinutes,
   });
+}
+
+/** Cómo se nombra el rango en los avisos al empleado («esta semana», «este mes»…). */
+function noticeScopeLabel(from, to, today, cfg) {
+  const presets = [['today', 'hoy'], ['week', 'esta semana'], ['biweek', 'esta quincena'], ['month', 'este mes']];
+  for (const [preset, label] of presets) {
+    const range = periodPreset(preset, today, cfg);
+    if (range.from === from && range.to === to) return label;
+  }
+  return 'en el periodo';
+}
+
+/** Agrega a cada renglón los avisos de entrada/salida que vería el empleado. */
+function withNotices(attendance, cfg, today) {
+  const scopeLabel = noticeScopeLabel(attendance.from, attendance.to, today, cfg);
+  return {
+    ...attendance,
+    rows: attendance.rows.map((row) => ({ ...row, notices: attendanceNotices(row, cfg, { today, scopeLabel }) })),
+  };
 }
 
 /* ═══════════════════════════════════════════
@@ -401,25 +441,30 @@ async function employeeClockState(context, employee) {
   const onBreak = lastType === 'break_start'
     && (nowEpoch - Number(last.epoch)) < cfg.auto_close_hours * 3600;
 
+  // Regla fija: una entrada y una salida por jornada; la comida no se registra en el checador.
+  // Quien quedó «en comida» por una checada anterior sólo puede registrar su salida.
+  const todayEntry = todayPunches.find((punch) => normalizePunchType(punch.punch_type) === 'in') || null;
+  const todayExit = [...todayPunches].reverse().find((punch) => normalizePunchType(punch.punch_type) === 'out') || null;
+  const dayClosed = !shiftOpen && !onBreak && Boolean(todayEntry);
   let next = 'in';
-  if (onBreak) next = 'break_end';
-  else if (shiftOpen) next = 'out';
+  if (shiftOpen || onBreak) next = 'out';
+  else if (dayClosed) next = null;
+  const available = next ? [next] : [];
 
-  const available = onBreak
-    ? ['break_end', 'out']
-    : shiftOpen
-      ? ['out', 'break_start']
-      : ['in'];
-
-  // Minutos trabajados hoy, con el mismo motor que usan los reportes.
-  const todaySummary = buildDaySessions(todayPunches, cfg, nowEpoch);
+  // Horas de hoy con el mismo motor que los reportes; el turno en curso se cuenta para que el
+  // empleado vea su avance en vivo (la nómina sigue la regla de turnos abiertos del negocio).
+  const todaySummary = buildDaySessions(todayPunches, { ...cfg, allow_open_shift_pay: 1 }, nowEpoch);
+  const week = await employeeWeekState(context, employee, today);
 
   return {
     today,
     next,
     available,
-    shift_open: shiftOpen,
-    on_break: onBreak,
+    shift_open: shiftOpen || onBreak,
+    on_break: false,
+    day_closed: dayClosed,
+    day_entry_at: todayEntry ? todayEntry.punched_at : null,
+    day_exit_at: dayClosed && todayExit ? todayExit.punched_at : null,
     worked_minutes_today: todaySummary.worked_minutes,
     break_minutes_today: todaySummary.break_minutes,
     punches_today: todayPunches.map((punch) => ({
@@ -430,7 +475,41 @@ async function employeeClockState(context, employee) {
       method: punch.method,
     })),
     open_business_date: shiftOpen || onBreak ? last.business_date : today,
+    ...week,
   };
+}
+
+/**
+ * Lo que el empleado ve de su semana al checar: avance contra la jornada
+ * semanal, su horario de hoy y los avisos de entrada y salida que el negocio
+ * tenga activos. Un fallo aquí nunca debe impedir checar.
+ */
+async function employeeWeekState(context, employee, today) {
+  const { tenantDb, timezone, config: cfg } = context;
+  try {
+    const range = periodPreset('week', today, cfg);
+    const [attendance, clock] = await Promise.all([
+      buildRangeAttendance(tenantDb, timezone, { from: range.from, to: range.to, employeeId: employee.id, today }),
+      tenantDb.get(
+        `SELECT (EXTRACT(HOUR FROM now() AT TIME ZONE $1) * 60
+                 + EXTRACT(MINUTE FROM now() AT TIME ZONE $1))::int AS now_minutes`,
+        [timezone]
+      ),
+    ]);
+    const row = attendance.rows.find((item) => Number(item.employee.id) === Number(employee.id));
+    if (!row) return { week: null, schedule_today: null, notices: [] };
+    const day = row.days.find((item) => item.date === today) || null;
+    return {
+      week: cfg.show_progress_to_employees
+        ? { from: range.from, to: range.to, progress: row.progress, late_count: row.totals.late_count, early_leave_count: row.totals.early_leave_count }
+        : null,
+      schedule_today: day && !day.is_rest && day.schedule ? { start: day.schedule.start, end: day.schedule.end } : null,
+      notices: attendanceNotices(row, cfg, { today, nowMinutes: Number(clock?.now_minutes), scopeLabel: 'esta semana' }),
+    };
+  } catch (error) {
+    console.error('[checador] no se pudo calcular el avance semanal del empleado:', error.message);
+    return { week: null, schedule_today: null, notices: [] };
+  }
 }
 
 function publicEmployeePayload(employee) {
@@ -704,6 +783,89 @@ kiosk.post('/:slug/:token/webauthn/login', identifyLimiter, kioskContext, async 
   } catch (error) { next(error); }
 });
 
+/* ─────────────── Regla fija: una entrada y una salida por jornada ─────────────── */
+const DAILY_PUNCH_TYPES = ['in', 'out'];
+
+function punchConflict(message) {
+  return badRequest(message, 409);
+}
+
+async function lockEmployeePunches(tx, employeeId) {
+  await tx.get('SELECT pg_advisory_xact_lock(hashtext($1)) AS locked', [`${tx.schema}:checador:${Number(employeeId)}`]);
+}
+
+/** Entrada y salida válidas de una jornada (fecha de negocio), con su hora local. */
+async function dayPunches(db, timezone, employeeId, businessDate, excludeId = 0) {
+  const rows = await db.all(
+    `SELECT id, punch_type, to_char(punched_at AT TIME ZONE $3, 'HH24:MI') AS local_time
+     FROM {s}.time_clock_punches
+     WHERE employee_id = $1 AND business_date = $2::date AND status = 'valid'
+       AND punch_type IN ('in', 'out') AND id <> $4
+     ORDER BY punched_at ASC`,
+    [employeeId, businessDate, timezone, positiveInt(excludeId)]
+  );
+  return {
+    entry: rows.find((row) => row.punch_type === 'in') || null,
+    exit: rows.find((row) => row.punch_type === 'out') || null,
+  };
+}
+
+/** Checadas capturadas en el panel: también una entrada y una salida por jornada. */
+async function assertManualDayPunch(db, timezone, { employeeId, type, date, excludeId = 0 }) {
+  if (!DAILY_PUNCH_TYPES.includes(type)) throw badRequest('Sólo se registran entrada y salida');
+  const day = await dayPunches(db, timezone, employeeId, date, excludeId);
+  const duplicate = type === 'in' ? day.entry : day.exit;
+  if (duplicate) {
+    const [y, m, d] = date.split('-');
+    throw punchConflict(`${type === 'in' ? 'La entrada' : 'La salida'} del ${d}/${m}/${y} ya existe (${duplicate.local_time}): anúlala primero en «Últimos movimientos»`);
+  }
+}
+
+/**
+ * Decide si una checada del kiosco o de un lector procede y a qué jornada pertenece.
+ * Es igual para NIP, credencial QR, biometría y hardware externo:
+ * - sólo entrada y salida (la comida no se registra en el checador);
+ * - una entrada por jornada, y no mientras haya otra entrada abierta;
+ * - una salida, sólo con entrada abierta; tras la salida la jornada queda cerrada.
+ * Devuelve la fecha de negocio de la checada (un turno nocturno conserva la de su entrada).
+ */
+async function resolveDailyPunch(db, { employeeId, type, cfg, timezone, today }) {
+  if (!DAILY_PUNCH_TYPES.includes(type)) throw badRequest('El checador sólo registra entrada y salida');
+  const last = await db.get(
+    `SELECT id, punch_type, (business_date)::text AS business_date,
+            EXTRACT(EPOCH FROM punched_at)::bigint AS epoch,
+            to_char(punched_at AT TIME ZONE $2, 'HH24:MI') AS local_time
+     FROM {s}.time_clock_punches
+     WHERE employee_id = $1 AND status = 'valid'
+     ORDER BY punched_at DESC LIMIT 1`,
+    [employeeId, timezone]
+  );
+  const nowEpoch = Math.floor(Date.now() / 1000);
+  if (last && cfg.min_punch_gap_min > 0 && (nowEpoch - Number(last.epoch)) < cfg.min_punch_gap_min * 60) {
+    throw punchConflict(`Ya registraste un movimiento a las ${last.local_time}; espera ${cfg.min_punch_gap_min} min para checar de nuevo`);
+  }
+  // Entrada abierta: la última checada no es salida y no ha vencido el auto-cierre.
+  const open = Boolean(last) && normalizePunchType(last.punch_type) !== 'out'
+    && (nowEpoch - Number(last.epoch)) < cfg.auto_close_hours * 3600;
+
+  if (type === 'in') {
+    if (open) throw punchConflict(`Ya tienes una entrada abierta desde las ${last.local_time}: registra tu salida`);
+    const { entry, exit } = await dayPunches(db, timezone, employeeId, today);
+    if (entry && exit) throw punchConflict(`Tu jornada de hoy ya está completa: entrada ${entry.local_time} y salida ${exit.local_time}`);
+    if (entry) throw punchConflict(`Ya registraste tu entrada de hoy a las ${entry.local_time}`);
+    return today;
+  }
+
+  if (!open) {
+    const { exit } = await dayPunches(db, timezone, employeeId, today);
+    if (exit) throw punchConflict(`Ya registraste tu salida de hoy a las ${exit.local_time}`);
+    throw punchConflict('No tienes una entrada abierta: registra primero tu entrada');
+  }
+  const { exit } = await dayPunches(db, timezone, employeeId, last.business_date);
+  if (exit) throw punchConflict(`Ya registraste la salida de esta jornada a las ${exit.local_time}`);
+  return last.business_date;
+}
+
 /**
  * Inserta la checada tras validar reglas de negocio (geocerca, foto, repetición).
  * Se reutiliza desde el kiosco web y desde la integración de hardware.
@@ -733,62 +895,49 @@ async function registerPunch(context, {
     throw badRequest('Este checador requiere tomar la foto de evidencia');
   }
 
-  const last = await tenantDb.get(
-    `SELECT id, punch_type, (business_date)::text AS business_date,
-            EXTRACT(EPOCH FROM punched_at)::bigint AS epoch
-     FROM {s}.time_clock_punches
-     WHERE employee_id = $1 AND status = 'valid'
-     ORDER BY punched_at DESC LIMIT 1`,
-    [employee.id]
-  );
-
-  const nowEpoch = Math.floor(Date.now() / 1000);
-  if (last && cfg.min_punch_gap_min > 0 && (nowEpoch - Number(last.epoch)) < cfg.min_punch_gap_min * 60) {
-    throw badRequest(`Ya registraste un movimiento hace menos de ${cfg.min_punch_gap_min} min`, 409);
-  }
-  if (last && normalizePunchType(last.punch_type) === type && type !== 'in') {
-    throw badRequest('Ese movimiento ya está registrado');
-  }
-
   const today = await businessToday(tenantDb, timezone);
-  // Un turno nocturno abierto conserva la fecha de negocio en que inició,
-  // así la jornada no se parte en dos al cruzar la medianoche.
-  const lastOpen = last && ['in', 'break_start', 'break_end'].includes(normalizePunchType(last.punch_type))
-    && (nowEpoch - Number(last.epoch)) < cfg.auto_close_hours * 3600;
-  const businessDate = type === 'in' || !lastOpen ? today : last.business_date;
+  const rule = { employeeId: employee.id, type, cfg, timezone, today };
+  // Validación rápida antes de guardar la foto; la definitiva se repite con candado.
+  await resolveDailyPunch(tenantDb, rule);
 
   let photoUrl = '';
   if (photoDataUrl) photoUrl = await savePunchPhoto(photoDataUrl, tenant.slug);
 
   try {
-    const row = await tenantDb.get(
-      `INSERT INTO {s}.time_clock_punches
-         (employee_id, device_id, branch_id, punch_type, business_date, method, photo_url,
-          latitude, longitude, accuracy_m, distance_m, ip, user_agent, notes, source, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
-       RETURNING id, punched_at`,
-      [
-        employee.id,
-        device?.id ? Number(device.id) : null,
-        positiveInt(employee.branch_id) || (device?.branch_id ? Number(device.branch_id) : null),
-        type,
-        businessDate,
-        normalizePunchMethod(method),
-        photoUrl,
-        latitude,
-        longitude,
-        accuracy === null ? null : Math.round(Math.max(0, Math.min(99999, Number(accuracy) || 0))),
-        distance,
-        sanitizeStr(ip, 60),
-        sanitizeStr(userAgent, 200),
-        sanitizeStr(notes, 200),
-        source,
-        sanitizeStr(createdBy, 60),
-      ]
-    );
-    return { id: row.id, punched_at: row.punched_at, business_date: businessDate, photo_url: photoUrl, distance_m: distance };
+    return await tenantDb.tx(async (tx) => {
+      // Candado por empleado: dos checadas simultáneas (p. ej. credencial y NIP a la vez) se
+      // atienden en fila y la segunda ve a la primera, así nunca hay dos entradas el mismo día.
+      await lockEmployeePunches(tx, employee.id);
+      const businessDate = await resolveDailyPunch(tx, rule);
+      const row = await tx.get(
+        `INSERT INTO {s}.time_clock_punches
+           (employee_id, device_id, branch_id, punch_type, business_date, method, photo_url,
+            latitude, longitude, accuracy_m, distance_m, ip, user_agent, notes, source, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+         RETURNING id, punched_at`,
+        [
+          employee.id,
+          device?.id ? Number(device.id) : null,
+          positiveInt(employee.branch_id) || (device?.branch_id ? Number(device.branch_id) : null),
+          type,
+          businessDate,
+          normalizePunchMethod(method),
+          photoUrl,
+          latitude,
+          longitude,
+          accuracy === null ? null : Math.round(Math.max(0, Math.min(99999, Number(accuracy) || 0))),
+          distance,
+          sanitizeStr(ip, 60),
+          sanitizeStr(userAgent, 200),
+          sanitizeStr(notes, 200),
+          source,
+          sanitizeStr(createdBy, 60),
+        ]
+      );
+      return { id: row.id, punched_at: row.punched_at, business_date: businessDate, photo_url: photoUrl, distance_m: distance };
+    });
   } catch (error) {
-    // No dejar la foto huérfana si la inserción falla.
+    // No dejar la foto huérfana si la checada no procede.
     if (photoUrl) await deleteManagedUpload(photoUrl).catch(() => {});
     throw error;
   }
@@ -881,7 +1030,7 @@ kiosk.post('/:slug/:token/device-punch', kioskContext, async (req, res, next) =>
     const before = await employeeClockState(req.kiosk, employee);
     const punch = await registerPunch(req.kiosk, {
       employee,
-      punchType: req.body?.type || before.next,
+      punchType: req.body?.type || before.next || 'in',
       method: 'device',
       photoDataUrl: req.body?.photo || '',
       latitude: req.body?.latitude === undefined ? null : safeNum(req.body.latitude, null),
@@ -902,8 +1051,50 @@ router.use('/kiosk', kiosk);
    SUPERFICIE PRIVADA — panel del administrador
 ═══════════════════════════════════════════ */
 router.use(requireAuth);
+router.use(allowCashierModules('checador'));
 router.use(requireModules('checador'));
 router.use(requireOwner);
+
+// Una caja con el checador sólo consulta la distribución de horas del personal de su
+// sucursal: sin configuración, empleados, checadas, nómina, detalle diario ni exportaciones.
+router.use((req, res, next) => {
+  if (req.user.role !== 'cashier') return next();
+  if (!(Number(req.user.branchId) > 0)) return res.status(403).json({ error: 'Tu caja no tiene una sucursal asignada' });
+  if (req.method !== 'GET' || req.path !== '/reports/attendance') {
+    return res.status(403).json({ error: 'No tienes permiso para esta sección del checador' });
+  }
+  next();
+});
+
+// Lo que una caja ve de la asistencia: totales por empleado, sin días, checadas, fotos ni sueldos.
+// El avance contra la jornada semanal y los avisos respetan lo que el negocio deja ver al personal.
+function cashierAttendanceView(attendance, today, cfg) {
+  const showProgress = Boolean(cfg.show_progress_to_employees);
+  return {
+    from: attendance.from,
+    to: attendance.to,
+    grouping: attendance.grouping,
+    today,
+    goal: { weekly_hours: cfg.standard_weekly_hours, visible: showProgress },
+    period_goal: showProgress ? attendance.period_goal : null,
+    totals: attendance.totals,
+    rows: attendance.rows.map((row) => ({
+      employee: {
+        id: row.employee.id,
+        name: row.employee.name,
+        emp_code: row.employee.emp_code,
+        position: row.employee.position,
+        branch_id: row.employee.branch_id,
+        branch_name: row.employee.branch_name,
+        avatar_color: row.employee.avatar_color,
+        schedule_name: row.employee.schedule_name,
+      },
+      totals: row.totals,
+      progress: showProgress ? row.progress : null,
+      notices: row.notices || [],
+    })),
+  };
+}
 
 /* ─────────────── Configuración general ─────────────── */
 router.get('/config', async (req, res, next) => {
@@ -1324,6 +1515,40 @@ router.post('/employees/:id/qr/rotate', requireNumericId, async (req, res, next)
   } catch (error) { next(error); }
 });
 
+/**
+ * Gafetes listos para imprimir o descargar: el QR se genera aquí como SVG para
+ * no depender de servicios externos (y para que siempre salga en la impresión).
+ * El contenido es el mismo `CBP:<token>` que reconoce el kiosco.
+ */
+router.get('/badges', async (req, res, next) => {
+  try {
+    const employeeId = positiveInt(req.query?.employee_id);
+    const employees = (await loadEmployees(req.tdb, { employeeId }))
+      .filter((employee) => employeeId || Number(employee.clock_enabled) === 1)
+      .filter((employee) => employee.qr_token);
+    if (employeeId && !employees.length) return res.status(404).json({ error: 'Empleado no encontrado o sin checador' });
+    const badges = await Promise.all(employees.map(async (employee) => {
+      const qrValue = `CBP:${employee.qr_token}`;
+      return {
+        id: Number(employee.id),
+        name: employee.name,
+        emp_code: employee.emp_code || '',
+        position: employee.position || '',
+        department: employee.department || '',
+        branch_name: employee.branch_name || '',
+        schedule_name: employee.schedule_name || '',
+        photo_url: employee.photo_url || '',
+        avatar_color: employee.avatar_color || '#6c47ff',
+        qr_value: qrValue,
+        qr_svg: await QRCode.toString(qrValue, {
+          type: 'svg', errorCorrectionLevel: 'M', margin: 1, color: { dark: '#0f172aff', light: '#ffffffff' },
+        }),
+      };
+    }));
+    res.json({ badges });
+  } catch (error) { next(error); }
+});
+
 router.delete('/credentials/:id', requireNumericId, async (req, res, next) => {
   try {
     await req.tdb.run('DELETE FROM {s}.time_clock_credentials WHERE id=$1', [req.params.id]);
@@ -1359,17 +1584,21 @@ router.post('/punches', async (req, res, next) => {
     const employee = await req.tdb.get('SELECT id, branch_id FROM {s}.employees WHERE id=$1 AND active=1', [employeeId]);
     if (!employee) return res.status(404).json({ error: 'Empleado no encontrado' });
 
-    // La hora capturada es hora local del negocio; Postgres la ancla al huso.
-    const row = await req.tdb.get(
-      `INSERT INTO {s}.time_clock_punches
-         (employee_id, branch_id, punch_type, punched_at, business_date, method, notes, source, created_by)
-       VALUES ($1,$2,$3, (($4::text || ' ' || $5::text)::timestamp AT TIME ZONE $6), $4::date, 'manual', $7, 'admin', $8)
-       RETURNING id, punched_at`,
-      [
-        employeeId, employee.branch_id, type, date, time, req.timezone,
-        sanitizeStr(req.body?.notes, 200), req.user?.username || 'owner',
-      ]
-    );
+    const row = await req.tdb.tx(async (tx) => {
+      await lockEmployeePunches(tx, employeeId);
+      await assertManualDayPunch(tx, req.timezone, { employeeId, type, date });
+      // La hora capturada es hora local del negocio; Postgres la ancla al huso.
+      return tx.get(
+        `INSERT INTO {s}.time_clock_punches
+           (employee_id, branch_id, punch_type, punched_at, business_date, method, notes, source, created_by)
+         VALUES ($1,$2,$3, (($4::text || ' ' || $5::text)::timestamp AT TIME ZONE $6), $4::date, 'manual', $7, 'admin', $8)
+         RETURNING id, punched_at`,
+        [
+          employeeId, employee.branch_id, type, date, time, req.timezone,
+          sanitizeStr(req.body?.notes, 200), req.user?.username || 'owner',
+        ]
+      );
+    });
     res.json({ id: row.id, punched_at: row.punched_at });
   } catch (error) { next(error); }
 });
@@ -1380,14 +1609,21 @@ router.put('/punches/:id', requireNumericId, async (req, res, next) => {
     const date = isIsoDate(req.body?.date) ? req.body.date : null;
     const time = timeToMinutes(req.body?.time) === null ? null : String(req.body.time);
     if (!date || !time) return res.status(400).json({ error: 'Indica la fecha y la hora del movimiento' });
-    const result = await req.tdb.run(
-      `UPDATE {s}.time_clock_punches
-       SET punch_type=$1, punched_at=(($2::text || ' ' || $3::text)::timestamp AT TIME ZONE $4), business_date=$2::date,
-           notes=$5, created_by=$6
-       WHERE id=$7`,
-      [type, date, time, req.timezone, sanitizeStr(req.body?.notes, 200), req.user?.username || 'owner', req.params.id]
-    );
-    if (!result.rowCount) return res.status(404).json({ error: 'Checada no encontrada' });
+    const current = await req.tdb.get('SELECT id, employee_id, status FROM {s}.time_clock_punches WHERE id=$1', [req.params.id]);
+    if (!current) return res.status(404).json({ error: 'Checada no encontrada' });
+    await req.tdb.tx(async (tx) => {
+      await lockEmployeePunches(tx, current.employee_id);
+      if (current.status === 'valid') {
+        await assertManualDayPunch(tx, req.timezone, { employeeId: current.employee_id, type, date, excludeId: current.id });
+      }
+      await tx.run(
+        `UPDATE {s}.time_clock_punches
+         SET punch_type=$1, punched_at=(($2::text || ' ' || $3::text)::timestamp AT TIME ZONE $4), business_date=$2::date,
+             notes=$5, created_by=$6
+         WHERE id=$7`,
+        [type, date, time, req.timezone, sanitizeStr(req.body?.notes, 200), req.user?.username || 'owner', current.id]
+      );
+    });
     res.json({ ok: true });
   } catch (error) { next(error); }
 });
@@ -1455,13 +1691,16 @@ router.get('/reports/attendance', async (req, res, next) => {
     const cfg = await loadConfig(req.tdb);
     const today = await businessToday(req.tdb, req.timezone);
     const { from, to } = parseRange(req.query, today, cfg);
-    const attendance = await buildRangeAttendance(req.tdb, req.timezone, {
+    const cashierBranch = req.user.role === 'cashier' ? Number(req.user.branchId) : 0;
+    const attendance = withNotices(await buildRangeAttendance(req.tdb, req.timezone, {
       from,
       to,
       employeeId: req.query?.employee_id,
-      branchId: req.query?.branch_id,
+      branchId: cashierBranch || req.query?.branch_id,
       grouping: req.query?.group,
-    });
+      today,
+    }), cfg, today);
+    if (cashierBranch) return res.json(cashierAttendanceView(attendance, today, cfg));
     res.json({ ...attendance, today });
   } catch (error) { next(error); }
 });
@@ -1474,28 +1713,36 @@ router.get('/overview', async (req, res, next) => {
     const week = periodPreset('week', today, cfg);
 
     const [todayAttendance, weekAttendance, devices, lastPunches] = await Promise.all([
-      buildRangeAttendance(req.tdb, req.timezone, { from: today, to: today, grouping: 'day' }),
-      buildRangeAttendance(req.tdb, req.timezone, { from: week.from, to: week.to, grouping: 'day' }),
+      buildRangeAttendance(req.tdb, req.timezone, { from: today, to: today, grouping: 'day', today }),
+      buildRangeAttendance(req.tdb, req.timezone, { from: week.from, to: week.to, grouping: 'day', today }),
       req.tdb.get('SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE active=1)::int AS active FROM {s}.time_clock_devices'),
       loadPunches(req.tdb, req.timezone, { from: today, to: today }),
     ]);
 
     const present = todayAttendance.rows.filter((row) => row.days[0]?.open_shift).length;
     const lateToday = todayAttendance.rows.filter((row) => (row.days[0]?.late_minutes || 0) > 0).length;
-    const absentToday = todayAttendance.rows.filter((row) => row.days[0]?.counts_absent).length;
+    // Faltas consumadas más quienes ya pasaron su hora de entrada sin checar.
+    const absentToday = todayAttendance.rows.filter((row) => row.days[0]?.counts_absent || row.days[0]?.status === 'sin_entrada').length;
+    const weekProgress = new Map(weekAttendance.rows.map((row) => [Number(row.employee.id), row.progress]));
 
     res.json({
       today,
       week,
       totals_today: todayAttendance.totals,
       totals_week: weekAttendance.totals,
+      // Extra de la semana: sólo lo que rebasa la jornada semanal configurada de cada empleado.
+      week_extra_minutes: weekAttendance.rows.reduce((sum, row) => sum + (row.progress?.extra_minutes || 0), 0),
       employees_tracked: todayAttendance.rows.length,
       present_now: present,
       late_today: lateToday,
       absent_today: absentToday,
       devices: devices || { total: 0, active: 0 },
       recent_punches: lastPunches.slice(-25).reverse(),
-      today_rows: todayAttendance.rows.map((row) => ({ employee: row.employee, day: row.days[0] })),
+      today_rows: todayAttendance.rows.map((row) => ({
+        employee: row.employee,
+        day: row.days[0],
+        week_progress: weekProgress.get(Number(row.employee.id)) || null,
+      })),
     });
   } catch (error) { next(error); }
 });

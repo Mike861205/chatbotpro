@@ -2335,19 +2335,22 @@ tr:last-child td { border-bottom: none; }
   font-weight: 800;
 }
 
-body.cashier-mode .sidebar nav .nav-label:not(.nav-label-principal),
-body.cashier-mode .sidebar nav a:not([data-view="pos"]):not([data-view="gastos"]):not([data-view="pedidos"]):not([data-view="cancelaciones"]):not([data-view="cortes"]),
+/* [data-cashier-granted] lo pone app.js en los módulos extra que el dueño abrió a esta caja. */
+body.cashier-mode .sidebar nav .nav-label:not(.nav-label-principal):not([data-cashier-granted]),
+body.cashier-mode .sidebar nav a:not([data-view="pos"]):not([data-view="gastos"]):not([data-view="pedidos"]):not([data-view="cortes"]):not([data-cashier-granted]),
 body.cashier-mode .sidebar nav a[href="/notificaciones"],
 body.cashier-mode #openChatLink,
-body.cashier-mode #view-dashboard,
+body.cashier-mode #view-dashboard:not([data-cashier-granted]),
 body.cashier-mode #view-clientes,
 body.cashier-mode #view-kds,
-body.cashier-mode #view-ventas,
+body.cashier-mode #view-ventas:not([data-cashier-granted]),
 body.cashier-mode #view-productos,
 body.cashier-mode #view-costos,
 body.cashier-mode #view-inventarios,
-body.cashier-mode #view-stock-sucursales,
-body.cashier-mode #view-compras,
+body.cashier-mode #view-stock-sucursales:not([data-cashier-granted]),
+body.cashier-mode #view-compras:not([data-cashier-granted]),
+body.cashier-mode #view-cancelaciones:not([data-cashier-granted]),
+body.cashier-mode #view-checador:not([data-cashier-granted]),
 body.cashier-mode #view-empleados,
 body.cashier-mode #view-chatbot,
 body.cashier-mode #view-config,
@@ -13663,3 +13666,28 @@ body[data-current-view="config"] { overflow-x: clip; }
 /* NIP escrito como texto para que el navegador no lo trate como contraseña. */
 input.pin-mask { -webkit-text-security: disc; }
 input.pin-mask:placeholder-shown { -webkit-text-security: none; }
+
+/* Módulos extra de las cajas: la sucursal la fija el servidor, así que sus selectores sobran. */
+body.cashier-mode .cashier-hidden { display: none !important; }
+body.cashier-mode .branch-stock-cell { pointer-events: none; cursor: default; }
+body.cashier-mode .branch-stock-cell span { display: none; }
+/* Compras para una caja: sólo la lista de órdenes de su sucursal y el alta de órdenes. */
+body.cashier-mode #purchaseTabs,
+body.cashier-mode #purchaseDashboardPanel,
+body.cashier-mode #purchaseSuppliersPanel,
+body.cashier-mode #purchaseTransfersPanel { display: none !important; }
+/* Checador para una caja: sólo la distribución de horas, sin detalle, exportación ni otras pestañas. */
+body.cashier-mode #view-checador #chkKpis,
+body.cashier-mode #view-checador #chkTabs,
+body.cashier-mode #view-checador #chkExportBtn,
+body.cashier-mode #view-checador #chkBranchFilter,
+body.cashier-mode #view-checador #chkDetailCard,
+body.cashier-mode #view-checador .chk-panel:not(#chkPanelAttendance) { display: none !important; }
+.cashier-modules-base { margin: 2px 0 12px; font-size: 12.5px; color: var(--muted); line-height: 1.5; }
+.cashier-modules-base b { color: var(--ink, #171c2e); font-weight: 800; }
+.cashier-modules-note { margin: 10px 0 0; font-size: 12px; color: var(--muted); line-height: 1.5; }
+#cashierModulesGrid .module-permission-item { align-items: flex-start; }
+#cashierModulesGrid .module-permission-item input { margin-top: 2px; }
+#cashierModulesGrid .module-permission-item b { display: block; font-weight: 800; }
+#cashierModulesGrid .module-permission-item small { display: block; margin-top: 3px; color: var(--muted); font-size: 11.5px; font-weight: 600; line-height: 1.35; }
+#cashierModulesGrid:empty { display: none; }

@@ -1,5 +1,5 @@
 const express = require('express');
-const { requireAuth, requireOwner, requireModules } = require('../middleware/auth');
+const { requireAuth, requireOwner, requireModules, allowCashierModules } = require('../middleware/auth');
 const { ensureCostingSchema, money, preciseCost, computeWeightedAverageCost, recordCostLedgerEntry } = require('../utils/costing');
 const { ensurePurchasingSchema, writePurchaseAudit } = require('../utils/purchasing');
 const { getResaleBaseCost, applyResaleBaseCost } = require('../utils/recipeResale');
@@ -14,8 +14,26 @@ const {
 
 const router = express.Router();
 router.use(requireAuth);
+router.use(allowCashierModules('compras'));
 router.use(requireModules('compras'));
 router.use(requireOwner);
+
+// Una caja con Compras sólo da de alta órdenes para su sucursal y consulta las de su
+// sucursal; si además tiene "Recibir compras", recibe las de su sucursal. No las edita,
+// cancela ni borra, ni toca proveedores, traslados o reportes.
+const CASHIER_PURCHASE_ROUTES = new Set(['GET /bootstrap', 'GET /orders', 'POST /orders']);
+const CASHIER_RECEIVE_ROUTE = /^\/orders\/\d+\/receive$/;
+const cashierBranchId = (req) => (req.user?.role === 'cashier' ? Number(req.user.branchId) || 0 : 0);
+router.use((req, res, next) => {
+  if (req.user.role !== 'cashier') return next();
+  if (!cashierBranchId(req)) return res.status(403).json({ error: 'Tu caja no tiene una sucursal asignada' });
+  const canReceive = req.method === 'POST' && CASHIER_RECEIVE_ROUTE.test(req.path)
+    && (req.user.cashierModules || []).includes('compras-recibir');
+  if (!canReceive && !CASHIER_PURCHASE_ROUTES.has(`${req.method} ${req.path}`)) {
+    return res.status(403).json({ error: 'No tienes permiso para esta acción de compras' });
+  }
+  next();
+});
 router.use(async (req, res, next) => {
   try {
     await ensureCostingSchema(req.tdb);
@@ -98,9 +116,16 @@ router.get('/bootstrap', async (req, res, next) => {
       req.tdb.all(`SELECT p.id, p.name, COALESCE(p.item_type,'product') AS item_type, COALESCE(p.supply_category,'') AS supply_category, COALESCE(p.stock_unit,'pcs') AS stock_unit, p.grocery_unit, p.price::float AS price, COALESCE(p.unit_cost,0)::float AS unit_cost, COALESCE(c.name,'Sin categoría') AS category_name FROM {s}.products p LEFT JOIN {s}.categories c ON c.id=p.category_id WHERE ${activeInventoryProductWhere('p')} ORDER BY CASE WHEN COALESCE(p.item_type,'product')='supply' THEN 0 ELSE 1 END, p.name`),
       req.tdb.all(`SELECT bi.branch_id, bi.product_id, bi.quantity::float AS quantity FROM {s}.branch_inventory bi ORDER BY bi.branch_id, bi.product_id`),
     ]);
+    // Una caja ve sólo su sucursal y el nombre de los proveedores activos (sin contacto ni datos fiscales).
+    const ownBranch = cashierBranchId(req);
+    const visibleSuppliers = ownBranch
+      ? suppliers.filter((row) => Number(row.active) === 1).map((row) => ({ id: row.id, name: row.name, active: row.active }))
+      : suppliers;
+    const visibleBranches = ownBranch ? branches.filter((row) => Number(row.id) === ownBranch) : branches;
+    const visibleStock = ownBranch ? stock.filter((row) => Number(row.branch_id) === ownBranch) : stock;
     res.json({
-      suppliers: suppliers.map((row) => ({ ...row, id: Number(row.id), active: Number(row.active) })),
-      branches: branches.map((row) => ({ id: Number(row.id), name: row.name, active: Number(row.active) })),
+      suppliers: visibleSuppliers.map((row) => ({ ...row, id: Number(row.id), active: Number(row.active) })),
+      branches: visibleBranches.map((row) => ({ id: Number(row.id), name: row.name, active: Number(row.active) })),
       products: products.map((row) => {
         const itemType = row.item_type === 'supply' ? 'supply' : 'product';
         return {
@@ -113,7 +138,7 @@ router.get('/bootstrap', async (req, res, next) => {
           categoryName: itemType === 'supply' ? normalizeSupplyCategory(row.supply_category) : row.category_name,
         };
       }),
-      branchStock: stock.map((row) => ({ branchId: Number(row.branch_id), productId: Number(row.product_id), quantity: Number(row.quantity) })),
+      branchStock: visibleStock.map((row) => ({ branchId: Number(row.branch_id), productId: Number(row.product_id), quantity: Number(row.quantity) })),
     });
   } catch (error) { next(error); }
 });
@@ -158,7 +183,8 @@ router.delete('/suppliers/:id', async (req, res, next) => {
 
 router.post('/orders', async (req, res, next) => {
   try {
-    const supplierId = Number(req.body?.supplierId); const branchId = Number(req.body?.branchId);
+    // La sucursal de una caja la fija el servidor.
+    const supplierId = Number(req.body?.supplierId); const branchId = cashierBranchId(req) || Number(req.body?.branchId);
     const orderDate = validDate(req.body?.orderDate); const expectedDate = validDate(req.body?.expectedDate) || null;
     const inputItems = Array.isArray(req.body?.items) ? req.body.items : [];
     if (!supplierId || !branchId || !orderDate) return res.status(400).json({ error: 'Proveedor, sucursal y fecha son obligatorios' });
@@ -201,7 +227,8 @@ router.get('/orders', async (req, res, next) => {
     const params=[]; const where=[];
     const start=validDate(req.query.startDate); const end=validDate(req.query.endDate);
     if(start){params.push(start);where.push(`po.order_date >= $${params.length}::date`);} if(end){params.push(end);where.push(`po.order_date <= $${params.length}::date`);}
-    if(Number(req.query.branch)>0){params.push(Number(req.query.branch));where.push(`po.branch_id=$${params.length}`);} if(Number(req.query.supplier)>0){params.push(Number(req.query.supplier));where.push(`po.supplier_id=$${params.length}`);}
+    const orderBranch=cashierBranchId(req)||Number(req.query.branch);
+    if(orderBranch>0){params.push(orderBranch);where.push(`po.branch_id=$${params.length}`);} if(Number(req.query.supplier)>0){params.push(Number(req.query.supplier));where.push(`po.supplier_id=$${params.length}`);}
     if(['ordered','received','cancelled'].includes(req.query.status)){params.push(req.query.status);where.push(`po.status=$${params.length}`);}
     const rows=await req.tdb.all(`SELECT po.*,to_char(po.created_at AT TIME ZONE '${TZ}','DD/MM/YYYY HH24:MI') AS created_at,to_char(po.received_at AT TIME ZONE '${TZ}','DD/MM/YYYY HH24:MI') AS received_at FROM {s}.purchase_orders po ${where.length?`WHERE ${where.join(' AND ')}`:''} ORDER BY po.order_date DESC,po.id DESC LIMIT 500`,params);
     const itemMap=await loadOrderItems(req.tdb,rows.map(row=>Number(row.id)));
@@ -286,6 +313,8 @@ router.post('/orders/:id/receive', async (req,res,next)=>{
     const result=await req.tdb.tx(async(tx)=>{
       const order=await tx.get(`SELECT * FROM {s}.purchase_orders WHERE id=$1 FOR UPDATE`,[id]);
       if(!order)throw Object.assign(new Error('Orden no encontrada'),{statusCode:404});
+      // Una caja sólo recibe órdenes de su propia sucursal.
+      if(cashierBranchId(req)&&Number(order.branch_id)!==cashierBranchId(req))throw Object.assign(new Error('Orden no encontrada'),{statusCode:404});
       if(order.status!=='ordered')throw Object.assign(new Error('La orden ya fue recibida o cancelada'),{statusCode:409});
       const items=(await loadOrderItems(tx,[id])).get(id)||[];
       const costUpdates=[];

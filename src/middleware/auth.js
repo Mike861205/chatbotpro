@@ -2,7 +2,9 @@ const jwt = require('jsonwebtoken');
 const config = require('../config');
 const { q, tdb, onDataWrite } = require('../db');
 const { normalizeTimeZone } = require('../utils/regional');
-const { normalizeModules, PAID_MODULES } = require('../utils/modules');
+const {
+  normalizeModules, PAID_MODULES, CASHIER_BASE_MODULES, CASHIER_DEFAULT_MODULES, CASHIER_ELEVATED_KEYS, cashierModulesForBranch,
+} = require('../utils/modules');
 const { trialState } = require('../utils/trialAccess');
 const { createTtlCache } = require('../utils/ttlCache');
 
@@ -171,6 +173,8 @@ async function requireAuth(req, res, next) {
       role: authUser.role || 'owner',
       jobTitle: authUser.job_title || '',
       permissions: normalizeModules(authUser.permissions_json),
+      // Módulos extra que el dueño abrió a las cajas de esta sucursal (la caja sólo ve su sucursal).
+      cashierModules: authUser.role === 'cashier' ? cashierModulesForBranch(tenant.cashier_modules_json, branchId) : [],
       displayName: authUser.display_name || authUser.username,
       branchId,
       branchName,
@@ -192,6 +196,8 @@ async function requireAuth(req, res, next) {
 
 function requireOwner(req, res, next) {
   if (!req.user) return res.status(401).json({ error: 'No autenticado' });
+  // Una caja entra sólo a un router que la aceptó con allowCashierModules y con un módulo que el dueño le abrió.
+  if (req.user.role === 'cashier' && req.cashierGranted?.length) return next();
   if (req.user.role !== 'owner' && req.user.role !== 'staff') {
     return res.status(403).json({ error: 'No tienes permiso para acceder a este módulo' });
   }
@@ -203,10 +209,35 @@ function requireModules(...moduleKeys) {
     if (!req.user) return res.status(401).json({ error: 'No autenticado' });
     const availableModuleKeys = moduleKeys.filter((key) => !PAID_MODULES.has(key));
     if (!availableModuleKeys.length) return res.status(403).json({ error: 'Este módulo requiere una licencia de pago activa' });
-    if (req.user.role === 'cashier' && availableModuleKeys.some((key) => ['pos', 'gastos', 'pedidos', 'cortes', 'cancelaciones'].includes(key))) return next();
+    if (req.user.role === 'cashier') {
+      if ((req.cashierGranted || []).some((key) => availableModuleKeys.includes(key))) return next();
+      const own = req.user.cashierModules || [];
+      const baseAllowed = availableModuleKeys.some((key) => CASHIER_BASE_MODULES.includes(key)
+        || (CASHIER_DEFAULT_MODULES.includes(key) && own.includes(key)));
+      if (baseAllowed) return next();
+      return res.status(403).json({ error: 'No tienes permiso para acceder a este modulo' });
+    }
     if (req.user.role === 'owner' || (req.user.role === 'staff' && availableModuleKeys.some((key) => req.user.permissions.includes(key)))) return next();
     return res.status(403).json({ error: 'No tienes permiso para acceder a este modulo' });
   };
 }
 
-module.exports = { signToken, setAuthCookie, clearAuthCookie, requireAuth, requireOwner, requireModules, COOKIE_NAME, authCache };
+// Un router que sabe limitarse a la sucursal de la caja declara aquí qué módulos de caja acepta
+// (va después de requireAuth y antes de requireModules). Sin esta declaración, que el dueño le
+// abra un módulo a la caja no le da acceso a otros routers que comparten esa clave
+// (p. ej. "compras" también abre productos, insumos o costos para el personal).
+function allowCashierModules(...moduleKeys) {
+  return (req, res, next) => {
+    if (req.user?.role === 'cashier') {
+      const own = req.user.cashierModules || [];
+      const granted = moduleKeys.filter((key) => CASHIER_ELEVATED_KEYS.has(key) && own.includes(key));
+      if (granted.length) req.cashierGranted = granted;
+      else delete req.cashierGranted;
+    }
+    next();
+  };
+}
+
+module.exports = {
+  signToken, setAuthCookie, clearAuthCookie, requireAuth, requireOwner, requireModules, allowCashierModules, COOKIE_NAME, authCache,
+};

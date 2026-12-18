@@ -107,6 +107,7 @@ app.use('/api/branches', require('./src/routes/branches'));
 app.use('/api/cashiers', require('./src/routes/cashiers'));
 app.use('/api/users', require('./src/routes/users'));
 app.use('/api/pos', require('./src/routes/pos'));
+app.use('/api/semaphore', require('./src/routes/semaphore'));
 app.use('/api/chat', chatLimiter, require('./src/routes/chatbot'));
 app.use('/api/whatsapp', require('./src/routes/whatsapp'));
 app.use('/api/whatsapp-bot', require('./src/routes/whatsappBot'));

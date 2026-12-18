@@ -2,6 +2,9 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 const { q } = require('../db');
 const { requireAuth, requireOwner } = require('../middleware/auth');
+const {
+  MODULES, CASHIER_BASE_MODULES, CASHIER_GRANTABLE_MODULES, normalizeCashierModuleMap, cashierModulesForBranch,
+} = require('../utils/modules');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -60,6 +63,61 @@ router.get('/', async (req, res, next) => {
       });
     }
     res.json(out);
+  } catch (e) {
+    next(e);
+  }
+});
+
+// Módulos que ve cada caja además de los de siempre. Se configuran por sucursal: todas
+// las cajas de una sucursal comparten módulos y sólo ven los datos de esa sucursal.
+// (Va antes de las rutas con :id para que "modules" no se tome como un id.)
+router.get('/modules', async (req, res, next) => {
+  try {
+    const labels = new Map(MODULES);
+    const [branches, counts] = await Promise.all([
+      req.tdb.all('SELECT id, name, active FROM {s}.branches ORDER BY active DESC, name ASC'),
+      q(
+        `SELECT branch_id, COUNT(*)::int AS cashiers FROM users
+         WHERE tenant_id = $1 AND role = 'cashier' AND branch_id IS NOT NULL GROUP BY branch_id`,
+        [req.tenant.id]
+      ),
+    ]);
+    const cashiersByBranch = new Map(counts.rows.map((row) => [Number(row.branch_id), Number(row.cashiers)]));
+    const configured = normalizeCashierModuleMap(req.tenant.cashier_modules_json);
+    res.json({
+      base: CASHIER_BASE_MODULES.map((key) => ({ key, label: labels.get(key) || key })),
+      grantable: CASHIER_GRANTABLE_MODULES.map(([key, label, description]) => ({ key, label, description })),
+      branches: branches.map((branch) => ({
+        id: Number(branch.id),
+        name: branch.name,
+        active: Number(branch.active),
+        cashiers: cashiersByBranch.get(Number(branch.id)) || 0,
+        modules: cashierModulesForBranch(configured, branch.id),
+      })),
+    });
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.put('/modules', async (req, res, next) => {
+  try {
+    const incoming = req.body?.modules;
+    if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) {
+      return res.status(400).json({ error: 'Indica los módulos de cada sucursal' });
+    }
+    const branches = await req.tdb.all('SELECT id FROM {s}.branches');
+    const validBranchIds = new Set(branches.map((branch) => String(branch.id)));
+    const unknown = Object.keys(incoming).filter((id) => !validBranchIds.has(String(id)));
+    if (unknown.length) return res.status(400).json({ error: 'Una de las sucursales ya no existe. Recarga la página e inténtalo de nuevo' });
+    // Sólo se guardan sucursales que existen y módulos que el servidor sabe limitar a la sucursal.
+    // Las sucursales que no vienen conservan lo que tenían (o lo predeterminado si nunca se configuraron).
+    const modules = {
+      ...normalizeCashierModuleMap(req.tenant.cashier_modules_json),
+      ...normalizeCashierModuleMap(incoming),
+    };
+    await q('UPDATE tenants SET cashier_modules_json = $1 WHERE id = $2', [JSON.stringify(modules), req.tenant.id]);
+    res.json({ ok: true, modules });
   } catch (e) {
     next(e);
   }

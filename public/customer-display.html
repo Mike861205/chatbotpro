@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex" />
+  <title>Pantalla del cliente</title>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/css/customer-display.css?v=20261217-semaforo1" />
+</head>
+<body>
+  <main class="cd" id="cd" data-phase="idle" aria-live="polite">
+    <header class="cd-top">
+      <div class="cd-brand"><b id="cdBusiness">Bienvenido</b><span id="cdBranch"></span></div>
+      <div class="cd-attend" id="cdAttend" hidden></div>
+      <button type="button" class="cd-full" id="cdFull" title="Pantalla completa">Pantalla completa</button>
+    </header>
+
+    <section class="cd-view" id="cdIdle">
+      <h1>Hola, bienvenido</h1>
+      <p id="cdIdleTip" class="cd-tip"></p>
+    </section>
+
+    <section class="cd-view" id="cdCart" hidden>
+      <div class="cd-items" id="cdItems"></div>
+      <aside class="cd-side">
+        <small>Total a pagar</small>
+        <strong id="cdTotal">$0.00</strong>
+        <div class="cd-pay" id="cdPay" hidden>
+          <div><small>Recibido</small><b id="cdReceived">$0.00</b></div>
+          <div class="cd-change" id="cdChangeBox"><small id="cdChangeLabel">Tu cambio</small><b id="cdChange">$0.00</b></div>
+        </div>
+        <p class="cd-note">Cada producto y cada centavo de tu cuenta se muestra aquí.</p>
+      </aside>
+    </section>
+
+    <section class="cd-view cd-done" id="cdDone" hidden>
+      <svg class="cd-check" viewBox="0 0 52 52" aria-hidden="true"><circle cx="26" cy="26" r="24"/><path d="M15 27l8 8 14-16"/></svg>
+      <h1>¡Gracias por tu compra!</h1>
+      <p class="cd-sub" id="cdDoneSub"></p>
+      <div class="cd-done-grid" id="cdDoneGrid"></div>
+      <p class="cd-tip strong">Pide tu ticket: es tu comprobante.</p>
+    </section>
+  </main>
+  <script src="/static/js/customer-display.js?v=20261217-semaforo1"></script>
+</body>
+</html>

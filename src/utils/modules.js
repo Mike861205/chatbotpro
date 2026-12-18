@@ -3,7 +3,7 @@ const PAID_MODULES = new Set(['empleados']);
 const ALL_MODULES = Object.freeze([
   ['dashboard', 'Dashboard'], ['pedidos', 'Pedidos'], ['clientes', 'Clientes'],
   ['pos', 'Punto de venta'], ['gastos', 'Gastos'], ['ventas', 'Ventas'], ['ventas-productos', 'Ventas por producto'], ['plataformas', 'Plataformas'], ['facturacion', 'Facturacion MX'],
-  ['cfdi', 'CFDI emitidos'], ['cancelaciones', 'Cancelaciones'], ['cortes', 'Cortes'],
+  ['cfdi', 'CFDI emitidos'], ['cancelaciones', 'Cancelaciones'], ['cortes', 'Cortes'], ['semaforo', 'Semáforo de cajas'],
   ['kds', 'Pantallas KDS'], ['productos', 'Productos'], ['insumos', 'Insumos'], ['promociones', 'Promociones'], ['costos', 'Costo de ventas'],
   ['inventarios', 'Inventarios'], ['stock-sucursales', 'Stock por sucursal'],
   ['compras', 'Compras'], ['empleados', 'Productividad'], ['checador', 'Reloj checador'],
@@ -29,4 +29,68 @@ function hasModule(user, moduleKey) {
   return user?.role === 'owner' || normalizeModules(user?.permissions).includes(moduleKey);
 }
 
-module.exports = { MODULES, MODULE_KEYS, PAID_MODULES, normalizeModules, hasModule };
+// Lo que una caja (cajero) ve siempre.
+const CASHIER_BASE_MODULES = Object.freeze(['pos', 'gastos', 'pedidos', 'cortes']);
+
+// Lo que una caja ve mientras el dueño no configure su sucursal (así se comportaba antes
+// de existir esta configuración); el dueño lo puede quitar.
+const CASHIER_DEFAULT_MODULES = Object.freeze(['cancelaciones']);
+
+// Módulos extra que el dueño puede abrir a las cajas de una sucursal. Sólo entran los
+// que el servidor sabe limitar a la sucursal de la caja (consulta filtrada o recortada
+// en su ruta); el resto de los módulos mezcla datos de todas las sucursales y no se
+// ofrece hasta que tenga su propio filtro.
+const CASHIER_GRANTABLE_MODULES = Object.freeze([
+  ['cancelaciones', 'Cancelaciones', 'Cancelaciones, cambios de pago y reimpresiones de su sucursal'],
+  ['dashboard', 'Dashboard', 'Ventas, pedidos y productos más vendidos de su sucursal'],
+  ['ventas', 'Ventas', 'Reporte de ventas, gastos y utilidad de su sucursal'],
+  ['ventas-productos', 'Ventas por producto', 'Qué se vende más en su sucursal'],
+  ['plataformas', 'Plataformas', 'Ventas de Uber, Didi y Rappi de su sucursal'],
+  ['stock-sucursales', 'Stock por sucursal', 'Existencias de su sucursal (solo consulta)'],
+  ['compras', 'Compras', 'Crear órdenes de compra para su sucursal'],
+  ['compras-recibir', 'Recibir compras', 'Recibir en inventario las órdenes de su sucursal (mueve existencias y costos)'],
+  ['checador', 'Reloj checador', 'Distribución de horas del personal de su sucursal (solo consulta)'],
+]);
+const CASHIER_GRANTABLE_KEYS = new Set(CASHIER_GRANTABLE_MODULES.map(([key]) => key));
+// Permisos de caja que afinan un módulo (no son módulos del panel): sólo valen junto con él.
+const CASHIER_SUB_PERMISSIONS = Object.freeze({ 'compras-recibir': 'compras' });
+// Módulos que abren rutas de administración: sólo entran a los routers que se declaran
+// capaces de limitarse a la sucursal de la caja (allowCashierModules).
+const CASHIER_ELEVATED_KEYS = new Set([...CASHIER_GRANTABLE_KEYS].filter((key) => !CASHIER_DEFAULT_MODULES.includes(key) && !CASHIER_SUB_PERMISSIONS[key]));
+
+function normalizeCashierModuleList(raw) {
+  if (!Array.isArray(raw)) return [];
+  const list = [...new Set(raw.map((item) => String(item || '').trim()).filter((item) => CASHIER_GRANTABLE_KEYS.has(item)))];
+  return list.filter((item) => !CASHIER_SUB_PERMISSIONS[item] || list.includes(CASHIER_SUB_PERMISSIONS[item]));
+}
+
+// { "<sucursal>": ["ventas", ...] } -> mismo mapa, sólo con sucursales válidas y módulos permitidos.
+// Una lista vacía se conserva: significa "configurada sin módulos" (distinto de no configurada).
+function normalizeCashierModuleMap(raw) {
+  let value = raw;
+  if (typeof raw === 'string') {
+    try { value = JSON.parse(raw); } catch { value = {}; }
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const out = {};
+  for (const [branchId, list] of Object.entries(value)) {
+    const id = Number(branchId);
+    if (!Number.isInteger(id) || id <= 0) continue;
+    if (!Array.isArray(list)) continue;
+    out[String(id)] = normalizeCashierModuleList(list);
+  }
+  return out;
+}
+
+function cashierModulesForBranch(raw, branchId) {
+  const id = Number(branchId);
+  if (!Number.isInteger(id) || id <= 0) return [];
+  const map = normalizeCashierModuleMap(raw);
+  return Object.prototype.hasOwnProperty.call(map, String(id)) ? map[String(id)] : [...CASHIER_DEFAULT_MODULES];
+}
+
+module.exports = {
+  MODULES, MODULE_KEYS, PAID_MODULES, normalizeModules, hasModule,
+  CASHIER_BASE_MODULES, CASHIER_DEFAULT_MODULES, CASHIER_GRANTABLE_MODULES, CASHIER_GRANTABLE_KEYS, CASHIER_ELEVATED_KEYS, CASHIER_SUB_PERMISSIONS,
+  normalizeCashierModuleList, normalizeCashierModuleMap, cashierModulesForBranch,
+};

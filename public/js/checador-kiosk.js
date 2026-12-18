@@ -19,6 +19,13 @@
   };
   const IDLE_RESET_MS = 20000;
   const DONE_RESET_MS = 6000;
+  const DONE_WARNING_RESET_MS = 10000;   // con advertencias se deja más tiempo para leerlas
+  const PROGRESS_META = {
+    done: ['Jornada completa', 'ok', 'ph-seal-check'],
+    ahead: ['Vas adelantado', 'ok', 'ph-trend-up'],
+    on_track: ['Vas en ritmo', 'info', 'ph-gauge'],
+    behind: ['Vas atrasado', 'warn', 'ph-trend-down'],
+  };
 
   let DEVICE = null;
   let SESSION = null;
@@ -44,6 +51,59 @@
   function formatMinutes(total) {
     const minutes = Math.max(0, Math.round(Number(total) || 0));
     return `${Math.floor(minutes / 60)} h ${pad(minutes % 60)} m`;
+  }
+
+  /** Duración compacta para la barra semanal: 46 h, 12 h 30 m. */
+  function formatHours(total) {
+    const minutes = Math.max(0, Math.round(Number(total) || 0));
+    const rest = minutes % 60;
+    return rest ? `${Math.floor(minutes / 60)} h ${pad(rest)} m` : `${Math.floor(minutes / 60)} h`;
+  }
+
+  function noticeList(notices) {
+    return (notices || []).map((notice) => (
+      `<li class="ck-notice ${esc(notice.tone)}"><i class="ph-bold ${esc(notice.icon || 'ph-info')}"></i><span>${esc(notice.text)}</span></li>`
+    )).join('');
+  }
+
+  /**
+   * Tarjeta «Mi semana»: horas acumuladas contra la jornada semanal del negocio,
+   * con la marca de lo que debería llevar al cierre de hoy y los avisos activos.
+   */
+  function renderWeek(node, state, { notices = state?.notices || [], compact = false } = {}) {
+    const progress = state?.week?.progress;
+    const hasGoal = Boolean(progress?.goal_minutes);
+    if (!hasGoal && !notices.length) {
+      node.hidden = true;
+      node.innerHTML = '';
+      return;
+    }
+    let bar = '';
+    if (hasGoal) {
+      const [label, tone, icon] = PROGRESS_META[progress.status] || PROGRESS_META.on_track;
+      const fill = Math.max(0, Math.min(100, progress.percent));
+      const pace = Math.max(0, Math.min(100, progress.pace_percent));
+      const showPace = pace > 0 && pace < 100 && progress.status !== 'done';
+      const foot = progress.status === 'done'
+        ? `¡Cumpliste tu jornada de ${formatHours(progress.goal_minutes)} esta semana!${progress.extra_minutes ? ` Llevas ${formatHours(progress.extra_minutes)} extra.` : ''}`
+        : [
+          `Te faltan <b>${formatHours(progress.remaining_minutes)}</b>`,
+          progress.days_left ? `≈ ${formatHours(progress.needed_per_day_minutes)} por día` : '',
+          showPace ? `hoy deberías llevar ${formatHours(progress.pace_minutes)}` : '',
+        ].filter(Boolean).join(' · ');
+      bar = `<div class="ck-week-head">
+          <span><i class="ph-bold ph-chart-bar-horizontal"></i> Mi semana</span>
+          <span class="ck-week-tag ${tone}"><i class="ph-bold ${icon}"></i> ${label}</span>
+        </div>
+        <div class="ck-week-value"><b>${formatHours(progress.worked_minutes)}</b> de ${formatHours(progress.goal_minutes)} <em>${Math.round(progress.percent)}%</em></div>
+        <div class="ck-week-track ${tone}" style="--ck-fill:${fill}%;--ck-pace:${pace}%" role="progressbar"
+          aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(fill)}" aria-label="Avance de la jornada semanal">
+          <span class="ck-week-fill"></span>${showPace ? '<span class="ck-week-pace"></span>' : ''}
+        </div>
+        ${compact ? '' : `<p class="ck-week-foot">${foot}</p>`}`;
+    }
+    node.innerHTML = `${bar}${notices.length ? `<ul class="ck-notices">${noticeList(notices)}</ul>` : ''}`;
+    node.hidden = false;
   }
 
   function formatClock(date) {
@@ -227,10 +287,23 @@
       const meta = PUNCH_LABELS[last.type] || PUNCH_LABELS.in;
       chips.push(`<span class="ck-chip"><i class="ph-bold ${meta.icon}"></i> Último: ${meta.label} ${formatClock(new Date(last.at))}</span>`);
     }
+    if (STATE.schedule_today) {
+      chips.push(`<span class="ck-chip"><i class="ph-bold ph-calendar-dots"></i> Horario: ${esc(STATE.schedule_today.start)} – ${esc(STATE.schedule_today.end)}</span>`);
+    }
     $('#ckStatusStrip').innerHTML = chips.join('');
+    renderWeek($('#ckWeek'), STATE);
 
     const actions = $('#ckActions');
-    actions.innerHTML = STATE.available.map((type, index) => {
+    if (!STATE.available.length) {
+      // Regla fija: una entrada y una salida por día. Con la jornada cerrada no hay más movimientos.
+      const entry = STATE.day_entry_at ? formatClock(new Date(STATE.day_entry_at)) : '—';
+      const exit = STATE.day_exit_at ? formatClock(new Date(STATE.day_exit_at)) : '—';
+      actions.innerHTML = `<div class="ck-day-closed">
+        <i class="ph-fill ph-seal-check"></i>
+        <div><b>Tu jornada de hoy ya está registrada</b>
+        <span>Entrada ${entry} · Salida ${exit}. Podrás volver a checar en tu siguiente jornada.</span></div>
+      </div>`;
+    } else actions.innerHTML = STATE.available.map((type, index) => {
       const meta = PUNCH_LABELS[type] || PUNCH_LABELS.in;
       return `<button type="button" class="ck-action ck-action-${meta.tone} ${index === 0 ? 'primary' : ''}" data-punch="${type}">
         <i class="ph-fill ${meta.icon}"></i><span>${meta.label}</span>
@@ -294,9 +367,61 @@
   }
 
   /* ─────────── Escáner de credenciales QR ─────────── */
+  /* ─────────── Lector de QR por cámara ─────────── */
+  // jsQR es el respaldo por software para navegadores sin BarcodeDetector (Edge/Chrome en Windows y Linux).
+  const JSQR_SRC = '/static/js/vendor/jsQR.js?v=1.4.0';
+  let jsQrPromise = null;
+
+  function loadJsQr() {
+    if (window.jsQR) return Promise.resolve(window.jsQR);
+    if (!jsQrPromise) {
+      jsQrPromise = new Promise((resolve) => {
+        const script = document.createElement('script');
+        script.src = JSQR_SRC;
+        script.onload = () => resolve(window.jsQR || null);
+        script.onerror = () => { jsQrPromise = null; resolve(null); };
+        document.head.appendChild(script);
+      });
+    }
+    return jsQrPromise;
+  }
+
+  /** Devuelve una función que lee el QR del cuadro actual del video, o null si no hay lector disponible. */
+  async function createQrReader() {
+    if ('BarcodeDetector' in window) {
+      try {
+        // eslint-disable-next-line no-undef
+        const formats = await BarcodeDetector.getSupportedFormats?.();
+        if (!formats || formats.includes('qr_code')) {
+          // eslint-disable-next-line no-undef
+          const detector = new BarcodeDetector({ formats: ['qr_code'] });
+          return async (video) => String((await detector.detect(video))[0]?.rawValue || '');
+        }
+      } catch {}
+    }
+    const jsQR = await loadJsQr();
+    if (!jsQR) return null;
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    return async (video) => {
+      const width = video.videoWidth;
+      const height = video.videoHeight;
+      if (!width || !height) return '';
+      // Se reduce el cuadro para leer rápido incluso en equipos modestos.
+      const scale = Math.min(1, 720 / Math.max(width, height));
+      canvas.width = Math.round(width * scale);
+      canvas.height = Math.round(height * scale);
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const frame = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      // attemptBoth: también lee QR mostrados en pantallas con modo oscuro.
+      return String(jsQR(frame.data, frame.width, frame.height, { inversionAttempts: 'attemptBoth' })?.data || '');
+    };
+  }
+
   async function startScanner() {
     if (scannerStream || !navigator.mediaDevices?.getUserMedia) return;
-    if (!('BarcodeDetector' in window)) {
+    const readQr = await createQrReader();
+    if (!readQr) {
       $('#ckScannerHint').textContent = 'Este navegador no puede leer el QR con la cámara: usa un lector o captura el código.';
       return;
     }
@@ -305,18 +430,18 @@
       const video = $('#ckScannerVideo');
       video.srcObject = scannerStream;
       await video.play().catch(() => {});
-      // eslint-disable-next-line no-undef
-      const detector = new BarcodeDetector({ formats: ['qr_code'] });
+      $('#ckScannerHint').textContent = 'Acerca tu credencial o el QR de tu celular a la cámara';
+      let reading = false;
       scannerLoop = setInterval(async () => {
-        if (busy || !scannerStream) return;
+        if (busy || reading || !scannerStream) return;
+        reading = true;
         try {
-          const codes = await detector.detect(video);
-          if (codes.length) {
-            const value = String(codes[0].rawValue || '').trim();
-            if (value) { vibrate(30); await identify({ method: 'qr', qr: value }); }
-          }
-        } catch {}
-      }, 450);
+          const value = (await readQr(video)).trim();
+          if (value) { vibrate(30); await identify({ method: 'qr', qr: value }); }
+        } catch {} finally {
+          reading = false;
+        }
+      }, 350);
     } catch {
       $('#ckScannerHint').textContent = 'Sin acceso a la cámara: usa un lector físico o captura el código del gafete.';
     }
@@ -453,8 +578,11 @@
       extras.push(`a ${data.punch.distance_m} m del punto autorizado`);
     }
     $('#ckDoneMeta').textContent = extras.join(' · ');
+    const notices = data.state.notices || [];
+    renderWeek($('#ckDoneWeek'), data.state, { notices, compact: true });
     showStage('done');
-    setTimeout(() => resetToIdentify(), DONE_RESET_MS);
+    const warned = notices.some((notice) => notice.tone !== 'info');
+    setTimeout(() => resetToIdentify(), warned ? DONE_WARNING_RESET_MS : DONE_RESET_MS);
   }
 
   /* ─────────── Arranque ─────────── */

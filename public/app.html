@@ -11,9 +11,10 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/fill/style.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/duotone/style.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="/static/css/styles.css?v=20261216-rb-resale2" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261217-cashier-modules2" />
   <link rel="stylesheet" href="/static/css/sar.css?v=20260929-tabs-1" />
-  <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261204-1" />
+  <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261217-goals" />
+  <link rel="stylesheet" href="/static/css/cash-semaphore.css?v=20261217-semaforo1" />
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="icon" type="image/png" href="/static/chatbotpro100.png" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
@@ -58,6 +59,7 @@
         <a href="#cfdi" data-view="cfdi" data-mexico-only="true" data-color="cyan"><span class="nav-ic"><i class="ph-duotone ph-files"></i></span><span>CFDI emitidos</span></a>
         <a href="#cancelaciones" data-view="cancelaciones" data-color="rose"><span class="nav-ic"><i class="ph-duotone ph-file-magnifying-glass"></i></span><span>Cancelaciones</span></a>
         <a href="#cortes" data-view="cortes" data-color="emerald"><span class="nav-ic"><i class="ph-duotone ph-safe"></i></span><span>Cortes</span></a>
+        <a href="#semaforo" data-view="semaforo" data-color="rose"><span class="nav-ic"><i class="ph-duotone ph-traffic-signal"></i></span><span>Semáforo de cajas</span></a>
         <div class="nav-label nav-label-operacion"><i class="ph-fill ph-monitor-play"></i> Operación</div>
         <a href="#kds" data-view="kds" data-color="orange" data-business-feature="restaurant"><span class="nav-ic"><i class="ph-duotone ph-monitor-play"></i></span><span>Pantallas KDS</span></a>
         <a href="/notificaciones" target="_blank" data-color="violet" style="color:#a78bfa"><span class="nav-ic"><i class="ph-duotone ph-broadcast"></i></span><span>Pedidos en vivo</span> <span style="font-size:9px;background:#6c47ff;color:#fff;padding:2px 6px;border-radius:10px;margin-left:auto">PWA</span></a>
@@ -133,7 +135,7 @@
             <span class="dash-scope-pill" id="dashboardScopePill"><i class="ph-bold ph-storefront"></i> Todas las sucursales</span>
           </div>
           <div class="dash-toolbar-right">
-            <div class="dash-branch-select-wrap" id="dashboardBranchWrap">
+            <div class="dash-branch-select-wrap cashier-hidden" id="dashboardBranchWrap">
               <i class="ph-bold ph-storefront"></i>
               <select id="dashboardBranchFilter" aria-label="Filtrar dashboard por sucursal">
                 <option value="all">Todas las sucursales (General)</option>
@@ -235,7 +237,7 @@
         </div>
 
         <div class="dash-insights-grid" id="dashboardInsightsGrid" hidden>
-          <div class="card dash-insight-card" id="dashboardBranchesCard" hidden>
+          <div class="card dash-insight-card cashier-hidden" id="dashboardBranchesCard" hidden>
             <div class="dash-card-head">
               <div>
                 <h3><i class="ph-bold ph-buildings"></i> Ventas por sucursal</h3>
@@ -472,7 +474,7 @@
         </div>
 
         <div class="card sales-report-filters">
-          <div class="field sales-report-branch-field">
+          <div class="field sales-report-branch-field cashier-hidden">
             <label for="salesBranchFilter">Sucursal</label>
             <select id="salesBranchFilter"><option value="all">Todas las sucursales</option></select>
           </div>
@@ -580,7 +582,7 @@
               <div class="field"><label for="sbpEndDate">Hasta</label><input type="date" id="sbpEndDate" /></div>
               <button type="button" class="btn btn-primary" id="sbpApplyRangeBtn"><i class="ph-bold ph-funnel"></i> Aplicar</button>
             </div>
-            <div class="field sbp-filter-field">
+            <div class="field sbp-filter-field cashier-hidden">
               <label for="sbpBranchFilter">Sucursal</label>
               <select id="sbpBranchFilter"><option value="all">Todas las sucursales (General)</option></select>
             </div>
@@ -634,6 +636,51 @@
         </div>
       </section>
 
+      <!-- ──────── Semáforo de cajas ──────── -->
+      <section class="section" id="view-semaforo">
+        <div class="sem-hero">
+          <div>
+            <span class="sem-kicker"><i class="ph-bold ph-traffic-signal"></i> Control de efectivo</span>
+            <h2>Semáforo de cajas</h2>
+            <p>Compara cada caja contra su propio historial y contra otras sucursales: formas de pago, cancelaciones, cambios de pago y diferencias de corte. Es una señal para revisar a tiempo, no una acusación.</p>
+          </div>
+          <div class="sem-hero-actions">
+            <button type="button" class="btn btn-ghost" id="semConfigBtn" data-owner-only><i class="ph-bold ph-sliders-horizontal"></i> Configurar</button>
+            <button type="button" class="btn btn-primary" id="semRefreshBtn"><i class="ph-bold ph-arrows-clockwise"></i> Actualizar</button>
+          </div>
+        </div>
+
+        <div class="card sem-toolbar">
+          <div class="sem-toolbar-row">
+            <div class="segmented" id="semPeriodFilter" aria-label="Periodo del semáforo">
+              <button type="button" class="on" data-sem-period="today">Hoy</button>
+              <button type="button" data-sem-period="yesterday">Ayer</button>
+              <button type="button" data-sem-period="7d">7 días</button>
+              <button type="button" data-sem-period="30d">30 días</button>
+              <button type="button" data-sem-period="month">Mes</button>
+              <button type="button" data-sem-period="custom">Rango</button>
+            </div>
+            <div class="sem-custom-dates" id="semCustomDates" hidden>
+              <div class="field"><label for="semStartDate">Desde</label><input type="date" id="semStartDate" /></div>
+              <div class="field"><label for="semEndDate">Hasta</label><input type="date" id="semEndDate" /></div>
+              <button type="button" class="btn btn-primary" id="semApplyRangeBtn"><i class="ph-bold ph-funnel"></i> Aplicar</button>
+            </div>
+            <div class="field sem-filter-field">
+              <label for="semBranchFilter">Sucursal</label>
+              <select id="semBranchFilter"><option value="all">Todas las sucursales</option></select>
+            </div>
+            <div class="segmented sem-view-toggle" id="semViewToggle" aria-label="Tipo de vista">
+              <button type="button" class="on" data-sem-view="cards"><i class="ph-bold ph-squares-four"></i> Tarjetas</button>
+              <button type="button" data-sem-view="matrix"><i class="ph-bold ph-table"></i> Matriz</button>
+            </div>
+          </div>
+          <div class="sem-toolbar-foot" id="semScopeLine"></div>
+        </div>
+
+        <div class="sem-summary" id="semSummary"></div>
+        <div id="semBody"></div>
+      </section>
+
       <!-- ──────── Plataformas (Uber Eats · Didi Food · Rappi) ──────── -->
       <section class="section" id="view-plataformas">
         <div class="plat-hero">
@@ -662,7 +709,7 @@
               <input type="date" id="platEndDate" aria-label="Fecha final" />
               <button type="button" class="btn btn-ghost btn-sm" id="platApplyRangeBtn"><i class="ph-bold ph-funnel"></i> Aplicar</button>
             </div>
-            <div class="field plat-select-field">
+            <div class="field plat-select-field cashier-hidden">
               <label for="platBranchFilter">Sucursal</label>
               <select id="platBranchFilter"><option value="all">Todas las sucursales (General)</option></select>
             </div>
@@ -1149,12 +1196,12 @@
         <div class="branch-stock-summary" id="branchStockSummary"></div>
         <div class="card branch-stock-toolbar">
           <div class="inv-search-wrap"><i class="ph-bold ph-magnifying-glass"></i><input id="branchStockSearch" placeholder="Buscar producto…" /></div>
-          <div class="field"><label>Sucursal</label><select id="branchStockBranch"><option value="all">Todas las sucursales</option></select></div>
+          <div class="field cashier-hidden"><label>Sucursal</label><select id="branchStockBranch"><option value="all">Todas las sucursales</option></select></div>
           <div class="field"><label>Tipo</label><select id="branchStockType"><option value="all">Todos</option><option value="supply">Solo insumos</option><option value="product">Solo productos</option></select></div>
           <div class="field"><label>Categoría</label><select id="branchStockCategory"><option value="all">Todas</option></select></div>
           <div class="field branch-stock-page-size"><label>Productos por página</label><select id="branchStockPageSize"><option value="10">10</option><option value="20">20</option><option value="50">50</option><option value="100">100</option></select></div>
           <label class="purchase-active-check"><input type="checkbox" id="branchStockOnlyAvailable" /> Sólo con existencia</label>
-          <button class="btn btn-ghost" id="branchStockAuditBtn" type="button"><i class="ph-bold ph-shield-check"></i> Auditoría</button>
+          <button class="btn btn-ghost cashier-hidden" id="branchStockAuditBtn" type="button"><i class="ph-bold ph-shield-check"></i> Auditoría</button>
         </div>
         <div class="card branch-stock-results"><div class="table-wrap" id="branchStockMatrix"></div><div class="branch-stock-pager" id="branchStockPager"><span id="branchStockRange">0 productos</span><div><button class="btn btn-ghost btn-sm" id="branchStockPrev" type="button" aria-label="Página anterior"><i class="ph-bold ph-caret-left"></i> Anterior</button><strong id="branchStockPageInfo">1 / 1</strong><button class="btn btn-ghost btn-sm" id="branchStockNext" type="button" aria-label="Página siguiente">Siguiente <i class="ph-bold ph-caret-right"></i></button></div></div></div>
       </section>
@@ -1489,9 +1536,18 @@
                   <input type="number" id="chkStdDaily" min="1" max="24" step="0.5" />
                   <div class="hint">Base para convertir el sueldo a tarifa por hora.</div>
                 </div>
-                <div class="field">
-                  <label><i class="ph-bold ph-calendar"></i> Jornada semanal (horas)</label>
-                  <input type="number" id="chkStdWeekly" min="1" max="168" step="1" />
+                <div class="chk-span chk-goal-box">
+                  <div class="chk-goal-head">
+                    <i class="ph-bold ph-flag-checkered"></i>
+                    <div><b>Jornada por periodo (horas)</b>
+                    <span>Al filtrar la asistencia por semana, quincena o mes se compara contra esta jornada: lo que la rebase es <b>extra</b> y lo que no llegue queda <b>por completar</b>. Un día o un rango libre usan la parte proporcional.</span></div>
+                  </div>
+                  <div class="chk-goal-grid">
+                    <div class="field"><label>Semana</label><input type="number" id="chkStdWeekly" min="1" max="168" step="0.5" data-goal-factor="1" /></div>
+                    <div class="field"><label>Quincena</label><input type="number" id="chkGoalBiweekly" min="1" max="372" step="0.5" data-goal-factor="2" /></div>
+                    <div class="field"><label>Mes</label><input type="number" id="chkGoalMonthly" min="1" max="744" step="0.5" data-goal-factor="4" /></div>
+                  </div>
+                  <label class="chk-goal-link"><input type="checkbox" id="chkGoalLinked" /> Mantener la proporción (quincena = 2 semanas, mes = 4 semanas). Ej. quincena 92 h → semana 46 h · mes 100 h → semana 25 h.</label>
                 </div>
                 <div class="field">
                   <label><i class="ph-bold ph-timer"></i> Tolerancia de entrada (min)</label>
@@ -1582,6 +1638,24 @@
                 <div class="toggle-row chk-span">
                   <div class="t-info"><i class="ph-bold ph-door-open"></i><div><b>Pagar turnos sin salida registrada</b><span>Si se apaga, un turno sin salida no acumula horas</span></div></div>
                   <label class="switch"><input type="checkbox" id="chkOpenShiftPay" /><span class="track"></span></label>
+                </div>
+                <h4 class="chk-subhead chk-span chk-rules-section"><i class="ph-bold ph-user-focus"></i> Lo que ve el empleado al checar</h4>
+                <div class="toggle-row chk-span">
+                  <div class="t-info"><i class="ph-bold ph-chart-bar-horizontal"></i><div><b>Mostrar su avance semanal</b><span>Barra de horas acumuladas contra la jornada semanal, en el checador y en la caja</span></div></div>
+                  <label class="switch"><input type="checkbox" id="chkShowProgress" /><span class="track"></span></label>
+                </div>
+                <div class="toggle-row chk-span">
+                  <div class="t-info"><i class="ph-bold ph-alarm"></i><div><b>Advertencias de entrada</b><span>Recordatorio de su hora de entrada, aviso de «vas tarde» y conteo de retardos</span></div></div>
+                  <label class="switch"><input type="checkbox" id="chkWarnLate" /><span class="track"></span></label>
+                </div>
+                <div class="toggle-row chk-span">
+                  <div class="t-info"><i class="ph-bold ph-sign-out"></i><div><b>Advertencias de salida</b><span>Recordatorio de su hora de salida y conteo de salidas anticipadas</span></div></div>
+                  <label class="switch"><input type="checkbox" id="chkWarnEarly" /><span class="track"></span></label>
+                </div>
+                <div class="field chk-span">
+                  <label><i class="ph-bold ph-note-pencil"></i> Nota que acompaña a las advertencias (opcional)</label>
+                  <input type="text" id="chkWarningNote" maxlength="160" placeholder="Ej. Recuerda: 3 retardos equivalen a 1 falta" />
+                  <div class="hint">Se muestra al empleado sólo cuando tiene retardos o salidas anticipadas.</div>
                 </div>
               </form>
             </div>
@@ -2537,6 +2611,34 @@
                   <div class="cfg-savebar-actions">
                     <button class="btn btn-ghost cfg-discard" type="button" data-cfg-discard>Descartar</button>
                     <button class="btn btn-primary" type="submit"><i class="ph-bold ph-floppy-disk"></i> Guardar tarjetas visibles</button>
+                  </div>
+                </div>
+              </form>
+            </div>
+            <div class="card" data-owner-only>
+              <div class="cfg-card-head">
+                <div>
+                  <h3><i class="ph-bold ph-storefront"></i> Módulos visibles en las cajas</h3>
+                  <p>Elige qué módulos verán las cajas de cada sucursal. Cada caja solo ve la información de su propia sucursal.</p>
+                </div>
+              </div>
+              <form id="cashierModulesForm" data-cfg-tabs="pos" data-cfg-track="pos">
+                <input type="hidden" id="cashierModulesDraft" />
+                <div class="cfg-fields">
+                  <div class="field">
+                    <label for="cashierModulesBranch"><i class="ph-bold ph-storefront"></i> Sucursal de la caja</label>
+                    <select id="cashierModulesBranch" data-cfg-skip></select>
+                  </div>
+                </div>
+                <p class="cashier-modules-base" id="cashierModulesBase"></p>
+                <div class="module-permission-grid" id="cashierModulesGrid"></div>
+                <p class="cashier-modules-note" id="cashierModulesNote"></p>
+                <div class="cfg-savebar">
+                  <p class="cfg-savebar-state"><i class="ph-bold ph-info"></i><span><b class="cfg-dirty-label">Tienes cambios sin guardar.</b> <span class="cfg-savebar-what">Este botón guarda los módulos de las cajas de todas las sucursales.</span></span></p>
+                  <div class="cfg-savebar-actions">
+                    <button class="btn btn-ghost" type="button" id="cashierModulesCopyAll" title="Usa esta misma selección en todas las sucursales"><i class="ph-bold ph-copy"></i> Copiar a todas las sucursales</button>
+                    <button class="btn btn-ghost cfg-discard" type="button" data-cfg-discard>Descartar</button>
+                    <button class="btn btn-primary" type="submit"><i class="ph-bold ph-floppy-disk"></i> Guardar módulos de las cajas</button>
                   </div>
                 </div>
               </form>
@@ -5211,11 +5313,13 @@
   </div>
 
   <div class="modal-bg" id="chkBadgeModal" role="dialog" aria-modal="true">
-    <div class="modal" style="max-width:420px">
+    <div class="modal" style="max-width:480px">
       <h3><i class="ph-bold ph-identification-badge"></i> Gafete del empleado</h3>
       <div class="chk-badge" id="chkBadgeBody"></div>
-      <div class="modal-actions">
+      <div class="modal-actions chk-badge-actions">
         <button type="button" class="btn btn-ghost" id="chkBadgeRotate"><i class="ph-bold ph-arrows-clockwise"></i> Renovar código</button>
+        <button type="button" class="btn btn-ghost" id="chkBadgeShare" hidden><i class="ph-bold ph-share-network"></i> Compartir</button>
+        <button type="button" class="btn btn-ghost" id="chkBadgeDownload"><i class="ph-bold ph-download-simple"></i> Descargar imagen</button>
         <button type="button" class="btn btn-primary" id="chkBadgePrint"><i class="ph-bold ph-printer"></i> Imprimir</button>
       </div>
     </div>
@@ -5236,8 +5340,6 @@
           <select id="chkPunchType">
             <option value="in">Entrada</option>
             <option value="out">Salida</option>
-            <option value="break_start">Inicio de comida</option>
-            <option value="break_end">Fin de comida</option>
           </select>
         </div>
         <div class="field"><label><i class="ph-bold ph-note"></i> Motivo / nota</label><input type="text" id="chkPunchNotes" maxlength="200" placeholder="Olvidó checar, falla del equipo…" /></div>
@@ -5409,16 +5511,93 @@
     </div>
   </div>
 
+  <!-- ════════ Semáforo de cajas: detalle y configuración ════════ -->
+  <div class="modal-bg" id="semDetailModal" role="dialog" aria-modal="true" aria-labelledby="semDetailTitle" hidden>
+    <div class="modal sem-detail-modal">
+      <button type="button" class="modal-close" id="semDetailClose" aria-label="Cerrar"><i class="ph-bold ph-x"></i></button>
+      <div id="semDetailBody"></div>
+    </div>
+  </div>
+
+  <div class="modal-bg" id="semConfigModal" role="dialog" aria-modal="true" aria-labelledby="semConfigTitle" hidden>
+    <div class="modal sem-config-modal">
+      <h3 id="semConfigTitle"><i class="ph-bold ph-sliders-horizontal"></i> Configurar el semáforo</h3>
+      <form id="semConfigForm" novalidate>
+        <div class="sem-config-grid">
+          <div class="field">
+            <label for="semCfgCompare">Comparar cada caja contra</label>
+            <select id="semCfgCompare">
+              <option value="both">Su historial y otras sucursales</option>
+              <option value="self">Sólo su propio historial</option>
+              <option value="branches">Sólo otras sucursales</option>
+            </select>
+            <div class="hint">Con una sola sucursal, "otras sucursales" usa a las demás cajas de la misma sucursal.</div>
+          </div>
+          <div class="field">
+            <label for="semCfgBaseline">Historial de la misma caja</label>
+            <select id="semCfgBaseline">
+              <option value="rolling">Promedio de los días anteriores</option>
+              <option value="previous">Periodo anterior equivalente (hoy vs ayer, semana vs semana)</option>
+              <option value="weekday">Mismo día de la semana (sólo al ver un día)</option>
+            </select>
+          </div>
+          <div class="field" id="semCfgDaysField">
+            <label for="semCfgDays">Días de historial</label>
+            <input type="number" id="semCfgDays" min="7" max="90" step="1" inputmode="numeric" />
+            <div class="hint">Entre 7 y 90 días antes del periodo que estás viendo.</div>
+          </div>
+          <div class="field">
+            <label>Sensibilidad</label>
+            <div class="segmented" id="semCfgSensitivity">
+              <button type="button" data-sem-sens="low">Baja</button>
+              <button type="button" data-sem-sens="normal">Normal</button>
+              <button type="button" data-sem-sens="high">Alta</button>
+            </div>
+            <div class="hint">Alta marca desviaciones más pequeñas; baja sólo las muy claras.</div>
+          </div>
+          <div class="field">
+            <label for="semCfgMinTickets">Tickets mínimos para evaluar</label>
+            <input type="number" id="semCfgMinTickets" min="5" max="200" step="1" inputmode="numeric" />
+            <div class="hint">Con menos ventas la caja aparece en gris para no dar falsas alarmas.</div>
+          </div>
+          <div class="field">
+            <label for="semCfgTolerance">Faltante tolerado en el corte</label>
+            <input type="number" id="semCfgTolerance" min="0" max="10000" step="0.01" inputmode="decimal" />
+            <div class="hint">Un corte con faltante mayor a esta cantidad cuenta como "con faltante" y rompe la racha del cajero.</div>
+          </div>
+        </div>
+
+        <div class="sem-config-section">
+          <h4><i class="ph-bold ph-chat-teardrop-text"></i> Mensajes para el cajero</h4>
+          <p class="hint" style="margin:0 0 12px">Mensajes honestos y con datos reales: el cajero sabe qué se mide y cómo va. Se pueden apagar uno por uno.</p>
+          <label class="sem-switch"><input type="checkbox" id="semNudgeEnabled" /><span class="sem-switch-ui"></span><span><b>Activar mensajes en la caja</b><small>Interruptor general de todo lo de abajo</small></span></label>
+          <label class="sem-switch"><input type="checkbox" id="semNudgeGreeting" /><span class="sem-switch-ui"></span><span><b>Saludo con nombre y racha</b><small>"Hola, Ana. Llevas 9 cortes seguidos sin faltante"</small></span></label>
+          <label class="sem-switch"><input type="checkbox" id="semNudgeSaleConfirm" /><span class="sem-switch-ui"></span><span><b>Confirmación en cada cobro</b><small>Venta, hora, cambio en letra grande y el nombre de quien cobra</small></span></label>
+          <label class="sem-switch"><input type="checkbox" id="semNudgeMirror" /><span class="sem-switch-ui"></span><span><b>Espejo personal</b><small>Su semana frente al promedio de otras cajas (nunca el dato de una persona)</small></span></label>
+          <label class="sem-switch"><input type="checkbox" id="semNudgeTransparency" /><span class="sem-switch-ui"></span><span><b>"Qué se mide en tu caja"</b><small>Transparencia: el cajero ve la lista de lo que se revisa</small></span></label>
+          <label class="sem-switch"><input type="checkbox" id="semNudgeCustomerScreen" /><span class="sem-switch-ui"></span><span><b>Pantalla del cliente</b><small>Segunda pantalla donde el cliente ve el total, lo que pagó y su cambio</small></span></label>
+        </div>
+
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" id="semConfigCancel">Cancelar</button>
+          <button type="submit" class="btn btn-primary" id="semConfigSave"><i class="ph-bold ph-floppy-disk"></i> Guardar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <script src="/socket.io/socket.io.js"></script>
   <script src="/static/vendor/qz-tray.js?v=2.3.0"></script>
   <script src="/static/js/whatsapp.js?v=20261009-whatsapp-inbox-app"></script>
   <script src="/static/js/whatsapp-bot.js?v=20261101-activity-inbox-1"></script>
-  <script src="/static/js/app.js?v=20261216-print-inpage"></script>
+  <script src="/static/js/app.js?v=20261217-pos-quick-expense"></script>
   <script src="/static/js/insumos.js?v=20261216-rb-ai"></script>
   <script src="/static/js/recipe-bulk.js?v=20261216-rb-resale2"></script>
   <script src="/static/js/sales-products.js?v=20261214-ventas-productos"></script>
   <script src="/static/js/platforms.js?v=20261215-platforms"></script>
   <script src="/static/js/sar.js?v=20260929-tabs-1"></script>
-  <script src="/static/js/checador.js?v=20261204-identity"></script>
+  <script src="/static/js/checador.js?v=20261217-goals"></script>
+  <script src="/static/js/cash-semaphore.js?v=20261217-semaforo1"></script>
+  <script src="/static/js/cashier-nudges.js?v=20261217-semaforo1"></script>
 </body>
 </html>

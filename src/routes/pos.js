@@ -2760,6 +2760,10 @@ const AUDIT_CATEGORIES = {
 router.get('/audit-log', async (req, res, next) => {
   try {
     const isCashier = req.user?.role === 'cashier';
+    // Cancelaciones es opcional para las cajas: el dueño puede quitarla por sucursal.
+    if (isCashier && !(req.user.cashierModules || []).includes('cancelaciones')) {
+      return res.status(403).json({ error: 'No tienes permiso para acceder a este modulo' });
+    }
     const requestedPage = Math.max(1, Number(req.query.page) || 1);
     const requestedPageSize = Number(req.query.pageSize) || 10;
     const pageSize = [10, 20, 50].includes(requestedPageSize) ? requestedPageSize : 10;

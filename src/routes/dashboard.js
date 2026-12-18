@@ -1,10 +1,11 @@
 const express = require('express');
-const { requireAuth, requireOwner, requireModules } = require('../middleware/auth');
+const { requireAuth, requireOwner, requireModules, allowCashierModules } = require('../middleware/auth');
 const { branchCapacity } = require('../utils/branchLimit');
 const { localDayRange } = require('../utils/queryDates');
 
 const router = express.Router();
 router.use(requireAuth);
+router.use(allowCashierModules('dashboard'));
 router.use(requireModules('dashboard'));
 router.use(requireOwner);
 
@@ -176,7 +177,12 @@ router.get('/stats', async (req, res, next) => {
     res.set('Cache-Control', 'no-store');
     const t = req.tdb;
     const period = normalizePeriod(String(req.query.period || 'day'));
-    const branchFilter = parseDashboardBranch(req.query.branch);
+    // Una caja sólo ve su sucursal: el filtro lo fija el servidor, no la pantalla.
+    const cashierBranchId = req.user.role === 'cashier' ? Number(req.user.branchId || 0) : 0;
+    if (req.user.role === 'cashier' && !cashierBranchId) {
+      return res.status(403).json({ error: 'Tu caja no tiene una sucursal asignada' });
+    }
+    const branchFilter = parseDashboardBranch(cashierBranchId ? String(cashierBranchId) : req.query.branch);
     const template = PERIOD_META[period];
     const whereSql = template.whereSql.replaceAll(TZ, req.timezone);
     const seriesSql = template.seriesSql
@@ -305,8 +311,13 @@ router.get('/stats', async (req, res, next) => {
       .sort((a, b) => (b.qty - a.qty) || (b.revenue - a.revenue))
       .slice(0, 5);
 
-    const totalGlobalBranchesSales = branchBreakdownRows.reduce((s, r) => s + Number(r.sales || 0), 0);
-    const branchComparison = branchBreakdownRows.map((row) => ({
+    // El comparativo y la lista de sucursales no se arman con el filtro: a una caja se le recortan.
+    const visibleBreakdownRows = cashierBranchId
+      ? branchBreakdownRows.filter((row) => Number(row.branch_id || 0) === cashierBranchId)
+      : branchBreakdownRows;
+    const visibleBranches = cashierBranchId ? branches.filter((b) => Number(b.id) === cashierBranchId) : branches;
+    const totalGlobalBranchesSales = visibleBreakdownRows.reduce((s, r) => s + Number(r.sales || 0), 0);
+    const branchComparison = visibleBreakdownRows.map((row) => ({
       branchId: Number(row.branch_id || 0),
       branchName: row.branch_name || 'Sin sucursal',
       orders: Number(row.orders || 0),
@@ -334,7 +345,7 @@ router.get('/stats', async (req, res, next) => {
       topProducts,
       paymentMix,
       branchComparison,
-      branches: branches.map((b) => ({ id: Number(b.id), name: b.name, active: Number(b.active) })),
+      branches: visibleBranches.map((b) => ({ id: Number(b.id), name: b.name, active: Number(b.active) })),
       scope: {
         branch: branchFilter.key,
         branchName: selectedBranchName,
@@ -347,7 +358,8 @@ router.get('/stats', async (req, res, next) => {
         chartTitle: template.chartTitle,
         topTitle: template.topTitle,
       },
-      subscription: {
+      // El plan y el cobro del negocio no son de una caja.
+      subscription: cashierBranchId ? null : {
         active: Boolean(req.tenant.customer_since),
         planName: req.tenant.plan_name || 'starter',
         billingStatus: req.tenant.billing_status || 'active',

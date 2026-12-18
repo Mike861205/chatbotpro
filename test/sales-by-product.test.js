@@ -28,7 +28,8 @@ test('endpoint /api/sales/by-product inicia por defecto en ventas del día y sop
   assert.match(salesRoute, /router\.get\('\/by-product'/);
   assert.match(salesRoute, /String\(query\.period \|\| 'day'\)/);
   assert.match(salesRoute, /\['day', 'week', 'month', 'custom'\]\.includes\(rawPeriod\)/);
-  assert.match(salesRoute, /branchSql\(req\.query\.branch, params\)/);
+  // la sucursal sale de scopedBranch: el filtro de la pantalla para dueño/personal, la sucursal propia para una caja
+  assert.match(salesRoute, /branchSql\(scopedBranch\(req\), params\)/);
   assert.match(salesRoute, /branchTotals/);
   assert.match(salesRoute, /grossProfit/);
   assert.match(salesRoute, /salesSharePercent/);

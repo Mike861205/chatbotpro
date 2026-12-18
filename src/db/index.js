@@ -343,6 +343,10 @@ async function initMaster(options = {}) {
       AND billing_status <> 'suspended'
   `);
   await q(`ALTER TABLE tenants ADD COLUMN IF NOT EXISTS hidden_modules_json TEXT NOT NULL DEFAULT '[]'`);
+  // Módulos extra que ve cada caja, por sucursal: { "<sucursal>": ["ventas", ...] }.
+  // Vive en la tabla maestra (como hidden_modules_json) para que viaje con la sesión
+  // sin consultar el esquema del negocio, y fuera de las funciones que migran tenants.
+  await q(`ALTER TABLE tenants ADD COLUMN IF NOT EXISTS cashier_modules_json TEXT NOT NULL DEFAULT '{}'`);
   await q(`ALTER TABLE tenants ADD COLUMN IF NOT EXISTS reseller_id INTEGER REFERENCES resellers(id) ON DELETE SET NULL`);
   await q(`ALTER TABLE tenants ADD COLUMN IF NOT EXISTS phone_country TEXT DEFAULT ''`);
   await q(`ALTER TABLE tenants ADD COLUMN IF NOT EXISTS business_type TEXT NOT NULL DEFAULT 'restaurant'`);
