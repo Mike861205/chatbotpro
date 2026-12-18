@@ -4063,6 +4063,12 @@ function renderBranchStock() {
   $('#branchStockSummary').innerHTML = visibleSummaries.map((row)=>{
     const profit = Number(row.profitValue || 0);
     const profitTone = profit < 0 ? 'loss' : profit > 0 ? 'profit' : 'neutral';
+    const recipes = row.recipes || { total: 0, ready: 0, blocked: 0, blockers: [] };
+    const blockers = (recipes.blockers || []).map((item) => `${esc(item.name)} (${item.blocks})`).join(' · ');
+    const alerts = [
+      Number(row.negativeCount) > 0 ? `<em class="warn" title="Se vendió o descontó más de lo que hay registrado. Carga compras o un conteo para corregirlo.">${row.negativeCount} con existencia negativa</em>` : '',
+      Number(row.belowMinCount) > 0 ? `<em title="Artículos con existencia por debajo de su mínimo configurado.">${row.belowMinCount} bajo mínimo</em>` : '',
+    ].join('');
     return `<div class="card branch-stock-card">
       <i class="ph-bold ph-storefront"></i>
       <div class="branch-stock-card-body">
@@ -4071,10 +4077,16 @@ function renderBranchStock() {
         <span>${row.productsWithStock} productos con existencia</span>
         <div class="branch-stock-card-metrics">
           <div><span>Venta potencial</span><b>${fmtMoney(row.salesValue ?? row.stockValue)}</b></div>
-          <div><span>Costo de venta</span><b>${fmtMoney(row.costValue)}</b></div>
+          <div title="Existencia × costo de receta (el mismo costo del módulo Costo de ventas)"><span>Costo del stock</span><b>${fmtMoney(row.costValue)}</b></div>
           <div class="branch-stock-card-profit ${profitTone}"><span>Utilidad estimada</span><b>${fmtMoney(profit)}</b><em>${Number(row.profitPercent || 0).toFixed(1)}%</em></div>
-          ${Number(row.suppliesCostValue || 0) > 0 ? `<div class="branch-stock-card-supplies"><span>Valor insumos</span><b>${fmtMoney(row.suppliesCostValue)}</b></div>` : ''}
+          ${Number(row.suppliesCostValue || 0) > 0 ? `<div class="branch-stock-card-supplies" title="Insumos en existencia valuados a su costo"><span>Valor insumos</span><b>${fmtMoney(row.suppliesCostValue)}</b></div>
+          <div class="branch-stock-card-total" title="Producto terminado + insumos, a costo"><span>Inventario total (costo)</span><b>${fmtMoney(row.inventoryCostValue ?? (Number(row.costValue || 0) + Number(row.suppliesCostValue || 0)))}</b></div>` : ''}
         </div>
+        ${recipes.total > 0 ? `<div class="branch-stock-card-recipes ${recipes.ready > 0 ? 'ok' : 'blocked'}" title="Recetas que se pueden preparar con los insumos que hay en esta sucursal">
+          <span>Recetas con insumos suficientes</span><b>${recipes.ready} de ${recipes.total}</b>
+          ${recipes.blocked > 0 && blockers ? `<small>Faltan insumos: ${blockers}</small>` : ''}
+        </div>` : ''}
+        ${alerts ? `<div class="branch-stock-card-alerts">${alerts}</div>` : ''}
       </div>
     </div>`;
   }).join('');
@@ -4098,8 +4110,16 @@ function renderBranchStock() {
   if (next) next.disabled = BRANCH_STOCK_PAGE >= totalPages;
   const host=$('#branchStockMatrix');
   if(!pageRows.length){host.innerHTML=emptyHTML('ph-package','Sin productos','No hay existencias para los filtros elegidos.');return;}
-  host.innerHTML=`<table class="branch-stock-table"><thead><tr><th>Producto / Insumo</th>${visibleBranches.map((branch)=>`<th>${esc(branch.name)}${branch.active?'':' · Inactiva'}</th>`).join('')}<th>Global</th></tr></thead><tbody>${pageRows.map((row)=>`<tr><td><div class="bs-name-row"><b>${esc(row.productName)}</b>${row.itemType==='supply'?'<span class="item-type-pill supply">Insumo</span>':row.hasRecipe?'<span class="item-type-pill recipe">Receta</span>':''}<span class="inv-unit">${esc(row.stockUnit||'pcs')}</span></div><small>${esc(row.categoryName)} · Costo ${fmtMoney(row.unitCost)}</small></td>${row.locations.filter((location)=>!selectedBranchId||location.branchId===selectedBranchId).map((location)=>`<td><button class="branch-stock-cell ${location.quantity<=0?'empty':''}" data-product="${row.productId}" data-branch="${location.branchId}" ${location.active?'':'disabled'}><b>${invFmt(location.quantity)}</b><span>${location.active?'Ajustar':'Histórico'}</span></button></td>`).join('')}<td><b class="branch-stock-global">${invFmt(row.globalQuantity)}</b></td></tr>`).join('')}</tbody></table>`;
+  host.innerHTML=`<table class="branch-stock-table"><thead><tr><th>Producto / Insumo</th>${visibleBranches.map((branch)=>`<th>${esc(branch.name)}${branch.active?'':' · Inactiva'}</th>`).join('')}<th>Global</th></tr></thead><tbody>${pageRows.map((row)=>`<tr><td><div class="bs-name-row"><b>${esc(row.productName)}</b>${row.itemType==='supply'?'<span class="item-type-pill supply">Insumo</span>':row.hasRecipe?'<span class="item-type-pill recipe">Receta</span>':''}<span class="inv-unit">${esc(row.stockUnit||'pcs')}</span></div><small>${esc(row.categoryName)} · Costo ${fmtMoney(row.unitCost)}</small></td>${row.locations.filter((location)=>!selectedBranchId||location.branchId===selectedBranchId).map((location)=>`<td><button class="branch-stock-cell ${location.quantity<=0?'empty':''}" data-product="${row.productId}" data-branch="${location.branchId}" ${location.active?'':'disabled'}><b>${invFmt(location.quantity)}</b><span>${location.active?'Ajustar':'Histórico'}</span></button>${row.elaborated?branchStockRecipeCapacity(location):''}</td>`).join('')}<td><b class="branch-stock-global">${invFmt(row.globalQuantity)}</b>${row.elaborated?branchStockRecipeCapacity({recipePortions:row.locations.reduce((sum,location)=>sum+Number(location.recipePortions||0),0)},true):''}</td></tr>`).join('')}</tbody></table>`;
   host.querySelectorAll('.branch-stock-cell').forEach((button)=>button.addEventListener('click',()=>openBranchStockAdjust(Number(button.dataset.product),Number(button.dataset.branch))));
+}
+
+// Porciones que alcanzan con los insumos de la sucursal para una receta elaborada (no descuenta su propia existencia).
+function branchStockRecipeCapacity(location,total=false){
+  const portions=Number(location.recipePortions||0);
+  if(portions>0)return `<div class="bs-recipe-cap ok" title="${total?'Porciones que alcanzan entre todas las sucursales':'Porciones que alcanzan con los insumos de esta sucursal'}">≈ ${invFmt(portions)} por receta</div>`;
+  const missing=location.limitedBy?`Falta ${esc(location.limitedBy)}`:'Sin insumos';
+  return `<div class="bs-recipe-cap none" title="${esc(missing)}">${total?'0 por receta':esc(missing)}</div>`;
 }
 
 function openBranchStockAdjust(productId,branchId){if(isCashierUser())return;const product=BRANCH_STOCK_DATA.rows.find((row)=>row.productId===productId);const location=product?.locations.find((row)=>row.branchId===branchId);if(!product||!location)return;$('#branchStockAdjustProduct').value=productId;$('#branchStockAdjustBranch').value=branchId;$('#branchStockAdjustQuantity').value=location.quantity;$('#branchStockAdjustReason').value='';$('#branchStockAdjustContext').innerHTML=`<div><small>Producto</small><b>${esc(product.productName)}</b></div><div><small>Sucursal</small><b>${esc(location.branchName)}</b></div><div><small>Stock actual</small><b>${invFmt(location.quantity)}</b></div>`;openModal('branchStockAdjustModal');}
@@ -6877,6 +6897,8 @@ function printPosTicket() {
   const ticket = buildPosTicketData();
   if (!ticket) return toast('No hay ticket para imprimir', true);
   if (ticket.id) return printSaleTicket(ticket, 'pos');
+  // Una caja sólo imprime al cobrar: un pre-ticket sin venta registrada es una vía de fuga.
+  if (isCashierUser()) return toast('El ticket se imprime al cobrar la venta', true);
   // Sin venta registrada no es un ticket: se marca para que no pase como comprobante.
   openThermalPrintWindow({ ...ticket, isPreTicket: true, footerMessage: 'Documento informativo' });
 }
@@ -8451,7 +8473,7 @@ function renderPosCart() {
           <button class="btn btn-primary" type="submit" ${submitDisabled}><i class="ph-bold ${POS_PAYMENT_METHOD === 'credit' ? 'ph-file-plus' : 'ph-check-circle'}"></i> ${creditEdit ? (POS_PAYMENT_METHOD === 'credit' ? 'Guardar cambios a crédito' : 'Guardar y cobrar crédito') : POS_PAYMENT_METHOD === 'credit' ? 'Registrar venta a crédito' : tableAccount ? 'Cerrar y cobrar cuenta' : 'Cobrar venta'}</button>
           ${tableAccount ? `<button class="btn btn-ghost" type="button" id="posSaveTable" ${POS_CART.length ? '' : 'disabled'}><i class="ph-bold ph-paper-plane-tilt"></i> Enviar ronda e imprimir</button>` : ''}
           <button class="btn btn-ghost" type="button" id="posClearCart"><i class="ph-bold ${tableAccount ? 'ph-arrow-left' : creditEdit ? 'ph-x' : 'ph-broom'}"></i> ${tableAccount ? 'Salir de mesa' : creditEdit ? 'Cancelar edición' : 'Vaciar ticket'}</button>
-          ${tableAccount ? '' : '<button class="btn btn-ghost" type="button" id="posPrintTicket"><i class="ph-bold ph-printer"></i> Imprimir ticket</button>'}
+          ${tableAccount || isCashierUser() ? '' : '<button class="btn btn-ghost" type="button" id="posPrintTicket"><i class="ph-bold ph-printer"></i> Imprimir ticket</button>'}
         </div>
         ${sessionHint}
       </form>`

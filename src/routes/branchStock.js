@@ -4,11 +4,13 @@ const { ensureCostingSchema, money } = require('../utils/costing');
 const { ensurePurchasingSchema, writePurchaseAudit } = require('../utils/purchasing');
 const { ensureBranchStockSchema, initializeBranchStock, n } = require('../utils/branchStock');
 const { stockValuation } = require('../utils/stockValuation');
+const { planElaboratedRecipes, branchRecipePanorama } = require('../utils/stockPanorama');
 const {
   ensureSupplyRecipeSchema,
   activeInventoryProductWhere,
   productDisplayUnit,
   normalizeSupplyCategory,
+  loadRecipeGraph,
 } = require('../utils/recipes');
 
 const router = express.Router();
@@ -42,17 +44,22 @@ router.use(async (req, res, next) => {
 router.get('/', async (req, res, next) => {
   try {
     res.set('Cache-Control', 'no-store');
-    const [branches, products, stocks, recipeParents] = await Promise.all([
+    const [branches, products, stocks, recipeParents, recipeGraph] = await Promise.all([
       req.tdb.all('SELECT id,name,active FROM {s}.branches ORDER BY active DESC,name'),
       req.tdb.all(`SELECT p.id,p.name,COALESCE(p.item_type,'product') AS item_type,
         COALESCE(p.supply_category,'') AS supply_category,COALESCE(p.stock_unit,'pcs') AS stock_unit,p.grocery_unit,
         COALESCE(c.name,'Sin categoría') AS category_name,
-        COALESCE(p.price,0)::float AS price, COALESCE(p.unit_cost,0)::float AS unit_cost FROM {s}.products p
+        COALESCE(p.price,0)::float AS price, COALESCE(p.unit_cost,0)::float AS unit_cost,
+        COALESCE(p.min_stock,0)::float AS min_stock FROM {s}.products p
         LEFT JOIN {s}.categories c ON c.id=p.category_id WHERE ${activeInventoryProductWhere('p')} ORDER BY p.name`),
       req.tdb.all(`SELECT branch_id,product_id,quantity::float AS quantity,initial_quantity::float AS initial_quantity,
         baseline_started_at FROM {s}.branch_inventory`),
       req.tdb.all('SELECT DISTINCT product_id FROM {s}.product_recipe_items'),
+      loadRecipeGraph(req.tdb),
     ]);
+    // Recetas elaboradas (descuentan insumos, no su propia existencia): cuántas porciones permite el stock.
+    const productNames = new Map(products.map((product) => [Number(product.id), product.name]));
+    const recipePlans = planElaboratedRecipes(recipeGraph, products.filter((product) => product.item_type !== 'supply').map((product) => Number(product.id)));
     const recipeSet = new Set(recipeParents.map((row) => Number(row.product_id)));
     const stockMap = new Map(stocks.map((row) => [`${row.branch_id}:${row.product_id}`, row]));
     // Todo lo que sigue (columnas, resúmenes y total global) se arma con estas sucursales.
@@ -70,7 +77,7 @@ router.get('/', async (req, res, next) => {
       });
       return {
         productId: Number(product.id), productName: product.name,
-        itemType,
+        itemType, minStock: Number(product.min_stock || 0), elaborated: recipePlans.has(Number(product.id)),
         stockUnit: productDisplayUnit(product),
         hasRecipe: recipeSet.has(Number(product.id)),
         categoryName: itemType === 'supply' ? normalizeSupplyCategory(product.supply_category) : product.category_name,
@@ -78,6 +85,16 @@ router.get('/', async (req, res, next) => {
         globalQuantity: n(locations.reduce((sum, row) => sum + row.quantity, 0)), locations,
       };
     });
+    const recipePanoramas = new Map(stockBranches.map((branch) => [Number(branch.id), branchRecipePanorama(
+      recipePlans, productNames, (productId) => Number(stockMap.get(`${branch.id}:${productId}`)?.quantity || 0))]));
+    for (const row of rows) {
+      if (!row.elaborated) continue;
+      for (const location of row.locations) {
+        const capacity = recipePanoramas.get(location.branchId)?.capacities.get(row.productId);
+        location.recipePortions = capacity ? capacity.portions : 0;
+        location.limitedBy = capacity && capacity.limitingId ? (productNames.get(capacity.limitingId) || '') : '';
+      }
+    }
     const summaries = stockBranches.map((branch) => {
       const locationRows = rows.map((row) => ({ row, stock: row.locations.find((item) => item.branchId === Number(branch.id)) }));
       const totalUnits = n(locationRows.reduce((sum, item) => sum + item.stock.quantity, 0));
@@ -89,11 +106,18 @@ router.get('/', async (req, res, next) => {
         unitCost: item.row.unitCost,
       })));
       const suppliesCostValue = money(supplyRows.reduce((sum, item) => sum + Math.max(0, Number(item.stock.quantity || 0)) * Math.max(0, Number(item.row.unitCost || 0)), 0));
+      const panorama = recipePanoramas.get(Number(branch.id));
       return {
         branchId: Number(branch.id), branchName: branch.name, active: Number(branch.active), totalUnits,
         stockValue: valuation.salesValue,
         ...valuation,
         suppliesCostValue,
+        // Capital total inmovilizado en existencias (producto terminado + insumos), a costo.
+        inventoryCostValue: money(valuation.costValue + suppliesCostValue),
+        // Datos a corregir: existencia negativa (ventas sin stock cargado) y artículos bajo su mínimo.
+        negativeCount: locationRows.filter((item) => item.stock.quantity < 0).length,
+        belowMinCount: locationRows.filter((item) => item.row.minStock > 0 && item.stock.quantity < item.row.minStock).length,
+        recipes: { total: panorama.total, ready: panorama.ready, blocked: panorama.blocked, blockers: panorama.blockers },
         suppliesWithStock: supplyRows.filter((item) => item.stock.quantity > 0).length,
         productsWithStock: locationRows.filter((item) => item.stock.quantity > 0).length,
         productsOutOfStock: locationRows.filter((item) => item.stock.quantity <= 0).length,
