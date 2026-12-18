@@ -343,22 +343,29 @@ router.post('/apply-real-to-initial', async (req, res, next) => {
         const latest = await tx.all(`SELECT DISTINCT ON(product_id) product_id,physical_qty::float AS physical_qty
           FROM {s}.inventory_counts WHERE branch_id=$1 ${productClause} ORDER BY product_id,counted_at DESC`, params);
         if (!latest.length) throw Object.assign(new Error('No hay conteos físicos de esta sucursal para aplicar'), { statusCode: 400 });
-        let updated = 0;
+        const names = new Map((await tx.all('SELECT id,name FROM {s}.products WHERE id = ANY($1::int[])', [latest.map((row) => Number(row.product_id))]))
+          .map((row) => [Number(row.id), row.name]));
+        const actor = req.user?.username || '';
+        const differences = [];
+        // El conteo pasa a ser el inventario inicial nuevo de la sucursal: existencia = inicial = conteo y
+        // el corte (baseline) arranca ahora, así entradas, compras, mermas, ventas, traslados y diferencia
+        // quedan en cero. La corrección NO se registra como entrada/merma (no es una compra ni una pérdida
+        // del periodo nuevo); queda en la auditoría de la sucursal con lo que había antes y la diferencia.
         for (const count of latest) {
           const productId = Number(count.product_id); const target = n(count.physical_qty);
-          const product = await tx.get('SELECT name,COALESCE(unit_cost,0)::float AS unit_cost FROM {s}.products WHERE id=$1', [productId]);
-          let stock = await tx.get('SELECT quantity::float AS quantity FROM {s}.branch_inventory WHERE branch_id=$1 AND product_id=$2 FOR UPDATE', [branchId,productId]);
-          if (!stock) { await tx.run('INSERT INTO {s}.branch_inventory(branch_id,product_id,quantity,initial_quantity,baseline_started_at) VALUES($1,$2,0,0,now())', [branchId,productId]); stock={quantity:0}; }
-          const previous=n(stock.quantity),delta=n(target-previous);
-          if (delta) await tx.run(`INSERT INTO {s}.inventory_movements(product_id,type,quantity,unit_cost,total_cost,notes,created_by,branch_id,source_type)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,'branch_adjustment')`, [productId,delta>0?'entrada':'merma',Math.abs(delta),delta>0?product.unit_cost:null,delta>0?preciseCost(Math.abs(delta)*Number(product.unit_cost||0)):null,closureNote||'Aplicación de conteo físico',req.user?.username||'',branchId]);
-          await tx.run('UPDATE {s}.branch_inventory SET quantity=$1,updated_at=now() WHERE branch_id=$2 AND product_id=$3', [target,branchId,productId]);
-          await tx.run(`INSERT INTO {s}.purchase_audit_log(entity_type,entity_id,action,payload,actor) VALUES('branch_stock',$1,'physical_count_applied',$2,$3)`, [branchId,JSON.stringify({branch:branch.name,productId,product:product?.name,previous,physicalQuantity:target,delta,note:closureNote}),req.user?.username||'']);
-          updated += 1;
+          const stock = await tx.get('SELECT quantity::float AS quantity,initial_quantity::float AS initial_quantity FROM {s}.branch_inventory WHERE branch_id=$1 AND product_id=$2 FOR UPDATE', [branchId,productId]);
+          const previous = n(stock?.quantity || 0), previousInitial = n(stock?.initial_quantity || 0), delta = n(target - previous);
+          await tx.run(`INSERT INTO {s}.branch_inventory(branch_id,product_id,quantity,initial_quantity,baseline_started_at,updated_at)
+            VALUES($1,$2,$3,$3,now(),now()) ON CONFLICT(branch_id,product_id) DO UPDATE
+            SET quantity=EXCLUDED.quantity,initial_quantity=EXCLUDED.initial_quantity,baseline_started_at=EXCLUDED.baseline_started_at,updated_at=now()`, [branchId,productId,target]);
+          await tx.run(`INSERT INTO {s}.purchase_audit_log(entity_type,entity_id,action,payload,actor) VALUES('branch_stock',$1,'physical_count_applied',$2,$3)`, [branchId,JSON.stringify({branch:branch.name,productId,product:names.get(productId)||'',previousInitial,previous,physicalQuantity:target,initialStock:target,delta,baselineReset:true,note:closureNote}),actor]);
+          if (delta) differences.push({ productId, product: names.get(productId) || '', previous, physicalQuantity: target, delta });
         }
-        return updated;
+        await tx.run(`INSERT INTO {s}.purchase_audit_log(entity_type,entity_id,action,payload,actor) VALUES('branch_stock',$1,'initial_inventory_closure',$2,$3)`, [branchId,JSON.stringify({branch:branch.name,note:closureNote,products:latest.length,withDifference:differences.length,differences}),actor]);
+        return { updated: latest.length, withDifference: differences.length };
       });
-      return res.json({ ok:true, updated:result, reconciled:true });
+      // En sucursal la auditoría siempre se guarda (bitácora = productos actualizados).
+      return res.json({ ok:true, updated:result.updated, logged:result.updated, withDifference:result.withDifference, reconciled:true });
     }
 
     async function writeClosureLog(productId, previousInitial, appliedPhysical) {

@@ -10200,17 +10200,109 @@ $('#posMovementFormModal')?.addEventListener('submit', async (e) => {
   }
 });
 
-$('#posCloseFormModal')?.addEventListener('submit', async (e) => {
-  e.preventDefault();
+/* Cierre de caja en dos pasos: el formulario valida y abre una confirmación con
+   esperado vs ingresado vs diferencia; el cierre real solo ocurre al "Aceptar". */
+let POS_CLOSE_SUBMITTING = false;
+/* Umbrales de la leyenda de cierre (en la moneda del negocio):
+   - hasta ±1 se considera caja cuadrada;
+   - un sobrante mayor a 10 se marca para revisión y ajuste de inventario;
+   - un faltante mayor a 1 advierte revisar gastos y ventas (posible descuento de nómina). */
+const POS_CLOSE_BALANCED_TOLERANCE = 1;
+const POS_CLOSE_SURPLUS_REVIEW_OVER = 10;
+
+function posCloseApprovalBlocked() {
+  return ME?.role === 'cashier' && POS_OVERVIEW?.policy?.closeRequireApproval
+    && (POS_CLOSE_APPROVAL?.status !== 'approved' || !posCloseApprovalMatchesDraft());
+}
+
+function openPosCloseConfirm() {
+  const expected = moneyNum(POS_OVERVIEW?.activeSession?.expectedCash || 0);
+  const counted = moneyNum(Number($('#posClosingAmountModal').value));
+  const diff = moneyNum(counted - expected);
+  const gap = Math.abs(diff);
+  // exact: cuadrada (±1) · surplus: sobrante hasta 10 · surplus-high: sobrante mayor a 10 · shortage: faltante mayor a 1
+  const state = gap <= POS_CLOSE_BALANCED_TOLERANCE ? 'exact'
+    : diff > 0 ? (diff > POS_CLOSE_SURPLUS_REVIEW_OVER ? 'surplus-high' : 'surplus')
+      : 'shortage';
+  const diffText = diff === 0 ? fmtMoney(0) : `${diff > 0 ? '+' : '-'}${fmtMoney(gap)}`;
+  const diffLabel = diff === 0 ? 'Diferencia' : (diff > 0 ? 'Sobrante' : 'Faltante');
+  // Rubro 1: caja cuadrada o sobrante menor (recordatorio de reportar).
+  const reportAlert = '<p><strong>Si tienes algún sobrante, repórtalo antes de cerrar.</strong> Puede ser un faltante en terminal, plataformas o inventarios.</p>';
+  const view = {
+    exact: {
+      icon: 'ph-check-circle',
+      title: '¿Seguro que quieres cerrar tu caja?',
+      lead: diff === 0 ? 'Tu efectivo contado coincide con el sistema.' : `Tu efectivo contado está dentro del margen de ${fmtMoney(POS_CLOSE_BALANCED_TOLERANCE)}.`,
+      alert: reportAlert,
+    },
+    surplus: {
+      icon: 'ph-arrow-circle-up-right',
+      title: '¿Seguro que quieres cerrar tu caja?',
+      lead: 'Contaste un poco más de efectivo del que espera el sistema.',
+      alert: reportAlert,
+    },
+    // Rubro 2: sobrante mayor a 10.
+    'surplus-high': {
+      icon: 'ph-warning',
+      title: 'Tienes un sobrante',
+      lead: '',
+      alert: `<p><strong>Se revisará este sobrante para ajustar el inventario.</strong></p>
+        <p>Antes de cerrar, confirma que no sea producto entregado sin registrar o un cobro mal capturado en terminal o plataformas.</p>`,
+    },
+    // Rubro 3: faltante.
+    shortage: {
+      icon: 'ph-warning-circle',
+      title: 'Tu caja tiene un faltante. ¿Seguro que quieres cerrarla?',
+      lead: 'Contaste menos efectivo del que espera el sistema.',
+      alert: `<p><strong>Revisa tus gastos y tus ventas antes de cerrar la caja.</strong></p>
+        <p>Hazlo ahora para evitar un posible descuento de nómina.</p>`,
+    },
+  }[state];
+  view.diffLabel = diffLabel;
+  view.diffText = diffText;
+
+  const box = $('#posCloseConfirmBox');
+  box.classList.remove('status-exact', 'status-surplus', 'status-surplus-high', 'status-shortage');
+  box.classList.add(`status-${state}`);
+  $('#posCloseConfirmIcon').innerHTML = `<i class="ph-fill ${view.icon}"></i>`;
+  $('#posCloseConfirmTitle').textContent = view.title;
+  const leadEl = $('#posCloseConfirmLead');
+  leadEl.textContent = view.lead;
+  leadEl.hidden = !view.lead;
+  $('#posCloseConfirmExpected').textContent = fmtMoney(expected);
+  $('#posCloseConfirmCounted').textContent = fmtMoney(counted);
+  $('#posCloseConfirmDiffLabel').textContent = view.diffLabel;
+  $('#posCloseConfirmDiff').textContent = view.diffText;
+  $('#posCloseConfirmAlert').innerHTML = view.alert;
+  $('#posCloseConfirmModal').classList.add('show');
+  // El foco queda en "Revisar" (la opción segura): un Enter de más no cierra la caja.
+  setTimeout(() => $('#posCloseConfirmReview')?.focus(), 50);
+}
+
+function reviewPosClose() {
+  if (POS_CLOSE_SUBMITTING) return;
+  $('#posCloseConfirmModal').classList.remove('show');
+  const input = $('#posClosingAmountModal');
+  setTimeout(() => { input?.focus(); input?.select(); }, 50);
+}
+
+async function submitPosClose() {
+  if (POS_CLOSE_SUBMITTING) return;
+  const amountInput = $('#posClosingAmountModal');
+  if (!amountInput.value.trim() || !amountInput.reportValidity()) {
+    $('#posCloseConfirmModal').classList.remove('show');
+    return toast('Escribe el efectivo final contado', true);
+  }
+  if (posCloseApprovalBlocked()) {
+    $('#posCloseConfirmModal').classList.remove('show');
+    return toast('Espera la autorización del dueño antes de cerrar', true);
+  }
+  const acceptBtn = $('#posCloseConfirmAccept');
+  const reviewBtn = $('#posCloseConfirmReview');
+  POS_CLOSE_SUBMITTING = true;
+  acceptBtn.disabled = true;
+  reviewBtn.disabled = true;
   try {
-    const amountInput = $('#posClosingAmountModal');
-    if (!amountInput.value.trim() || !amountInput.reportValidity()) {
-      return toast('Escribe el efectivo final contado', true);
-    }
-    if (ME?.role === 'cashier' && POS_OVERVIEW?.policy?.closeRequireApproval
-      && (POS_CLOSE_APPROVAL?.status !== 'approved' || !posCloseApprovalMatchesDraft())) {
-      return toast('Espera la autorización del dueño antes de cerrar', true);
-    }
     const result = await api('/api/pos/session/close', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -10222,14 +10314,41 @@ $('#posCloseFormModal')?.addEventListener('submit', async (e) => {
     POS_TABLE_ACCOUNT = null;
     clearPosCart();
     setManagedPosBranchId(null);
+    $('#posCloseConfirmModal').classList.remove('show');
     $('#posCloseModal').classList.remove('show');
     toast(`Caja cerrada. Diferencia: ${fmtMoney(result.differenceAmount)}`);
     exportPosClosePdf(result);
     printPosCloseReport(result);
     await loadPos();
   } catch (err) {
+    // Ante un error se regresa al cierre para que el cajero vea el aviso y corrija.
+    $('#posCloseConfirmModal').classList.remove('show');
     if (err.status === 409 && POS_CLOSE_APPROVAL?.id) { POS_CLOSE_APPROVAL.status = 'stale'; syncPosCloseApprovalUi(); }
     toast(err.message, true);
+  } finally {
+    POS_CLOSE_SUBMITTING = false;
+    acceptBtn.disabled = false;
+    reviewBtn.disabled = false;
+  }
+}
+
+$('#posCloseFormModal')?.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const amountInput = $('#posClosingAmountModal');
+  if (!amountInput.value.trim() || !amountInput.reportValidity()) {
+    return toast('Escribe el efectivo final contado', true);
+  }
+  if (posCloseApprovalBlocked()) {
+    return toast('Espera la autorización del dueño antes de cerrar', true);
+  }
+  openPosCloseConfirm();
+});
+$('#posCloseConfirmReview')?.addEventListener('click', reviewPosClose);
+$('#posCloseConfirmAccept')?.addEventListener('click', submitPosClose);
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && $('#posCloseConfirmModal')?.classList.contains('show')) {
+    event.preventDefault();
+    reviewPosClose();
   }
 });
 
@@ -17121,10 +17240,13 @@ async function applyRealToInitial(productId = null, options = {}) {
   const isSingle = Number(productId) > 0;
   const title = isSingle
     ? (INV_BRANCH==='all'?'Aplicar físico real a inventario inicial':'Aplicar conteo al stock de sucursal')
-    : (logAdjustment ? 'Cierre de periodo con ajuste auditable' : 'Aplicar físico real a inicial (global)');
+    : (INV_BRANCH !== 'all' ? 'Actualizar inventario inicial de la sucursal' : (logAdjustment ? 'Cierre de periodo con ajuste auditable' : 'Aplicar físico real a inicial (global)'));
+  const branchReset = 'Entradas, compras, mermas, ventas y diferencias vuelven a 0 y queda registrado en la auditoría de la sucursal.';
   const msg = isSingle
-    ? (INV_BRANCH==='all'?'Se actualizará el inventario inicial del producto con su último físico real. ¿Continuar?':'Se ajustará la existencia de esta sucursal al último conteo físico y se guardará en auditoría. ¿Continuar?')
-    : (logAdjustment
+    ? (INV_BRANCH==='all'?'Se actualizará el inventario inicial del producto con su último físico real. ¿Continuar?':`El último conteo físico de este producto será su inventario inicial nuevo en esta sucursal. ${branchReset} ¿Continuar?`)
+    : (INV_BRANCH !== 'all'
+      ? `El último conteo físico de cada producto será el inventario inicial nuevo de ${invSelectedBranchLabel()}. ${branchReset} Los productos sin conteo no se modifican. ¿Continuar?`
+      : logAdjustment
       ? 'Se aplicará físico real a inventario inicial de todos los productos con conteo y se guardará una bitácora auditable del cierre. ¿Continuar?'
       : 'Se actualizará el inventario inicial de todos los productos con su último físico real. ¿Continuar?');
   const ok = await askConfirm(title, msg, { yesLabel: '<i class="ph-bold ph-check"></i> Sí, aplicar' });
@@ -17145,7 +17267,9 @@ async function applyRealToInitial(productId = null, options = {}) {
       body: JSON.stringify(payload),
     });
     await loadInventarios();
-    if (logAdjustment) {
+    if (res.withDifference !== undefined) {
+      toast(`Inventario inicial actualizado: ${res.updated || 0} productos · ${res.withDifference || 0} con diferencia ajustada · auditoría guardada`);
+    } else if (logAdjustment) {
       toast(`Cierre aplicado: ${res.updated || 0} actualizados · ${res.logged || 0} en bitácora`);
     } else {
       toast(`Inventario inicial actualizado (${res.updated || 0})`);

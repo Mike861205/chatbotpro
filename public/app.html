@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/fill/style.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/duotone/style.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="/static/css/styles.css?v=20261217-close-reminder" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261218-inv-initial" />
   <link rel="stylesheet" href="/static/css/sar.css?v=20260929-tabs-1" />
   <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261217-employee-attendance" />
   <link rel="stylesheet" href="/static/css/cash-semaphore.css?v=20261217-semaforo1" />
@@ -4536,6 +4536,41 @@
     </div>
   </div>
 
+  <!-- ════════ Confirmación final del cierre de caja (sobrante / faltante / cuadrada) ════════ -->
+  <div class="modal-bg pos-close-confirm-bg" id="posCloseConfirmModal" role="dialog" aria-modal="true" aria-labelledby="posCloseConfirmTitle">
+    <div class="modal pos-close-confirm-modal status-exact" id="posCloseConfirmBox">
+      <div class="pos-close-confirm-head">
+        <div class="pos-close-confirm-icon" id="posCloseConfirmIcon"><i class="ph-fill ph-check-circle"></i></div>
+        <div>
+          <h3 id="posCloseConfirmTitle">¿Seguro que quieres cerrar tu caja?</h3>
+          <p id="posCloseConfirmLead">Revisa las cantidades antes de confirmar.</p>
+        </div>
+      </div>
+
+      <div class="pos-close-confirm-compare">
+        <div class="pos-close-confirm-tile">
+          <span><i class="ph-bold ph-calculator"></i> Esperado en sistema</span>
+          <b id="posCloseConfirmExpected">$0.00</b>
+        </div>
+        <div class="pos-close-confirm-tile">
+          <span><i class="ph-bold ph-hand-coins"></i> Ingresado (contado)</span>
+          <b id="posCloseConfirmCounted">$0.00</b>
+        </div>
+        <div class="pos-close-confirm-tile diff">
+          <span id="posCloseConfirmDiffLabel">Diferencia</span>
+          <b id="posCloseConfirmDiff">$0.00</b>
+        </div>
+      </div>
+
+      <div class="pos-close-confirm-alert" id="posCloseConfirmAlert"></div>
+
+      <div class="modal-actions pos-close-confirm-actions">
+        <button type="button" class="btn btn-ghost" id="posCloseConfirmReview"><i class="ph-bold ph-magnifying-glass"></i> Revisar</button>
+        <button type="button" class="btn btn-danger btn-confirm-close" id="posCloseConfirmAccept"><i class="ph-bold ph-lock-key"></i> Aceptar y cerrar caja</button>
+      </div>
+    </div>
+  </div>
+
   <!-- ════════ Modal historial de ventas POS ════════ -->
   <div class="modal-bg" id="posSalesHistoryModal">
     <div class="modal pos-sales-history-modal" style="max-width:1180px">
@@ -5631,7 +5666,7 @@
   <script src="/static/vendor/qz-tray.js?v=2.3.0"></script>
   <script src="/static/js/whatsapp.js?v=20261009-whatsapp-inbox-app"></script>
   <script src="/static/js/whatsapp-bot.js?v=20261101-activity-inbox-1"></script>
-  <script src="/static/js/app.js?v=20261217-close-reminder"></script>
+  <script src="/static/js/app.js?v=20261218-inv-initial"></script>
   <script src="/static/js/insumos.js?v=20261216-rb-ai"></script>
   <script src="/static/js/recipe-bulk.js?v=20261216-rb-resale2"></script>
   <script src="/static/js/sales-products.js?v=20261214-ventas-productos"></script>
