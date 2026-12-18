@@ -9622,6 +9622,9 @@ function updatePosCloseDifference() {
 
   if (!diffCard || !iconWrap || !badgeEl || !amountEl || !descEl) return;
 
+  diffCard.hidden = rawVal === '' || rawVal === undefined || !Number.isFinite(Number(rawVal));
+  if (diffCard.hidden) return;
+
   diffCard.classList.remove('status-exact', 'status-surplus', 'status-shortage');
 
   if (Math.abs(diff) < 0.005) {
@@ -9872,7 +9875,7 @@ function openPosCloseModal() {
 
   const closingInput = $('#posClosingAmountModal');
   if (closingInput) {
-    closingInput.value = expectedCash;
+    closingInput.value = '';
   }
   $('#posClosingNoteModal').value = '';
   POS_CLOSE_APPROVAL = null;
@@ -9886,9 +9889,7 @@ function openPosCloseModal() {
       if (!$('#posCloseModal')?.classList.contains('show') || POS_CLOSE_APPROVAL?.id || !approval.id) return;
       POS_CLOSE_APPROVAL = approval;
       if (approval.status === 'approved') {
-        $('#posClosingAmountModal').value = approval.closingAmount;
         $('#posClosingNoteModal').value = approval.notes || '';
-        updatePosCloseDifference();
       }
       syncPosCloseApprovalUi();
     }).catch(() => {});
@@ -9902,18 +9903,6 @@ function openPosCloseModal() {
 
 $('#posClosingAmountModal')?.addEventListener('input', updatePosCloseDifference);
 $('#posClosingAmountModal')?.addEventListener('change', updatePosCloseDifference);
-$('#posCloseCopyExpectedBtn')?.addEventListener('click', () => {
-  const session = POS_OVERVIEW?.activeSession;
-  if (!session) return;
-  const expected = moneyNum(session.expectedCash || 0);
-  const input = $('#posClosingAmountModal');
-  if (input) {
-    input.value = expected;
-    updatePosCloseDifference();
-    input.focus();
-    input.select();
-  }
-});
 $('#posCloseTopClose')?.addEventListener('click', () => $('#posCloseModal').classList.remove('show'));
 
 $('#posMovementKinds')?.addEventListener('click', (e) => {
@@ -10214,14 +10203,19 @@ $('#posMovementFormModal')?.addEventListener('submit', async (e) => {
 $('#posCloseFormModal')?.addEventListener('submit', async (e) => {
   e.preventDefault();
   try {
-    if (ME?.role === 'cashier' && POS_OVERVIEW?.policy?.closeRequireApproval && POS_CLOSE_APPROVAL?.status !== 'approved') {
+    const amountInput = $('#posClosingAmountModal');
+    if (!amountInput.value.trim() || !amountInput.reportValidity()) {
+      return toast('Escribe el efectivo final contado', true);
+    }
+    if (ME?.role === 'cashier' && POS_OVERVIEW?.policy?.closeRequireApproval
+      && (POS_CLOSE_APPROVAL?.status !== 'approved' || !posCloseApprovalMatchesDraft())) {
       return toast('Espera la autorización del dueño antes de cerrar', true);
     }
     const result = await api('/api/pos/session/close', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        closingAmount: Number($('#posClosingAmountModal').value || 0),
+        closingAmount: Number(amountInput.value),
         notes: $('#posClosingNoteModal').value,
       }),
     });
@@ -10591,13 +10585,24 @@ $('#productQrEnabled')?.addEventListener('change', async (event) => {
   } finally { checkbox.disabled = false; }
 });
 
+function posCloseApprovalMatchesDraft() {
+  const amount = $('#posClosingAmountModal')?.value?.trim();
+  const notes = String($('#posClosingNoteModal')?.value || '').trim().slice(0, 240);
+  return Boolean(POS_CLOSE_APPROVAL?.id && amount && Number.isFinite(Number(amount))
+    && Number(amount) === Number(POS_CLOSE_APPROVAL.closingAmount)
+    && notes === String(POS_CLOSE_APPROVAL.notes || '').trim().slice(0, 240));
+}
+
 function syncPosCloseApprovalUi() {
   const required = ME?.role === 'cashier' && POS_OVERVIEW?.policy?.closeRequireApproval;
   const panel = $('#posCloseApprovalPanel');
   if (!panel) return;
   panel.hidden = !required;
   if (!required) return;
-  const status = POS_CLOSE_APPROVAL?.status || 'none';
+  let status = POS_CLOSE_APPROVAL?.status || 'none';
+  if (['pending', 'approved'].includes(status) && !posCloseApprovalMatchesDraft()) {
+    status = $('#posClosingAmountModal').value.trim() ? 'stale' : 'count_required';
+  }
   $('#posCloseSubmitBtn').disabled = status !== 'approved';
   $('#posCloseRequestApproval').textContent = status === 'none' ? 'Solicitar autorización' : 'Generar enlace nuevo';
   $('#posCloseShareApproval').hidden = !POS_CLOSE_APPROVAL?.link || status === 'stale';
@@ -10607,6 +10612,7 @@ function syncPosCloseApprovalUi() {
   $('#posCloseApprovalStatus').textContent = {
     none: 'El cierre requiere la aprobación del dueño.', pending: POS_CLOSE_APPROVAL?.link ? 'Solicitud pendiente. Comparte el enlace y espera la aprobación.' : 'Solicitud pendiente. Si necesitas el enlace, genera uno nuevo.',
     approved: 'Corte aprobado. Ya puedes confirmar el cierre.', expired: 'El enlace expiró. Genera uno nuevo.',
+    count_required: 'Captura manualmente el efectivo contado para continuar con la autorización.',
     stale: 'El corte cambió. Genera un enlace nuevo.', replaced: 'Esta solicitud fue reemplazada.',
   }[status] || 'Genera un enlace nuevo.';
 }
@@ -10628,9 +10634,10 @@ $('#posCloseRequestApproval')?.addEventListener('click', async () => {
   const button = $('#posCloseRequestApproval');
   button.disabled = true;
   try {
+    const draft = { closingAmount: Number(amountInput.value), notes: $('#posClosingNoteModal').value };
     const result = await api('/api/pos/session/close-approval', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ closingAmount: Number($('#posClosingAmountModal').value), notes: $('#posClosingNoteModal').value }) });
-    POS_CLOSE_APPROVAL = result;
+      body: JSON.stringify(draft) });
+    POS_CLOSE_APPROVAL = { ...result, ...draft };
     syncPosCloseApprovalUi();
     toast('Enlace de autorización listo para compartir');
   } catch (error) { toast(error.message, true); }
@@ -10648,7 +10655,7 @@ $('#posCloseShareApproval')?.addEventListener('click', async () => {
 $('#posCloseCheckApproval')?.addEventListener('click', checkPosCloseApproval);
 setInterval(checkPosCloseApproval, 5000);
 ['posClosingAmountModal', 'posClosingNoteModal'].forEach((id) => $("#" + id)?.addEventListener('input', () => {
-  if (POS_CLOSE_APPROVAL?.id) { POS_CLOSE_APPROVAL.status = 'stale'; syncPosCloseApprovalUi(); }
+  if (POS_CLOSE_APPROVAL?.id) syncPosCloseApprovalUi();
 }));
 $('#generalProductQrBtn')?.addEventListener('click', () => openProductQrModal());
 $('#productQrClose')?.addEventListener('click', () => $('#productQrModal')?.classList.remove('show'));

@@ -23,6 +23,7 @@ const { normalizeTimeZone } = require('../utils/regional');
 const { saveImageBuffer, deleteManagedUpload } = require('../utils/uploads');
 const { randomChallenge, rpIdFromHost, verifyAssertion, verifyRegistration } = require('../utils/webauthn');
 const { pendingAdvanceAdjustments } = require('../utils/payrollAdvances');
+const { employeeBranchCondition, employeeBranchesSelect, employeeBranchValues, saveEmployeeBranches } = require('../utils/employeeBranches');
 const {
   INCIDENCE_TYPES,
   attendanceNotices,
@@ -31,6 +32,7 @@ const {
   computePayroll,
   daysBetween,
   isIsoDate,
+  measurementPeriod,
   normalizeConfig,
   normalizeGrouping,
   normalizePayType,
@@ -142,7 +144,7 @@ function parseRange(query, today, cfg) {
     if (daysBetween(from, to) + 1 > MAX_RANGE_DAYS) throw badRequest(`El rango no puede exceder ${MAX_RANGE_DAYS} días`);
     return { from, to };
   }
-  return periodPreset('month', today, cfg);
+  return periodPreset('current', today, cfg);
 }
 
 async function loadConfig(tenantDb) {
@@ -182,13 +184,13 @@ async function loadSchedules(tenantDb) {
   }));
 }
 
-async function loadEmployees(tenantDb, { branchId = 0, employeeId = 0, includeInactive = false } = {}) {
+async function loadEmployees(tenantDb, { branchId = 0, employeeId = 0, includeInactive = false, primaryOnly = false } = {}) {
   const params = [];
   const where = [];
   if (!includeInactive) where.push('e.active = 1');
   if (positiveInt(branchId)) {
     params.push(positiveInt(branchId));
-    where.push(`e.branch_id = $${params.length}`);
+    where.push(primaryOnly ? `e.branch_id = $${params.length}` : employeeBranchCondition(`$${params.length}`));
   }
   if (positiveInt(employeeId)) {
     params.push(positiveInt(employeeId));
@@ -196,10 +198,11 @@ async function loadEmployees(tenantDb, { branchId = 0, employeeId = 0, includeIn
   }
   return tenantDb.all(
     `SELECT e.id, e.name, e.emp_code, e.position, e.department, e.branch_id, e.avatar_color, e.photo_url, e.external_biometric_id,
-            e.schedule_id, e.pay_type, e.pay_rate::float AS pay_rate, e.clock_enabled, e.active,
+            e.schedule_id, e.rest_weekday, e.pay_type, e.pay_rate::float AS pay_rate, e.clock_enabled, e.active,
             e.hire_date, e.phone, e.email, e.notes, e.salary_base::float AS salary_base,
             (e.pin_hash <> '') AS has_pin, e.qr_token,
-            b.name AS branch_name, w.name AS schedule_name, w.color AS schedule_color
+            b.name AS branch_name, w.name AS schedule_name, w.color AS schedule_color,
+            ${employeeBranchesSelect}
      FROM {s}.employees e
      LEFT JOIN {s}.branches b ON b.id = e.branch_id
      LEFT JOIN {s}.work_schedules w ON w.id = e.schedule_id
@@ -213,7 +216,7 @@ async function loadEmployees(tenantDb, { branchId = 0, employeeId = 0, includeIn
  * Checadas del rango con los dos formatos que necesita el motor de cálculo:
  * epoch absoluto (para duraciones) y minutos locales (para comparar horarios).
  */
-async function loadPunches(tenantDb, timezone, { from, to, employeeId = 0, branchId = 0 }) {
+async function loadPunches(tenantDb, timezone, { from, to, employeeId = 0, branchId = 0, employeeBranchId = 0, primaryOnly = false }) {
   const params = [from, to, timezone];
   const where = ['p.business_date BETWEEN $1::date AND $2::date'];
   if (positiveInt(employeeId)) {
@@ -222,7 +225,11 @@ async function loadPunches(tenantDb, timezone, { from, to, employeeId = 0, branc
   }
   if (positiveInt(branchId)) {
     params.push(positiveInt(branchId));
-    where.push(`e.branch_id = $${params.length}`);
+    where.push(`p.branch_id = $${params.length}`);
+  }
+  if (positiveInt(employeeBranchId)) {
+    params.push(positiveInt(employeeBranchId));
+    where.push(primaryOnly ? `e.branch_id = $${params.length}` : employeeBranchCondition(`$${params.length}`));
   }
   return tenantDb.all(
     `SELECT p.id, p.employee_id, p.device_id, p.branch_id, p.punch_type, p.method, p.status,
@@ -232,10 +239,11 @@ async function loadPunches(tenantDb, timezone, { from, to, employeeId = 0, branc
              + EXTRACT(MINUTE FROM p.punched_at AT TIME ZONE $3))::int AS local_minutes,
             p.photo_url, p.notes, p.latitude::float AS latitude, p.longitude::float AS longitude,
             p.distance_m, p.source, p.created_by,
-            e.name AS employee_name, e.emp_code, d.name AS device_name
+            e.name AS employee_name, e.emp_code, d.name AS device_name, b.name AS branch_name
      FROM {s}.time_clock_punches p
      JOIN {s}.employees e ON e.id = p.employee_id
      LEFT JOIN {s}.time_clock_devices d ON d.id = p.device_id
+     LEFT JOIN {s}.branches b ON b.id = p.branch_id
      WHERE ${where.join(' AND ')}
      ORDER BY p.punched_at ASC`,
     params
@@ -262,11 +270,12 @@ async function loadIncidences(tenantDb, { from, to, employeeId = 0 }) {
 }
 
 /** Resumen de asistencia listo para reportes y nómina. */
-async function buildRangeAttendance(tenantDb, timezone, { from, to, employeeId = 0, branchId = 0, grouping = 'day', today = '' }) {
+async function buildRangeAttendance(tenantDb, timezone, { from, to, employeeId = 0, branchId = 0, grouping = 'day', today = '', primaryOnly = false }) {
   const cfg = await loadConfig(tenantDb);
   const [employees, punches, schedules, incidences, clock] = await Promise.all([
-    loadEmployees(tenantDb, { branchId, employeeId }),
-    loadPunches(tenantDb, timezone, { from, to, employeeId, branchId }),
+    loadEmployees(tenantDb, { branchId, employeeId, primaryOnly }),
+    // Conserva la jornada completa aunque entrada y salida sean en distintas sucursales.
+    loadPunches(tenantDb, timezone, { from, to, employeeId, employeeBranchId: branchId, primaryOnly }),
     loadSchedules(tenantDb),
     loadIncidences(tenantDb, { from, to, employeeId }),
     businessClock(tenantDb, timezone),
@@ -454,7 +463,7 @@ async function employeeClockState(context, employee) {
   // Horas de hoy con el mismo motor que los reportes; el turno en curso se cuenta para que el
   // empleado vea su avance en vivo (la nómina sigue la regla de turnos abiertos del negocio).
   const todaySummary = buildDaySessions(todayPunches, { ...cfg, allow_open_shift_pay: 1 }, nowEpoch);
-  const week = await employeeWeekState(context, employee, today);
+  const periodState = await employeePeriodState(context, employee, today);
 
   return {
     today,
@@ -475,19 +484,20 @@ async function employeeClockState(context, employee) {
       method: punch.method,
     })),
     open_business_date: shiftOpen || onBreak ? last.business_date : today,
-    ...week,
+    ...periodState,
   };
 }
 
 /**
- * Lo que el empleado ve de su semana al checar: avance contra la jornada
- * semanal, su horario de hoy y los avisos de entrada y salida que el negocio
+ * Lo que el empleado ve de su periodo al checar: avance contra la jornada
+ * configurada, su horario de hoy y los avisos de entrada y salida que el negocio
  * tenga activos. Un fallo aquí nunca debe impedir checar.
  */
-async function employeeWeekState(context, employee, today) {
+async function employeePeriodState(context, employee, today) {
   const { tenantDb, timezone, config: cfg } = context;
   try {
-    const range = periodPreset('week', today, cfg);
+    const range = periodPreset('current', today, cfg);
+    const reference = measurementPeriod(cfg);
     const [attendance, clock] = await Promise.all([
       buildRangeAttendance(tenantDb, timezone, { from: range.from, to: range.to, employeeId: employee.id, today }),
       tenantDb.get(
@@ -497,18 +507,24 @@ async function employeeWeekState(context, employee, today) {
       ),
     ]);
     const row = attendance.rows.find((item) => Number(item.employee.id) === Number(employee.id));
-    if (!row) return { week: null, schedule_today: null, notices: [] };
+    if (!row) return { week: null, period: null, schedule_today: null, notices: [] };
     const day = row.days.find((item) => item.date === today) || null;
+    const period = cfg.show_progress_to_employees
+      ? { ...range, ...reference, progress: employeeProgressView(row.progress), late_count: row.totals.late_count }
+      : null;
     return {
-      week: cfg.show_progress_to_employees
-        ? { from: range.from, to: range.to, progress: row.progress, late_count: row.totals.late_count, early_leave_count: row.totals.early_leave_count }
-        : null,
+      week: period, // compatibilidad con kioscos anteriores
+      period,
       schedule_today: day && !day.is_rest && day.schedule ? { start: day.schedule.start, end: day.schedule.end } : null,
-      notices: attendanceNotices(row, cfg, { today, nowMinutes: Number(clock?.now_minutes), scopeLabel: 'esta semana' }),
+      notices: attendanceNotices(row, cfg, { today, nowMinutes: Number(clock?.now_minutes), scopeLabel: reference.scope_label })
+        .filter((notice) => ['late_today', 'late_count'].includes(notice.kind))
+        .map((notice) => ({ kind: notice.kind, tone: 'warn', icon: 'ph-alarm', text: notice.kind === 'late_today'
+          ? `Retardo de hoy: ${day?.late_minutes || 0} min.`
+          : `Retardos en el periodo: ${row.totals.late_count}.` })),
     };
   } catch (error) {
-    console.error('[checador] no se pudo calcular el avance semanal del empleado:', error.message);
-    return { week: null, schedule_today: null, notices: [] };
+    console.error('[checador] no se pudo calcular el avance del empleado:', error.message);
+    return { week: null, period: null, schedule_today: null, notices: [] };
   }
 }
 
@@ -532,7 +548,7 @@ async function findKioskEmployee(context, { where, params }) {
   let branchClause = '';
   if (Number(device.lock_to_branch) === 1 && positiveInt(device.branch_id)) {
     scoped.push(positiveInt(device.branch_id));
-    branchClause = ` AND e.branch_id = $${scoped.length}`;
+    branchClause = ` AND ${employeeBranchCondition(`$${scoped.length}`)}`;
   }
   return tenantDb.get(
     `SELECT e.id, e.name, e.emp_code, e.position, e.photo_url, e.avatar_color, e.pin_hash,
@@ -622,10 +638,7 @@ kiosk.post('/:slug/:token/webauthn/options', identifyLimiter, kioskContext, asyn
       if (!session || session.mth !== 'pin' || session.slug !== req.kiosk.tenant.slug || Number(session.did) !== Number(req.kiosk.device.id)) {
         return res.status(401).json({ error: 'Identifícate con tu NIP antes de registrar tu huella' });
       }
-      const employee = await req.kiosk.tenantDb.get(
-        'SELECT id, name, emp_code FROM {s}.employees WHERE id = $1 AND active = 1 AND clock_enabled = 1',
-        [Number(session.eid)]
-      );
+      const employee = await findKioskEmployee(req.kiosk, { where: 'e.id = $1', params: [Number(session.eid)] });
       if (!employee) return res.status(404).json({ error: 'Empleado no disponible' });
 
       const existing = await req.kiosk.tenantDb.all(
@@ -697,10 +710,7 @@ kiosk.post('/:slug/:token/webauthn/register', identifyLimiter, kioskContext, asy
       return res.status(401).json({ error: 'El registro de huella expiró, vuelve a intentarlo' });
     }
     const employeeId = Number(claims.eid);
-    const employee = await req.kiosk.tenantDb.get(
-      'SELECT id, name FROM {s}.employees WHERE id = $1 AND active = 1 AND clock_enabled = 1',
-      [employeeId]
-    );
+    const employee = await findKioskEmployee(req.kiosk, { where: 'e.id = $1', params: [employeeId] });
     if (!employee) return res.status(404).json({ error: 'Empleado no disponible' });
 
     const verified = verifyRegistration({
@@ -918,7 +928,7 @@ async function registerPunch(context, {
         [
           employee.id,
           device?.id ? Number(device.id) : null,
-          positiveInt(employee.branch_id) || (device?.branch_id ? Number(device.branch_id) : null),
+          positiveInt(device?.branch_id) || positiveInt(employee.branch_id) || null,
           type,
           businessDate,
           normalizePunchMethod(method),
@@ -1055,19 +1065,31 @@ router.use(allowCashierModules('checador'));
 router.use(requireModules('checador'));
 router.use(requireOwner);
 
-// Una caja con el checador sólo consulta la distribución de horas del personal de su
-// sucursal: sin configuración, empleados, checadas, nómina, detalle diario ni exportaciones.
+// Las reglas y la administración se reservan al dueño (también al acceso delegado
+// desde SuperAdmin). Cajas y personal sólo consultan la asistencia básica.
 router.use((req, res, next) => {
-  if (req.user.role !== 'cashier') return next();
-  if (!(Number(req.user.branchId) > 0)) return res.status(403).json({ error: 'Tu caja no tiene una sucursal asignada' });
+  if (req.user.role === 'owner') return next();
+  if (req.user.role === 'cashier' && !positiveInt(req.user.branchId)) return res.status(403).json({ error: 'Tu caja no tiene una sucursal asignada' });
   if (req.method !== 'GET' || req.path !== '/reports/attendance') {
     return res.status(403).json({ error: 'No tienes permiso para esta sección del checador' });
   }
   next();
 });
 
-// Lo que una caja ve de la asistencia: totales por empleado, sin días, checadas, fotos ni sueldos.
-// El avance contra la jornada semanal y los avisos respetan lo que el negocio deja ver al personal.
+/** Campos públicos del avance: nunca enviar la fórmula ni la configuración al empleado. */
+function employeeProgressView(progress) {
+  if (!progress) return null;
+  return {
+    goal_minutes: progress.goal_minutes,
+    worked_minutes: progress.worked_minutes,
+    remaining_minutes: progress.remaining_minutes,
+    percent: progress.percent,
+    status: progress.status,
+  };
+}
+
+// Respuesta mínima por empleado. Las horas son locales del negocio, sin credenciales,
+// fotos, sueldos, incidencias, notas ni reglas de cálculo.
 function cashierAttendanceView(attendance, today, cfg) {
   const showProgress = Boolean(cfg.show_progress_to_employees);
   return {
@@ -1075,23 +1097,28 @@ function cashierAttendanceView(attendance, today, cfg) {
     to: attendance.to,
     grouping: attendance.grouping,
     today,
-    goal: { weekly_hours: cfg.standard_weekly_hours, visible: showProgress },
-    period_goal: showProgress ? attendance.period_goal : null,
-    totals: attendance.totals,
+    measurement_period: attendance.measurement_period,
     rows: attendance.rows.map((row) => ({
       employee: {
         id: row.employee.id,
         name: row.employee.name,
         emp_code: row.employee.emp_code,
-        position: row.employee.position,
-        branch_id: row.employee.branch_id,
-        branch_name: row.employee.branch_name,
         avatar_color: row.employee.avatar_color,
-        schedule_name: row.employee.schedule_name,
       },
-      totals: row.totals,
-      progress: showProgress ? row.progress : null,
-      notices: row.notices || [],
+      progress: showProgress ? employeeProgressView(row.progress) : null,
+      days: row.days.flatMap((day) => {
+        const record = day.recorded || day;
+        if (!record.first_in && !record.last_out && !record.worked_minutes) return [];
+        return [{
+          date: day.date,
+          entry_minutes: record.first_in ? record.first_in_minutes : null,
+          exit_minutes: record.last_out ? record.last_out_minutes : null,
+          worked_minutes: record.worked_minutes,
+          late_minutes: day.late_minutes,
+          open_shift: record.open_shift,
+          counts_toward_progress: day.tracking_active !== false && day.measurement_active !== false,
+        }];
+      }),
     })),
   };
 }
@@ -1127,6 +1154,25 @@ router.get('/config', async (req, res, next) => {
 router.put('/config', async (req, res, next) => {
   try {
     const merged = normalizeConfig({ ...(await loadConfig(req.tdb)), ...(req.body || {}) });
+    if (merged.attendance_start_enabled && !merged.attendance_start_date) {
+      return res.status(400).json({ error: 'Selecciona una fecha válida para iniciar el seguimiento de asistencia' });
+    }
+    if (req.body?.default_payroll_period !== undefined
+      && !['weekly', 'biweekly', 'monthly'].includes(req.body.default_payroll_period)) {
+      return res.status(400).json({ error: 'Selecciona un periodo semanal, quincenal o mensual' });
+    }
+    if (req.body?.attendance_period_mode !== undefined && !['calendar', 'closed_30'].includes(req.body.attendance_period_mode)) {
+      return res.status(400).json({ error: 'Selecciona cierre al día 30 o calendario completo' });
+    }
+    if (req.body?.attendance_proration_basis !== undefined && !['period_workdays', 'weekly_daily'].includes(req.body.attendance_proration_basis)) {
+      return res.status(400).json({ error: 'Selecciona una base de prorrateo válida' });
+    }
+    if (req.body?.attendance_reference_workdays !== undefined) {
+      const value = req.body.attendance_reference_workdays;
+      if (!['string', 'number'].includes(typeof value) || !/^[1-7]$/.test(String(value))) {
+        return res.status(400).json({ error: 'Los días laborables de referencia deben ser un entero entre 1 y 7' });
+      }
+    }
     await setSetting(req.tdb, CONFIG_SETTING_KEY, JSON.stringify(merged));
     res.json({ ok: true, config: merged });
   } catch (error) { next(error); }
@@ -1339,6 +1385,11 @@ router.delete('/schedules/:id', requireNumericId, async (req, res, next) => {
 const AVATAR_COLORS = ['#6c47ff', '#f59e0b', '#10b981', '#3b82f6', '#ef4444', '#8b5cf6', '#ec4899', '#06b6d4'];
 
 function employeeBodyValues(body = {}) {
+  const restWeekday = body.rest_weekday === undefined || body.rest_weekday === null || body.rest_weekday === ''
+    ? null : (/^[0-6]$/.test(String(body.rest_weekday)) && ['string', 'number'].includes(typeof body.rest_weekday)
+      ? Number(body.rest_weekday) : NaN);
+  if (Number.isNaN(restWeekday)) throw badRequest('Selecciona un día de descanso válido');
+  if (restWeekday !== null && !positiveInt(body.schedule_id)) throw badRequest('Asigna un horario antes de elegir el descanso del empleado');
   return {
     name: sanitizeStr(body.name, 120),
     empCode: sanitizeStr(body.emp_code, 24),
@@ -1347,6 +1398,7 @@ function employeeBodyValues(body = {}) {
     department: sanitizeStr(body.department, 100),
     branchId: positiveInt(body.branch_id) || null,
     scheduleId: positiveInt(body.schedule_id) || null,
+    restWeekday,
     payType: normalizePayType(body.pay_type),
     payRate: Math.max(0, safeNum(body.pay_rate, 0)),
     phone: sanitizeStr(body.phone, 30),
@@ -1396,34 +1448,37 @@ router.post('/employees', async (req, res, next) => {
   try {
     const values = employeeBodyValues(req.body);
     if (!values.name) return res.status(400).json({ error: 'El nombre del empleado es obligatorio' });
-    if (!values.branchId) return res.status(400).json({ error: 'Selecciona la sucursal del empleado' });
-    const branch = await req.tdb.get('SELECT id FROM {s}.branches WHERE id=$1 AND active=1', [values.branchId]);
-    if (!branch) return res.status(400).json({ error: 'La sucursal seleccionada no está disponible' });
 
     const pin = req.body?.pin ? validatePin(req.body.pin) : '';
     const pinHash = pin ? await bcrypt.hash(pin, 10) : '';
 
-    const row = await req.tdb.get(
-      `INSERT INTO {s}.employees
-         (name, emp_code, position, department, hire_date, salary_base, phone, email, branch_id,
-          avatar_color, notes, schedule_id, pay_type, pay_rate, clock_enabled, pin_hash, qr_token, active, external_biometric_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$18,$17,$19)
-       RETURNING id, emp_code, qr_token`,
-      [
-        values.name, values.empCode, values.position, values.department, values.hireDate,
-        values.payRate, values.phone, values.email, values.branchId, values.avatarColor,
-        values.notes, values.scheduleId, values.payType, values.payRate, values.clockEnabled,
-        pinHash, values.active, createQrToken(), values.externalBiometricId || '',
-      ]
-    );
-    // Sin número capturado, el propio id sirve de folio y nunca colisiona.
-    if (!values.empCode) {
-      const numbered = await req.tdb.get(
-        "UPDATE {s}.employees SET emp_code = lpad(id::text, 4, '0') WHERE id = $1 RETURNING emp_code",
-        [row.id]
+    const row = await req.tdb.tx(async (tx) => {
+      const assignments = await employeeBranchValues(tx, req.body);
+      values.branchId = assignments.branchId;
+      const created = await tx.get(
+        `INSERT INTO {s}.employees
+           (name, emp_code, position, department, hire_date, salary_base, phone, email, branch_id,
+            avatar_color, notes, schedule_id, pay_type, pay_rate, clock_enabled, pin_hash, qr_token, active, external_biometric_id, rest_weekday)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$18,$17,$19,$20)
+         RETURNING id, emp_code, qr_token`,
+        [
+          values.name, values.empCode, values.position, values.department, values.hireDate,
+          values.payRate, values.phone, values.email, values.branchId, values.avatarColor,
+          values.notes, values.scheduleId, values.payType, values.payRate, values.clockEnabled,
+          pinHash, values.active, createQrToken(), values.externalBiometricId || '', values.restWeekday,
+        ]
       );
-      row.emp_code = numbered?.emp_code || row.emp_code;
-    }
+      await saveEmployeeBranches(tx, created.id, assignments);
+      // Sin número capturado, el propio id sirve de folio y nunca colisiona.
+      if (!values.empCode) {
+        const numbered = await tx.get(
+          "UPDATE {s}.employees SET emp_code = lpad(id::text, 4, '0') WHERE id = $1 RETURNING emp_code",
+          [created.id]
+        );
+        created.emp_code = numbered?.emp_code || created.emp_code;
+      }
+      return created;
+    });
     res.json({ id: row.id, emp_code: row.emp_code, qr_token: row.qr_token });
   } catch (error) {
     if (error?.code === '23505') return res.status(409).json({ error: 'El número de empleado o ID del lector ya está en uso' });
@@ -1435,20 +1490,28 @@ router.put('/employees/:id', requireNumericId, async (req, res, next) => {
   try {
     const values = employeeBodyValues(req.body);
     if (!values.name) return res.status(400).json({ error: 'El nombre del empleado es obligatorio' });
-    if (!values.branchId) return res.status(400).json({ error: 'Selecciona la sucursal del empleado' });
-    const result = await req.tdb.run(
-      `UPDATE {s}.employees SET name=$1, emp_code=COALESCE(NULLIF($2,''), emp_code), position=$3, department=$4,
-              hire_date=$5, phone=$6, email=$7, branch_id=$8, avatar_color=$9, notes=$10,
-              schedule_id=$11, pay_type=$12, pay_rate=$13, salary_base=$13, clock_enabled=$14, active=$15,
-              external_biometric_id=COALESCE($16, external_biometric_id)
-       WHERE id=$17`,
-      [
-        values.name, values.empCode, values.position, values.department, values.hireDate,
-        values.phone, values.email, values.branchId, values.avatarColor, values.notes,
-        values.scheduleId, values.payType, values.payRate, values.clockEnabled, values.active,
-        values.externalBiometricId, req.params.id,
-      ]
-    );
+    const result = await req.tdb.tx(async (tx) => {
+      const current = await tx.get('SELECT id FROM {s}.employees WHERE id=$1 FOR UPDATE', [req.params.id]);
+      if (!current) return { rowCount: 0 };
+      const assignments = await employeeBranchValues(tx, req.body, current.id);
+      values.branchId = assignments.branchId;
+      const updated = await tx.run(
+        `UPDATE {s}.employees SET name=$1, emp_code=COALESCE(NULLIF($2,''), emp_code), position=$3, department=$4,
+                hire_date=$5, phone=$6, email=$7, branch_id=$8, avatar_color=$9, notes=$10,
+                schedule_id=$11, pay_type=$12, pay_rate=$13, salary_base=$13, clock_enabled=$14, active=$15,
+                external_biometric_id=COALESCE($16, external_biometric_id),
+                rest_weekday=CASE WHEN $18::boolean THEN $19::integer ELSE rest_weekday END
+         WHERE id=$17`,
+        [
+          values.name, values.empCode, values.position, values.department, values.hireDate,
+          values.phone, values.email, values.branchId, values.avatarColor, values.notes,
+          values.scheduleId, values.payType, values.payRate, values.clockEnabled, values.active,
+          values.externalBiometricId, req.params.id, req.body?.rest_weekday !== undefined, values.restWeekday,
+        ]
+      );
+      await saveEmployeeBranches(tx, current.id, assignments);
+      return updated;
+    });
     if (!result.rowCount) return res.status(404).json({ error: 'Empleado no encontrado' });
     res.json({ ok: true });
   } catch (error) {
@@ -1583,6 +1646,13 @@ router.post('/punches', async (req, res, next) => {
 
     const employee = await req.tdb.get('SELECT id, branch_id FROM {s}.employees WHERE id=$1 AND active=1', [employeeId]);
     if (!employee) return res.status(404).json({ error: 'Empleado no encontrado' });
+    const branchId = req.body?.branch_id === undefined ? positiveInt(employee.branch_id) : positiveInt(req.body.branch_id);
+    if (!branchId) return res.status(400).json({ error: 'Selecciona la sucursal de la checada' });
+    const assigned = await req.tdb.get(
+      `SELECT b.id FROM {s}.employees e JOIN {s}.branches b ON b.id=$2 AND b.active=1
+       WHERE e.id=$1 AND ${employeeBranchCondition('$2')}`, [employeeId, branchId]
+    );
+    if (!assigned) return res.status(400).json({ error: 'El empleado no está asignado a esa sucursal' });
 
     const row = await req.tdb.tx(async (tx) => {
       await lockEmployeePunches(tx, employeeId);
@@ -1594,7 +1664,7 @@ router.post('/punches', async (req, res, next) => {
          VALUES ($1,$2,$3, (($4::text || ' ' || $5::text)::timestamp AT TIME ZONE $6), $4::date, 'manual', $7, 'admin', $8)
          RETURNING id, punched_at`,
         [
-          employeeId, employee.branch_id, type, date, time, req.timezone,
+          employeeId, branchId, type, date, time, req.timezone,
           sanitizeStr(req.body?.notes, 200), req.user?.username || 'owner',
         ]
       );
@@ -1692,25 +1762,26 @@ router.get('/reports/attendance', async (req, res, next) => {
     const today = await businessToday(req.tdb, req.timezone);
     const { from, to } = parseRange(req.query, today, cfg);
     const cashierBranch = req.user.role === 'cashier' ? Number(req.user.branchId) : 0;
+    if (req.user.role === 'cashier' && !positiveInt(cashierBranch)) return res.status(403).json({ error: 'Tu caja no tiene una sucursal asignada' });
     const attendance = withNotices(await buildRangeAttendance(req.tdb, req.timezone, {
       from,
       to,
       employeeId: req.query?.employee_id,
       branchId: cashierBranch || req.query?.branch_id,
-      grouping: req.query?.group,
+      grouping: req.user.role === 'owner' ? req.query?.group : 'day',
       today,
     }), cfg, today);
-    if (cashierBranch) return res.json(cashierAttendanceView(attendance, today, cfg));
+    if (req.user.role !== 'owner') return res.json(cashierAttendanceView(attendance, today, cfg));
     res.json({ ...attendance, today });
   } catch (error) { next(error); }
 });
 
-/** Tablero del módulo: quién está dentro ahora mismo y cómo va la semana. */
+/** Tablero del módulo: quién está dentro ahora mismo y cómo va el periodo configurado. */
 router.get('/overview', async (req, res, next) => {
   try {
     const cfg = await loadConfig(req.tdb);
     const today = await businessToday(req.tdb, req.timezone);
-    const week = periodPreset('week', today, cfg);
+    const week = periodPreset('current', today, cfg);
 
     const [todayAttendance, weekAttendance, devices, lastPunches] = await Promise.all([
       buildRangeAttendance(req.tdb, req.timezone, { from: today, to: today, grouping: 'day', today }),
@@ -1728,9 +1799,11 @@ router.get('/overview', async (req, res, next) => {
     res.json({
       today,
       week,
+      period: { ...week, ...measurementPeriod(cfg) },
+      tracking: todayAttendance.tracking,
       totals_today: todayAttendance.totals,
       totals_week: weekAttendance.totals,
-      // Extra de la semana: sólo lo que rebasa la jornada semanal configurada de cada empleado.
+      // Extra del periodo: sólo lo que rebasa la jornada configurada de cada empleado.
       week_extra_minutes: weekAttendance.rows.reduce((sum, row) => sum + (row.progress?.extra_minutes || 0), 0),
       employees_tracked: todayAttendance.rows.length,
       present_now: present,
@@ -1774,6 +1847,7 @@ router.get('/payroll/preview', async (req, res, next) => {
       branchId: req.query?.branch_id,
       employeeId: req.query?.employee_id,
       grouping: 'day',
+      primaryOnly: true,
     });
     const adjustmentsByEmployee = await pendingAdvanceAdjustments(req.tdb, to);
     res.json({ ...computePayroll({ attendance, from, to, adjustmentsByEmployee }), config: attendance.config, today });
@@ -1808,7 +1882,7 @@ router.post('/payroll/periods', async (req, res, next) => {
 
     const periodType = PAYROLL_PERIOD_TYPES.includes(req.body?.period_type) ? req.body.period_type : 'custom';
     const branchId = positiveInt(req.body?.branch_id) || null;
-    const attendance = await buildRangeAttendance(req.tdb, req.timezone, { from, to, branchId, grouping: 'day' });
+    const attendance = await buildRangeAttendance(req.tdb, req.timezone, { from, to, branchId, grouping: 'day', primaryOnly: true });
     const payroll = computePayroll({ attendance, from, to, adjustmentsByEmployee: await pendingAdvanceAdjustments(req.tdb, to) });
     if (!payroll.items.length) return res.status(400).json({ error: 'No hay empleados con checador activo en ese periodo' });
 

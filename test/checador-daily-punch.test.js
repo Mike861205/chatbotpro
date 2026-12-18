@@ -154,6 +154,17 @@ test('tras la salida la jornada queda cerrada para cualquier método', async () 
   assert.equal(kiosk.tenantDb.punches.length, 2);
 });
 
+test('empezar el seguimiento mañana no impide guardar hoy y tampoco permite otra jornada duplicada', async () => {
+  const kiosk = context(fakeDb(), { attendance_start_enabled: 1, attendance_start_date: '2026-12-18' });
+  assert.equal((await punch(kiosk, 'qr', 'in')).status, 200);
+  assert.equal((await punch(kiosk, 'pin', 'out')).status, 200);
+  const duplicate = await punch(kiosk, 'qr', 'in');
+  assert.equal(duplicate.status, 409);
+  assert.match(duplicate.body.error, /jornada de hoy ya está completa/);
+  assert.deepEqual(kiosk.tenantDb.punches.map(row => [row.punch_type, row.business_date, row.status]),
+    [['in', TODAY, 'valid'], ['out', TODAY, 'valid']]);
+});
+
 test('no hay salida sin entrada ni movimientos de comida', async () => {
   const kiosk = context(fakeDb());
   const out = await punch(kiosk, 'pin', 'out');

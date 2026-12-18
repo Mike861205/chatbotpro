@@ -21,6 +21,7 @@
   const DONE_RESET_MS = 6000;
   const DONE_WARNING_RESET_MS = 10000;   // con advertencias se deja más tiempo para leerlas
   const PROGRESS_META = {
+    pending: ['Por iniciar', 'info', 'ph-calendar-plus'],
     done: ['Jornada completa', 'ok', 'ph-seal-check'],
     ahead: ['Vas adelantado', 'ok', 'ph-trend-up'],
     on_track: ['Vas en ritmo', 'info', 'ph-gauge'],
@@ -71,7 +72,8 @@
    * con la marca de lo que debería llevar al cierre de hoy y los avisos activos.
    */
   function renderWeek(node, state, { notices = state?.notices || [], compact = false } = {}) {
-    const progress = state?.week?.progress;
+    const period = state?.period || state?.week;
+    const progress = period?.progress;
     const hasGoal = Boolean(progress?.goal_minutes);
     if (!hasGoal && !notices.length) {
       node.hidden = true;
@@ -82,23 +84,16 @@
     if (hasGoal) {
       const [label, tone, icon] = PROGRESS_META[progress.status] || PROGRESS_META.on_track;
       const fill = Math.max(0, Math.min(100, progress.percent));
-      const pace = Math.max(0, Math.min(100, progress.pace_percent));
-      const showPace = pace > 0 && pace < 100 && progress.status !== 'done';
-      const foot = progress.status === 'done'
-        ? `¡Cumpliste tu jornada de ${formatHours(progress.goal_minutes)} esta semana!${progress.extra_minutes ? ` Llevas ${formatHours(progress.extra_minutes)} extra.` : ''}`
-        : [
-          `Te faltan <b>${formatHours(progress.remaining_minutes)}</b>`,
-          progress.days_left ? `≈ ${formatHours(progress.needed_per_day_minutes)} por día` : '',
-          showPace ? `hoy deberías llevar ${formatHours(progress.pace_minutes)}` : '',
-        ].filter(Boolean).join(' · ');
+      const foot = progress.status === 'pending' ? 'El seguimiento aún no comienza.' : progress.status === 'done'
+        ? 'Meta alcanzada.' : `Te faltan <b>${formatHours(progress.remaining_minutes)}</b>`;
       bar = `<div class="ck-week-head">
-          <span><i class="ph-bold ph-chart-bar-horizontal"></i> Mi semana</span>
+          <span><i class="ph-bold ph-chart-bar-horizontal"></i> ${esc(period?.title || 'Mi semana')}</span>
           <span class="ck-week-tag ${tone}"><i class="ph-bold ${icon}"></i> ${label}</span>
         </div>
         <div class="ck-week-value"><b>${formatHours(progress.worked_minutes)}</b> de ${formatHours(progress.goal_minutes)} <em>${Math.round(progress.percent)}%</em></div>
-        <div class="ck-week-track ${tone}" style="--ck-fill:${fill}%;--ck-pace:${pace}%" role="progressbar"
-          aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(fill)}" aria-label="Avance de la jornada semanal">
-          <span class="ck-week-fill"></span>${showPace ? '<span class="ck-week-pace"></span>' : ''}
+        <div class="ck-week-track ${tone}" style="--ck-fill:${fill}%" role="progressbar"
+          aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(fill)}" aria-label="Avance de la jornada del periodo">
+          <span class="ck-week-fill"></span>
         </div>
         ${compact ? '' : `<p class="ck-week-foot">${foot}</p>`}`;
     }
@@ -106,8 +101,11 @@
     node.hidden = false;
   }
 
-  function formatClock(date) {
-    return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  function formatClock(date, { seconds = false } = {}) {
+    return date.toLocaleTimeString('es-MX', {
+      timeZone: DEVICE?.timezone || undefined,
+      hour: '2-digit', minute: '2-digit', ...(seconds ? { second: '2-digit' } : {}), hourCycle: 'h23',
+    });
   }
 
   async function post(path, body) {
@@ -154,8 +152,10 @@
   /* ─────────── Reloj de pantalla ─────────── */
   function tickClock() {
     const now = new Date();
-    $('#ckTime').textContent = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
-    $('#ckDate').textContent = now.toLocaleDateString('es-MX', { weekday: 'long', day: 'numeric', month: 'long' });
+    $('#ckTime').textContent = formatClock(now, { seconds: true });
+    $('#ckDate').textContent = now.toLocaleDateString('es-MX', {
+      timeZone: DEVICE?.timezone || undefined, weekday: 'long', day: 'numeric', month: 'long',
+    });
   }
 
   /* ─────────── Navegación entre pasos ─────────── */
@@ -299,9 +299,9 @@
       const entry = STATE.day_entry_at ? formatClock(new Date(STATE.day_entry_at)) : '—';
       const exit = STATE.day_exit_at ? formatClock(new Date(STATE.day_exit_at)) : '—';
       actions.innerHTML = `<div class="ck-day-closed">
-        <i class="ph-fill ph-seal-check"></i>
-        <div><b>Tu jornada de hoy ya está registrada</b>
-        <span>Entrada ${entry} · Salida ${exit}. Podrás volver a checar en tu siguiente jornada.</span></div>
+        <i class="ph-fill ph-info"></i>
+        <div><b>Hoy ya tienes una jornada registrada</b>
+        <span>Entrada ${entry} · Salida ${exit}. No se registró una nueva checada. Podrás volver a checar en tu siguiente jornada.</span></div>
       </div>`;
     } else actions.innerHTML = STATE.available.map((type, index) => {
       const meta = PUNCH_LABELS[type] || PUNCH_LABELS.in;
@@ -572,7 +572,7 @@
     $('#ckDoneMark').className = `ck-done-mark ck-done-${meta.tone}`;
     $('#ckDoneTitle').textContent = `${meta.label} registrada`;
     $('#ckDoneName').textContent = data.employee.name;
-    $('#ckDoneTime').textContent = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
+    $('#ckDoneTime').textContent = formatClock(at);
     const extras = [`Acumulado de hoy: ${formatMinutes(data.state.worked_minutes_today)}`];
     if (data.punch.distance_m !== null && data.punch.distance_m !== undefined) {
       extras.push(`a ${data.punch.distance_m} m del punto autorizado`);
@@ -594,6 +594,7 @@
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data?.error || 'Checador no disponible');
       DEVICE = data;
+      tickClock();
     } catch (error) {
       $('#ckBoot').innerHTML = `<div class="ck-boot-mark"><i class="ph-bold ph-warning-circle"></i></div><strong>${esc(error.message)}</strong>`;
       return;

@@ -10,6 +10,7 @@
   const $$c = (selector) => [...document.querySelectorAll(selector)];
   // Una caja con el checador sólo consulta la distribución de horas de su sucursal.
   const cashierMode = () => typeof isCashierUser === 'function' && isCashierUser();
+  const employeeViewMode = () => cashierMode() || (typeof ME !== 'undefined' && ME?.role === 'staff');
 
   const WEEKDAYS = [
     [1, 'Lunes'], [2, 'Martes'], [3, 'Miércoles'], [4, 'Jueves'],
@@ -25,6 +26,8 @@
     monthly: 'Mensual', biweekly: 'Quincenal', weekly: 'Semanal', daily: 'Por día', hourly: 'Por hora',
   };
   const STATUS_META = {
+    antes_inicio: ['Antes del inicio', 'rest'],
+    fuera_medicion: ['Fuera de medición', 'rest'],
     trabajado: ['Trabajado', 'ok'],
     falta: ['Falta', 'bad'],
     pendiente: ['Pendiente', 'rest'],
@@ -50,8 +53,8 @@
   let INCIDENCES = [];
   let TAB = 'board';
   let BOOTED = false;
-  let RANGE = { preset: 'week', from: '', to: '' };
-  let PAY_RANGE = { preset: 'biweek', from: '', to: '' };
+  let RANGE = { preset: 'current', from: '', to: '' };
+  let PAY_RANGE = { preset: 'current', from: '', to: '' };
   let SCHEDULE_DRAFT = [];
   let BADGE_EMPLOYEE = null;
   let LINK_DEVICE = null;
@@ -112,6 +115,7 @@
 
   /* ═══════════ Avance contra la jornada semanal ═══════════ */
   const PROGRESS_META = {
+    pending: ['Por iniciar', 'info', 'ph-calendar-plus'],
     done: ['Jornada completa', 'ok', 'ph-seal-check'],
     ahead: ['Adelantado', 'ok', 'ph-trend-up'],
     on_track: ['En ritmo', 'info', 'ph-gauge'],
@@ -131,15 +135,40 @@
     return `${Number.isInteger(n) ? n : n.toFixed(1)}%`;
   }
 
+  /** Desglose de la meta y de las fechas que sí participan en el seguimiento. */
+  function goalCalculation(progress) {
+    if (employeeViewMode()) return '';
+    const calculation = progress?.calculation;
+    if (!calculation) return '';
+    const formula = calculation.basis === 'weekly_daily'
+      ? calculation.capped_to_period
+        ? `Base semanal: ${hours(calculation.reference_weekly_minutes)} h ÷ ${calculation.reference_work_days} días. Se aplica el tope del periodo (${hours(calculation.period_minutes)} h); meta computable: ${hours(progress.goal_minutes)} h.`
+        : `${hours(calculation.reference_weekly_minutes)} h semanales ÷ ${calculation.reference_work_days} días de referencia × ${calculation.goal_days} días computables = ${hours(progress.goal_minutes)} h.`
+      : calculation.basis === 'period_goal' && calculation.period_minutes && calculation.period_work_days
+      ? `${hours(calculation.period_minutes)} h ÷ ${calculation.period_work_days} días laborables del periodo × ${calculation.goal_days} días computables = ${hours(progress.goal_minutes)} h.`
+      : `Meta proporcional al periodo de referencia del negocio: ${calculation.goal_days} días computables = ${hours(progress.goal_minutes)} h.`;
+    return `<div class="chk-goal-calculation"><b>Cómo se calcula:</b> ${esc(formula)}
+      ${calculation.basis === 'weekly_daily' ? `<span>Meta del periodo completo: ${hours(calculation.period_minutes)} h. El prorrateo semanal aplica al arranque parcial.</span>` : ''}
+      <span>Periodo consultado: ${calculation.calendar_days} días calendario · ${calculation.period_work_days} laborables · ${calculation.period_rest_days} descansos${progress.work_days_per_week ? ' según el horario' : ' (sin horario: se usan días calendario)'}.</span>
+      ${calculation.tracking_from ? `<span>Seguimiento: ${esc(dayLabel(calculation.tracking_from))} a ${esc(dayLabel(calculation.tracking_to))}, ambos incluidos · ${calculation.tracking_work_days} días laborables.</span>` : ''}
+      ${calculation.excluded_start_work_days ? `<span>Se excluyen ${calculation.excluded_start_work_days} días laborables anteriores al inicio.</span>` : ''}
+      ${calculation.excluded_incidence_work_days ? `<span>Se excluyen ${calculation.excluded_incidence_work_days} días de la meta por incidencias sin horas trabajadas.</span>` : ''}
+      ${calculation.excluded_calendar_days ? `<span>El día 31 queda fuera de esta medición. Sus checadas se conservan para consulta${calculation.excluded_calendar_worked_minutes ? `: ${hours(calculation.excluded_calendar_worked_minutes)} h registradas que no se aplican a la meta` : ''}.</span>` : ''}
+    </div>`;
+  }
+
   /** Barra de progreso de horas trabajadas contra la meta, con la marca de «dónde debería ir hoy». */
   function progressBar(progress, { compact = false } = {}) {
     if (!progress || !progress.goal_minutes) return '';
+    if (employeeViewMode()) return employeeProgressBar(progress);
     const [label, tone, icon] = PROGRESS_META[progress.status] || PROGRESS_META.none;
     const fill = Math.max(0, Math.min(100, progress.percent));
     const pace = Math.max(0, Math.min(100, progress.pace_percent));
     const showPace = pace > 0 && pace < 100 && progress.status !== 'done';
     const paceTitle = `Al cierre de hoy debería llevar ${hours(progress.pace_minutes)} h`;
-    const detail = progress.status === 'done'
+    const detail = progress.status === 'pending'
+      ? '<span><i class="ph-bold ph-calendar-plus"></i> El seguimiento aún no comienza.</span>'
+      : progress.status === 'done'
       ? `<span><i class="ph-bold ph-confetti"></i> Jornada cubierta${progress.extra_minutes ? ` · ${hours(progress.extra_minutes)} h extra` : ''}</span>`
       : `<span><i class="ph-bold ph-hourglass-medium"></i> Faltan <b>${hours(progress.remaining_minutes)} h</b></span>
          ${progress.days_left ? `<span><i class="ph-bold ph-calendar-dots"></i> ≈ ${hours(progress.needed_per_day_minutes)} h/día en ${progress.days_left} día(s)</span>` : ''}
@@ -156,6 +185,7 @@
         ${showPace ? `<span class="chk-progress-pace" title="${esc(paceTitle)}"></span>` : ''}
       </div>
       ${compact ? '' : `<div class="chk-progress-foot">${detail}</div>`}
+      ${compact ? '' : goalCalculation(progress)}
     </div>`;
   }
 
@@ -220,6 +250,8 @@
     ]);
     BASE = config;
     EMPLOYEES = employees;
+    if (!BOOTED) applyDefaultPeriod();
+    renderTrackingNotice();
     fillSelectors();
   }
 
@@ -232,11 +264,14 @@
   async function loadAttendance() {
     const params = rangeQuery(RANGE);
     if (!params) { toast('Selecciona las dos fechas del rango', true); return; }
-    params.set('group', $c('#chkGroup').value);
+    params.set('group', employeeViewMode() ? 'day' : $c('#chkGroup').value);
     if ($c('#chkBranchFilter').value) params.set('branch_id', $c('#chkBranchFilter').value);
     if ($c('#chkEmployeeFilter').value) params.set('employee_id', $c('#chkEmployeeFilter').value);
     ATTENDANCE = await api(`/api/checador/reports/attendance?${params}`);
-    if (cashierMode() && !$c('#chkEmployeeFilter').value) {
+    if (RANGE.preset === 'current' && ATTENDANCE.measurement_period) RANGE.preset = ATTENDANCE.measurement_period;
+    $$c('#chkPresets button').forEach((button) => button.classList.toggle('on', button.dataset.preset === RANGE.preset));
+    renderTrackingNotice(ATTENDANCE.tracking, ATTENDANCE.measurement_period);
+    if (employeeViewMode() && !$c('#chkEmployeeFilter').value) {
       // La caja no consulta el directorio de empleados: arma el filtro con el personal de su sucursal.
       EMPLOYEES = ATTENDANCE.rows.map((row) => ({ id: row.employee.id, name: row.employee.name, emp_code: row.employee.emp_code, active: 1 }));
       $c('#chkEmployeeFilter').innerHTML = employeeOptions('');
@@ -273,6 +308,32 @@
   }
 
   /* ═══════════ Selectores compartidos ═══════════ */
+  function applyDefaultPeriod() {
+    const preset = { weekly: 'week', biweekly: 'biweek', monthly: 'month' }[BASE?.config?.default_payroll_period] || 'biweek';
+    RANGE = { preset, from: '', to: '' };
+    PAY_RANGE = { preset, from: '', to: '' };
+    $$c('#chkPresets button, #chkPayrollPresets button').forEach((button) => button.classList.toggle('on', button.dataset.preset === preset));
+  }
+
+  function renderTrackingNotice(tracking = null, preset = '') {
+    if (employeeViewMode()) {
+      $c('#chkTrackingNotice').hidden = true;
+      $c('#chkTrackingNotice').innerHTML = '';
+      return;
+    }
+    const config = BASE?.config || {};
+    const start = tracking?.start_date ?? config.attendance_start_date;
+    const enabled = tracking?.enabled ?? Boolean(config.attendance_start_enabled);
+    const period = preset || { weekly: 'week', biweekly: 'biweek', monthly: 'month' }[config.default_payroll_period] || 'biweek';
+    const closed = (tracking?.period_mode ?? config.attendance_period_mode) === 'closed_30';
+    const labels = { week: 'Semanal', biweek: closed ? 'Quincenal · del 1 al 15 y del 16 al 30 (febrero: 28 o 29)' : 'Quincenal · del 1 al 15 y del 16 al último día del mes', month: closed ? 'Mensual · del 1 al 30 (febrero: 28 o 29)' : 'Mensual · mes calendario completo' };
+    const note = $c('#chkTrackingNotice');
+    note.hidden = false;
+    note.innerHTML = `<b>Periodo de referencia:</b> ${esc(labels[period] || labels.biweek)}`
+      + (enabled && start ? `<br><b>Contar asistencia desde ${esc(new Date(`${start}T12:00:00`).toLocaleDateString('es-MX', { day: 'numeric', month: 'long', year: 'numeric' }))}.</b> Los días anteriores no generan faltas ni horas por completar.` : '')
+      + (closed ? '<br>El día 31 se conserva para consulta y no suma horas ni faltas a las metas quincenal y mensual.' : '');
+  }
+
   function branchOptions(selected = '', allLabel = 'Todas las sucursales') {
     return [`<option value="">${allLabel}</option>`]
       .concat((BASE?.branches || []).map((branch) => (
@@ -308,8 +369,8 @@
       ['#10b981', 'ph-user-check', OVERVIEW.present_now, 'Dentro ahora mismo'],
       ['#f59e0b', 'ph-timer', OVERVIEW.late_today, 'Retardos de hoy'],
       ['#ef4444', 'ph-user-minus', OVERVIEW.absent_today, 'Faltas o sin entrada hoy'],
-      ['#3b82f6', 'ph-hourglass-medium', `${hours(OVERVIEW.totals_week.worked_minutes)} h`, 'Horas de la semana'],
-      ['#ec4899', 'ph-arrow-fat-line-up', `${hours(OVERVIEW.week_extra_minutes ?? 0)} h`, 'Extra sobre la jornada semanal'],
+      ['#3b82f6', 'ph-hourglass-medium', `${hours(OVERVIEW.totals_week.worked_minutes)} h`, `Horas ${OVERVIEW.period?.scope_label || 'esta semana'}`],
+      ['#ec4899', 'ph-arrow-fat-line-up', `${hours(OVERVIEW.week_extra_minutes ?? 0)} h`, `Extra de ${OVERVIEW.period?.label || 'la semana'}`],
     ];
     $c('#chkKpis').innerHTML = cards.map(([color, icon, value, label]) => `
       <div class="chk-kpi">
@@ -344,7 +405,7 @@
             ${day.late_minutes ? `<span class="chk-tag warn">+${day.late_minutes} min tarde</span>` : ''}
             ${day.overtime_minutes ? `<span class="chk-tag info">Extra ${hours(day.overtime_minutes)} h</span>` : ''}
           </div>
-          ${weekProgress?.goal_minutes ? `<div class="chk-today-week"><small>Semana</small>${progressBar(weekProgress, { compact: true })}</div>` : ''}
+          ${weekProgress?.goal_minutes ? `<div class="chk-today-week"><small>${esc(OVERVIEW.period?.label || 'Semana')}</small>${progressBar(weekProgress, { compact: true })}</div>` : ''}
         </article>`;
       }).join('')
       : emptyState('ph-user-plus', 'Aún no hay empleados en el checador', 'Da de alta a tu personal en la pestaña Empleados y asígnales un horario.');
@@ -359,7 +420,7 @@
               <td>${esc(punch.employee_name)}${punch.emp_code ? `<small> · ${esc(punch.emp_code)}</small>` : ''}</td>
               <td><span class="chk-tag ${punch.punch_type === 'in' ? 'ok' : punch.punch_type === 'out' ? 'bad' : 'warn'}">${esc(PUNCH_LABELS[punch.punch_type] || punch.punch_type)}</span></td>
               <td>${esc(METHOD_LABELS[punch.method] || punch.method)}</td>
-              <td>${esc(punch.device_name || (punch.source === 'admin' ? 'Capturada en el panel' : '—'))}</td>
+              <td>${esc(punch.device_name || (punch.source === 'admin' ? 'Capturada en el panel' : '—'))}<small>${esc(punch.branch_name || '')}</small></td>
               <td>${punch.photo_url ? `<a href="${esc(punch.photo_url)}" target="_blank" rel="noopener"><img class="chk-thumb" src="${esc(punch.photo_url)}" alt="" /></a>` : '—'}</td>
               <td class="num">${punch.status === 'valid'
                 ? `<button class="btn btn-ghost btn-sm" type="button" data-chk-punch-void="${punch.id}" title="Anular checada"><i class="ph-bold ph-prohibit"></i> Anular</button>`
@@ -378,16 +439,18 @@
       </div>`).join('');
   }
 
-  /** «92:00 h por quincena» o, en rangos libres, la jornada semanal prorrateada. */
+  /** Meta completa del periodo o referencia proporcional para rangos libres. */
   function goalCaption(goal) {
     if (!goal) return '';
     if (goal.minutes) return `${hours(goal.minutes)} h por ${goal.label}`;
+    if (goal.reference_minutes) return `${hours(goal.reference_minutes)} h/${goal.reference_label}, proporcional al ${goal.label}`;
     return `${hours(goal.weekly_minutes)} h/semana, proporcional al ${goal.label}`;
   }
 
   /** Extra sólo cuando rebasa la jornada del periodo; si no la cubre, lo que falta por completar. */
   function extraCell(progress) {
     if (!progress?.goal_minutes) return '<span class="chk-pill">—</span>';
+    if (progress.status === 'pending') return '<span class="chk-tag info">Por iniciar</span>';
     if (progress.extra_minutes > 0) {
       return `<span class="chk-pill ok"><i class="ph-bold ph-arrow-fat-line-up"></i> +${hours(progress.extra_minutes)} h extra</span>`;
     }
@@ -410,11 +473,52 @@
       remaining: sum('remaining_minutes'),
       percent: goal ? (worked / goal) * 100 : 0,
       behind: withGoal.filter((progress) => progress.status === 'behind').length,
+      pending: withGoal.every((progress) => progress.status === 'pending'),
     };
+  }
+
+  function employeeProgressBar(progress) {
+    if (!progress?.goal_minutes) return '';
+    const fill = Math.max(0, Math.min(100, Number(progress.percent) || 0));
+    const label = progress.status === 'pending' ? 'Por iniciar' : progress.status === 'done' ? 'Meta alcanzada' : 'En progreso';
+    return `<div class="chk-employee-progress">
+      <div><b>${hours(progress.worked_minutes)} h</b> de ${hours(progress.goal_minutes)} h <span>${pct(progress.percent)} · ${label}</span></div>
+      <div class="chk-progress-track" role="progressbar" aria-label="Progreso individual" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${fill}" style="--chk-fill:${fill}%"><span class="chk-progress-fill"></span></div>
+    </div>`;
+  }
+
+  function employeeClockTime(minutes) {
+    if (minutes === null || minutes === undefined || !Number.isFinite(Number(minutes))) return '—';
+    const value = Number(minutes);
+    return `${pad(Math.floor(value / 60))}:${pad(value % 60)}`;
+  }
+
+  function renderEmployeeAttendance() {
+    $c('#chkAttendanceTotals').hidden = true;
+    $c('#chkAttendanceTotals').innerHTML = '';
+    $c('#chkAttendanceRange').textContent = `${dayLabel(ATTENDANCE.from)} — ${dayLabel(ATTENDANCE.to)}`;
+    $c('#chkAttendanceTable').innerHTML = ATTENDANCE.rows.length ? `<div class="chk-employee-attendance-list">${ATTENDANCE.rows.map((row) => `
+      <article class="chk-employee-attendance" data-chk-employee="${row.employee.id}">
+        <div class="chk-cell-emp"><span class="chk-avatar sm" style="background:${esc(row.employee.avatar_color || '#6c47ff')}">${esc(initials(row.employee.name))}</span>
+          <div><b>${esc(row.employee.name)}</b><small>${row.employee.emp_code ? `No. ${esc(row.employee.emp_code)}` : ''}</small></div>
+        </div>
+        ${employeeProgressBar(row.progress)}
+        ${row.days.length ? `<div class="table-wrap"><table class="chk-table chk-table-compact chk-employee-day-table">
+          <thead><tr><th>Fecha</th><th>Entrada</th><th>Salida</th><th>Retardo</th><th class="num">Horas del día</th></tr></thead>
+          <tbody>${row.days.map((day) => `<tr>
+            <td>${esc(dayLabel(day.date))}${day.counts_toward_progress === false ? ' <span class="chk-tag rest" title="Estas horas no suman al progreso">Solo consulta</span>' : ''}</td><td>${employeeClockTime(day.entry_minutes)}</td>
+            <td>${day.open_shift ? '<span class="chk-tag info">En turno</span>' : employeeClockTime(day.exit_minutes)}</td>
+            <td>${day.late_minutes ? `<span class="chk-tag warn">${day.late_minutes} min</span>` : '—'}</td>
+            <td class="num"><b>${hours(day.worked_minutes)} h</b></td>
+          </tr>`).join('')}</tbody>
+        </table></div>` : '<p class="hint chk-employee-no-punches">Sin entradas o salidas registradas en este periodo.</p>'}
+      </article>`).join('')}</div>` : emptyState('ph-users', 'Sin empleados en el rango', 'No hay registros para los filtros seleccionados.');
   }
 
   function renderAttendance() {
     if (!ATTENDANCE) return;
+    if (employeeViewMode()) return renderEmployeeAttendance();
+    $c('#chkAttendanceTotals').hidden = false;
     const cashier = cashierMode();
     const goalVisible = !cashier || ATTENDANCE.goal?.visible !== false;
     const weeklyHours = ATTENDANCE.goal?.weekly_hours ?? BASE?.config?.standard_weekly_hours;
@@ -447,9 +551,11 @@
 
     // Horarios que programan más horas que la jornada semanal: un aviso por horario, no por empleado.
     const overSchedules = new Map();
+    const noRestSchedules = new Set();
     if (!cashier) {
       for (const row of ATTENDANCE.rows) {
         const progress = row.progress;
+        if (progress?.work_days_per_week === 7) noRestSchedules.add(row.employee.schedule_name || 'Sin horario');
         if (!progress?.goal_minutes || !progress.work_days_per_week || !progress.goal_days) continue;
         const weekly = Math.round((progress.scheduled_minutes / progress.goal_days) * progress.work_days_per_week);
         if (weekly <= weeklyHours * 60) continue;
@@ -458,7 +564,9 @@
         overSchedules.set(name, { weekly: Math.max(current.weekly, weekly), people: current.people + 1 });
       }
     }
-    const scheduleAlerts = [...overSchedules.entries()].map(([name, info]) => (
+    const scheduleAlerts = [...noRestSchedules].map((name) => (
+      `<span class="chk-notice warn"><i class="ph-bold ph-calendar-x"></i> Hay empleados del horario «${esc(name)}» con los 7 días laborables. Asigna su descanso en Empleados → Editar → Descanso semanal, o define los descansos del horario.</span>`
+    )).join('') + [...overSchedules.entries()].map(([name, info]) => (
       `<span class="chk-notice warn"><i class="ph-bold ph-scales"></i> El horario «${esc(name)}» programa ${hours(info.weekly)} h por semana, ${hours(info.weekly - weeklyHours * 60)} h más que la jornada de ${esc(String(weeklyHours))} h (${info.people} empleado(s)).</span>`
     )).join('');
 
@@ -488,7 +596,7 @@
                 <div><b>${esc(row.employee.name)}</b><small>${esc([row.employee.emp_code && `No. ${row.employee.emp_code}`, row.employee.branch_name].filter(Boolean).join(' · '))}</small></div>
               </div>
             </td>
-            ${cell(1, `<span class="chk-chip"><i class="ph-bold ph-calendar-dots"></i> ${esc(row.employee.schedule_name || 'Sin horario')}</span>`)}
+            ${cell(1, `<span class="chk-chip"><i class="ph-bold ph-calendar-dots"></i> ${esc(row.employee.schedule_name || 'Sin horario')}</span>${row.employee.rest_weekday != null ? `<small>Descanso: ${esc(WEEKDAYS.find(([day]) => day === Number(row.employee.rest_weekday))?.[1] || '')}</small>` : ''}`)}
             ${cell(2, `${row.totals.worked_days}/${row.totals.scheduled_days}`, 'num')}
             ${cell(3, `<b>${hours(row.totals.worked_minutes)}</b>`, 'num')}
             ${cell(4, progress?.goal_minutes ? hours(progress.goal_minutes) : '—', 'num')}
@@ -511,7 +619,7 @@
         <td colspan="3"><b>Totales</b></td>
         <td class="num" data-label="Trabajadas"><b>${hours(totals.worked_minutes)}</b></td>
         <td class="num" data-label="Jornada">${team ? hours(team.goal) : '—'}</td>
-        <td class="num" data-label="Extra / Por completar">${team
+        <td class="num" data-label="Extra / Por completar">${team?.pending ? '<span class="chk-tag info">Por iniciar</span>' : team
           ? `${team.extra ? `<span class="chk-pill ok">+${hours(team.extra)} h extra</span> ` : ''}${team.remaining ? `<span class="chk-pill warn">Faltan ${hours(team.remaining)} h</span>` : ''}${!team.extra && !team.remaining ? '<span class="chk-pill ok">Jornada completa</span>' : ''}`
           : '—'}</td>
         <td class="num" data-label="Retardos">${totals.late_count}</td>
@@ -522,6 +630,7 @@
   }
 
   function renderDetail(employeeId) {
+    if (employeeViewMode()) return;
     const row = ATTENDANCE?.rows.find((item) => Number(item.employee.id) === Number(employeeId));
     if (!row) return;
     $c('#chkDetailName').textContent = row.employee.name;
@@ -547,13 +656,14 @@
         <thead><tr><th>Fecha</th><th>Horario</th><th>Entrada</th><th>Salida</th><th class="num">Trabajadas</th><th class="num">Comida</th><th class="num">Extra del día</th><th>Estado</th></tr></thead>
         <tbody>${row.days.map((day) => {
           const [label, tone] = STATUS_META[day.status] || [day.status, 'rest'];
+          const record = day.recorded || day;
           return `<tr class="${day.counts_absent ? 'is-absent' : ''}">
             <td><b>${dayLabel(day.date)}</b></td>
             <td>${day.schedule ? `${esc(day.schedule.start)}–${esc(day.schedule.end)}` : '—'}</td>
-            <td>${timeLabel(day.first_in)}${day.late_minutes ? ` <span class="chk-tag warn">+${day.late_minutes}m</span>` : ''}</td>
-            <td>${day.open_shift ? '<span class="chk-tag warn">Turno abierto</span>' : timeLabel(day.last_out)}${day.early_leave_minutes ? ` <span class="chk-tag warn">-${day.early_leave_minutes}m</span>` : ''}</td>
-            <td class="num"><b>${hours(day.worked_minutes)}</b></td>
-            <td class="num">${hours(day.break_minutes)}</td>
+            <td>${employeeClockTime(record.first_in ? record.first_in_minutes : null)}${day.late_minutes ? ` <span class="chk-tag warn">+${day.late_minutes}m</span>` : ''}</td>
+            <td>${record.open_shift ? '<span class="chk-tag warn">Turno abierto</span>' : employeeClockTime(record.last_out ? record.last_out_minutes : null)}${day.early_leave_minutes ? ` <span class="chk-tag warn">-${day.early_leave_minutes}m</span>` : ''}</td>
+            <td class="num"><b>${hours(record.worked_minutes)}</b>${day.recorded ? ' <span class="chk-tag rest">Solo consulta</span>' : ''}</td>
+            <td class="num">${hours(record.break_minutes)}</td>
             <td class="num">${hours(day.overtime_minutes)}</td>
             <td><span class="chk-tag ${tone}">${esc(day.incidence ? day.incidence.label : label)}</span></td>
           </tr>`;
@@ -582,7 +692,9 @@
           </span>
         </div>
         <div class="chk-emp-meta">
+          <span class="chk-emp-branches"><i class="ph-bold ph-buildings"></i> ${esc((employee.branch_ids?.length || 1) > 1 ? 'Rotativo' : 'Fijo')} · ${esc(employee.branch_names?.join(', ') || employee.branch_name || 'Sin sucursal')}</span>
           <span><i class="ph-bold ph-calendar-dots"></i> ${esc(employee.schedule_name || 'Sin horario')}</span>
+          <span><i class="ph-bold ph-bed"></i> Descanso: ${esc(employee.rest_weekday != null ? WEEKDAYS.find(([day]) => day === Number(employee.rest_weekday))?.[1] || '' : 'según horario')}</span>
           <span><i class="ph-bold ph-money"></i> ${esc(PAY_TYPE_LABELS[employee.pay_type] || employee.pay_type)} · ${currency(employee.pay_rate)}</span>
           <span class="${employee.has_pin ? 'ok' : 'warn'}"><i class="ph-bold ph-password"></i> ${employee.has_pin ? 'NIP configurado' : 'Sin NIP'}</span>
           <span><i class="ph-bold ph-fingerprint"></i> ${employee.credentials.length} credencial(es) del equipo</span>
@@ -988,6 +1100,13 @@
 
   function renderRules() {
     const config = BASE?.config || {};
+    $c('#chkTrackingEnabled').checked = Boolean(config.attendance_start_enabled);
+    $c('#chkTrackingStartDate').value = config.attendance_start_date || '';
+    $c('#chkMeasurementPeriod').value = config.default_payroll_period || 'biweekly';
+    $c('#chkWeekStartsOn').value = String(config.week_starts_on ?? 1);
+    $c('#chkPeriodMode').value = config.attendance_period_mode || 'calendar';
+    $c('#chkProrationBasis').value = config.attendance_proration_basis || 'period_workdays';
+    $c('#chkReferenceWorkdays').value = config.attendance_reference_workdays ?? 6;
     $c('#chkStdDaily').value = config.standard_daily_hours;
     $c('#chkStdWeekly').value = config.standard_weekly_hours;
     $c('#chkGoalBiweekly').value = config.goal_biweekly_hours;
@@ -1021,12 +1140,29 @@
   }
 
   function syncRuleVisibility() {
+    const tracking = $c('#chkTrackingEnabled').checked;
+    $c('#chkTrackingStartFields').hidden = !tracking;
+    $c('#chkTrackingStartDate').disabled = !tracking;
+    $c('#chkTrackingStartDate').required = tracking;
+    $c('#chkWeekStartsOn').disabled = $c('#chkMeasurementPeriod').value !== 'weekly';
+    const weeklyProration = $c('#chkProrationBasis').value === 'weekly_daily';
+    $c('#chkReferenceWorkdaysField').hidden = !weeklyProration;
+    $c('#chkReferenceWorkdays').disabled = !weeklyProration;
     $c('#chkOvertimeMultiplierField').hidden = $c('#chkOvertimeMode').value !== 'flat';
     $c('#chkLateAmountField').hidden = !['per_minute', 'per_incident'].includes($c('#chkLateMode').value);
   }
 
   async function saveRules() {
+    if ($c('#chkTrackingEnabled').checked && !$c('#chkTrackingStartDate').reportValidity()) return;
+    if ($c('#chkProrationBasis').value === 'weekly_daily' && !$c('#chkReferenceWorkdays').reportValidity()) return;
     const payload = {
+      attendance_start_enabled: $c('#chkTrackingEnabled').checked ? 1 : 0,
+      attendance_start_date: $c('#chkTrackingStartDate').value,
+      default_payroll_period: $c('#chkMeasurementPeriod').value,
+      week_starts_on: Number($c('#chkWeekStartsOn').value),
+      attendance_period_mode: $c('#chkPeriodMode').value,
+      attendance_proration_basis: $c('#chkProrationBasis').value,
+      attendance_reference_workdays: Number($c('#chkReferenceWorkdays').value),
       standard_daily_hours: Number($c('#chkStdDaily').value),
       standard_weekly_hours: Number($c('#chkStdWeekly').value),
       goal_biweekly_hours: Number($c('#chkGoalBiweekly').value),
@@ -1060,7 +1196,12 @@
       body: JSON.stringify(payload),
     });
     BASE.config = result.config;
+    ATTENDANCE = null;
+    PAYROLL = null;
+    applyDefaultPeriod();
+    renderTrackingNotice();
     renderRules();
+    await loadBoard();
     toast('Reglas de cálculo guardadas');
   }
 
@@ -1172,7 +1313,9 @@
     $c('#chkEmpCodeInput').value = employee?.emp_code || '';
     $c('#chkEmpPosition').value = employee?.position || '';
     $c('#chkEmpBranch').innerHTML = branchOptions(employee?.branch_id || '', 'Selecciona una sucursal');
+    renderEmployeeBranches(employee?.branch_ids || []);
     $c('#chkEmpSchedule').innerHTML = scheduleOptions(employee?.schedule_id || '');
+    $c('#chkEmpRestWeekday').value = employee?.rest_weekday ?? '';
     $c('#chkEmpHireDate').value = employee?.hire_date ? String(employee.hire_date).slice(0, 10) : '';
     $c('#chkEmpPayType').value = employee?.pay_type || 'monthly';
     $c('#chkEmpPayRate').value = employee?.pay_rate || '';
@@ -1196,11 +1339,26 @@
     setTimeout(() => $c('#chkEmpName').focus(), 60);
   }
 
+  function selectedEmployeeBranches() {
+    return [...new Set([
+      Number($c('#chkEmpBranch').value || 0),
+      ...$$c('#chkEmpBranches input:checked').map((input) => Number(input.value)),
+    ].filter(Boolean))];
+  }
+
+  function renderEmployeeBranches(selected = []) {
+    const primary = Number($c('#chkEmpBranch').value || 0);
+    $c('#chkEmpBranches').innerHTML = (BASE?.branches || [])
+      .filter((branch) => Number(branch.id) !== primary)
+      .map((branch) => `<label class="chk-branch-option"><input type="checkbox" value="${Number(branch.id)}" ${selected.map(Number).includes(Number(branch.id)) ? 'checked' : ''} /><span>${esc(branch.name)}</span></label>`).join('')
+      || '<span class="hint">No hay otras sucursales activas.</span>';
+  }
+
   function populateEmployeeBioDevices(employee) {
-    const branchId = Number($c('#chkEmpBranch').value || 0);
+    const branchIds = selectedEmployeeBranches();
     const eligibleDevices = (BASE?.devices || []).filter((device) => device.active
       && device.methods.includes('biometric') && device.methods.includes('pin')
-      && (!device.lock_to_branch || !device.branch_id || Number(device.branch_id) === branchId));
+      && (!device.lock_to_branch || !device.branch_id || branchIds.includes(Number(device.branch_id))));
     $c('#chkEmpBioDevice').innerHTML = eligibleDevices.length
       ? eligibleDevices.map((device) => `<option value="${device.id}">${esc(device.name)}${device.branch_name ? ` · ${esc(device.branch_name)}` : ''}</option>`).join('')
       : '<option value="">Sin liga compatible</option>';
@@ -1594,6 +1752,7 @@
 
   /* ═══════════ Pestañas ═══════════ */
   async function openTab(name) {
+    if (employeeViewMode() && name !== 'attendance') return;
     TAB = name;
     $$c('#chkTabs button').forEach((button) => button.classList.toggle('on', button.dataset.chkTab === name));
     $c('#chkPanelBoard').hidden = name !== 'board';
@@ -1622,7 +1781,7 @@
   }
 
   async function refreshCurrentTab() {
-    if (cashierMode()) {
+    if (employeeViewMode()) {
       await loadAttendance();
       toast('Información actualizada');
       return;
@@ -1643,6 +1802,9 @@
         if (element) element.hidden = true;
       });
       $c('#chkPanelAttendance').hidden = false;
+      $c('#view-checador').classList.add('chk-employee-view');
+      ['#chkKpis', '#chkTabs', '#chkGroup', '#chkExportBtn', '#chkBranchFilter', '#chkTrackingNotice', '#chkAttendanceTotals'].forEach((selector) => { $c(selector).hidden = true; });
+      $c('#chkAttendanceTitle').innerHTML = '<i class="ph-bold ph-users"></i> Asistencia por empleado';
       $c('#chkBranchFilter').value = '';
       await loadAttendance();
     } catch (error) {
@@ -1652,6 +1814,10 @@
 
   async function loadChecador() {
     if (cashierMode()) return loadCashierChecador();
+    if (employeeViewMode()) return loadCashierChecador();
+    $c('#view-checador').classList.remove('chk-employee-view');
+    ['#chkKpis', '#chkTabs', '#chkGroup', '#chkExportBtn', '#chkBranchFilter'].forEach((selector) => { $c(selector).hidden = false; });
+    $c('#chkAttendanceTitle').innerHTML = '<i class="ph-bold ph-table"></i> Distribución de horas';
     try {
       await loadBase();
       if (!BOOTED) {
@@ -1699,6 +1865,7 @@
     await loadAttendance();
   }));
   $c('#chkGroup')?.addEventListener('change', guard(loadAttendance));
+  $c('#chkEmployeeFilter')?.addEventListener('change', guard(loadAttendance));
   $c('#chkAttendanceTable')?.addEventListener('click', (event) => {
     const button = event.target.closest('[data-chk-detail]');
     if (button && !cashierMode()) renderDetail(button.dataset.chkDetail);
@@ -1706,6 +1873,7 @@
   $c('#chkDetailClose')?.addEventListener('click', () => { $c('#chkDetailCard').hidden = true; });
   $c('#chkExportBtn')?.addEventListener('click', () => {
     if (!ATTENDANCE || cashierMode()) return;
+    if (employeeViewMode()) return;
     exportSheet(ATTENDANCE.rows.map((row) => ({
       Empleado: row.employee.name,
       Numero: row.employee.emp_code,
@@ -1737,6 +1905,12 @@
   });
   $c('#chkEmpPayType')?.addEventListener('change', syncRateHint);
   $c('#chkEmpBranch')?.addEventListener('change', () => {
+    const additional = $$c('#chkEmpBranches input:checked').map((input) => Number(input.value));
+    renderEmployeeBranches(additional);
+    const employee = EMPLOYEES.find((item) => String(item.id) === $c('#chkEmployeeId').value);
+    populateEmployeeBioDevices(employee);
+  });
+  $c('#chkEmpBranches')?.addEventListener('change', () => {
     const employee = EMPLOYEES.find((item) => String(item.id) === $c('#chkEmployeeId').value);
     populateEmployeeBioDevices(employee);
   });
@@ -1791,7 +1965,9 @@
       emp_code: $c('#chkEmpCodeInput').value,
       position: $c('#chkEmpPosition').value,
       branch_id: $c('#chkEmpBranch').value,
+      branch_ids: selectedEmployeeBranches(),
       schedule_id: $c('#chkEmpSchedule').value,
+      rest_weekday: $c('#chkEmpRestWeekday').value === '' ? null : Number($c('#chkEmpRestWeekday').value),
       hire_date: $c('#chkEmpHireDate').value,
       pay_type: $c('#chkEmpPayType').value,
       pay_rate: $c('#chkEmpPayRate').value,
@@ -1833,6 +2009,9 @@
     toast(id ? 'Empleado actualizado' : 'Empleado creado');
     await loadBase();
     renderEmployees();
+    ATTENDANCE = null;
+    PAYROLL = null;
+    await loadBoard();
   }));
 
   // Jornada por periodo: con la proporción vinculada, al escribir una se calculan las otras dos.
@@ -2243,8 +2422,18 @@
   }));
 
   /* — Checadas manuales — */
+  function populatePunchBranches() {
+    const employee = EMPLOYEES.find((item) => String(item.id) === $c('#chkPunchEmployee').value);
+    const ids = employee?.branch_ids || [Number(employee?.branch_id || 0)];
+    const branches = (BASE?.branches || []).filter((branch) => ids.includes(Number(branch.id)));
+    $c('#chkPunchBranch').innerHTML = '<option value="">Selecciona una sucursal</option>'
+      + branches.map((branch) => `<option value="${Number(branch.id)}">${esc(branch.name)}</option>`).join('');
+    $c('#chkPunchBranch').value = employee?.branch_id || '';
+  }
+  $c('#chkPunchEmployee')?.addEventListener('change', populatePunchBranches);
   $c('#chkAddPunchBtn')?.addEventListener('click', () => {
     $c('#chkPunchEmployee').innerHTML = employeeOptions('', 'Selecciona un empleado');
+    populatePunchBranches();
     $c('#chkPunchDate').value = BASE?.today || '';
     $c('#chkPunchTime').value = '';
     $c('#chkPunchNotes').value = '';
@@ -2258,6 +2447,7 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         employee_id: $c('#chkPunchEmployee').value,
+        branch_id: $c('#chkPunchBranch').value,
         type: $c('#chkPunchType').value,
         date: $c('#chkPunchDate').value,
         time: $c('#chkPunchTime').value,
@@ -2271,6 +2461,18 @@
   }));
 
   /* — Reglas — */
+  function setTrackingTomorrow() {
+    const date = new Date(`${BASE.today}T00:00:00Z`);
+    date.setUTCDate(date.getUTCDate() + 1);
+    $c('#chkTrackingStartDate').value = date.toISOString().slice(0, 10);
+  }
+  $c('#chkTrackingEnabled')?.addEventListener('change', () => {
+    if ($c('#chkTrackingEnabled').checked && !$c('#chkTrackingStartDate').value) setTrackingTomorrow();
+    syncRuleVisibility();
+  });
+  $c('#chkTrackingTomorrow')?.addEventListener('click', setTrackingTomorrow);
+  $c('#chkMeasurementPeriod')?.addEventListener('change', syncRuleVisibility);
+  $c('#chkProrationBasis')?.addEventListener('change', syncRuleVisibility);
   $c('#chkOvertimeMode')?.addEventListener('change', syncRuleVisibility);
   $c('#chkLateMode')?.addEventListener('change', syncRuleVisibility);
   $c('#chkSaveRulesBtn')?.addEventListener('click', guard(saveRules));

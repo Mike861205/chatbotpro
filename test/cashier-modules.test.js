@@ -210,13 +210,15 @@ test('compras y checador para una caja: sólo lo concedido y sólo de su sucursa
   // recibir: sólo con "Recibir compras" y sólo órdenes de su sucursal
   assert.match(purchasesJs, /CASHIER_RECEIVE_ROUTE\.test\(req\.path\)\s*&& \(req\.user\.cashierModules \|\| \[\]\)\.includes\('compras-recibir'\)/);
   assert.match(purchasesJs, /if\(cashierBranchId\(req\)&&Number\(order\.branch_id\)!==cashierBranchId\(req\)\)throw/);
-  // checador: sólo la distribución de horas, de su sucursal y sin detalle ni sueldos
+  // checador: asistencia básica por empleado de su sucursal, sin sueldos ni reglas
   assert.match(checadorJs, /req\.method !== 'GET' \|\| req\.path !== '\/reports\/attendance'/);
   assert.match(checadorJs, /branchId: cashierBranch \|\| req\.query\?\.branch_id/);
   const view = checadorJs.slice(checadorJs.indexOf('function cashierAttendanceView'), checadorJs.indexOf('/* ─────────────── Configuración general'));
-  for (const hidden of ['pay_rate', 'pay_type', 'days', 'buckets', 'photo_url', 'config']) {
-    assert.ok(!view.includes(hidden), 'la vista de la caja no lleva ' + hidden);
+  for (const hidden of ['pay_rate', 'pay_type', 'buckets', 'photo_url', 'config', 'calculation', 'period_goal', 'tracking', 'schedule_name', 'rest_weekday']) {
+    assert.doesNotMatch(view, new RegExp(`\\b${hidden}\\s*:`), 'la vista de la caja no lleva ' + hidden);
   }
+  assert.match(view, /entry_minutes: record\.first_in \? record\.first_in_minutes : null/);
+  assert.match(view, /exit_minutes: record\.last_out \? record\.last_out_minutes : null/);
   assert.match(checadorUi, /if \(cashierMode\(\)\) return loadCashierChecador\(\);/);
   assert.match(checadorUi, /if \(button && !cashierMode\(\)\) renderDetail/);
 });

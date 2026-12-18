@@ -5732,6 +5732,23 @@ select.status-sel {
   align-items: stretch;
 }
 
+.pos-close-cash-reminder {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 12px;
+  border: 1px solid #fcd34d;
+  border-radius: 12px;
+  background: #fffbeb;
+  color: #92400e;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.pos-close-cash-reminder > i { flex: 0 0 auto; font-size: 20px; margin-top: 1px; }
+.pos-close-cash-reminder p { margin: 0; }
+.pos-close-cash-reminder strong { display: block; margin-bottom: 3px; }
+.pos-close-diff-card[hidden] { display: none; }
+
 .pos-close-reconcile-field {
   display: flex;
   flex-direction: column;

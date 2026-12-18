@@ -11,9 +11,9 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/fill/style.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/duotone/style.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="/static/css/styles.css?v=20261217-cashier-modules2" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261217-close-reminder" />
   <link rel="stylesheet" href="/static/css/sar.css?v=20260929-tabs-1" />
-  <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261217-goals" />
+  <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261217-employee-attendance" />
   <link rel="stylesheet" href="/static/css/cash-semaphore.css?v=20261217-semaforo1" />
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="icon" type="image/png" href="/static/chatbotpro100.png" />
@@ -1357,10 +1357,10 @@
       <!-- ──────── Reloj checador ──────── -->
       <section class="section" id="view-checador">
 
-        <div class="chk-kpis" id="chkKpis"></div>
+        <div class="chk-kpis" id="chkKpis" data-owner-only></div>
 
         <div class="chk-toolbar">
-          <div class="segmented" id="chkTabs">
+          <div class="segmented" id="chkTabs" data-owner-only>
             <button type="button" class="on" data-chk-tab="board"><i class="ph-bold ph-gauge"></i> Tablero</button>
             <button type="button" data-chk-tab="attendance"><i class="ph-bold ph-calendar-check"></i> Asistencia</button>
             <button type="button" data-chk-tab="employees"><i class="ph-bold ph-users-three"></i> Empleados</button>
@@ -1369,6 +1369,8 @@
           </div>
           <button class="btn btn-ghost" type="button" id="chkRefreshBtn"><i class="ph-bold ph-arrows-clockwise"></i> Actualizar</button>
         </div>
+
+        <div id="chkTrackingNotice" class="chk-measurement-note" role="status" data-owner-only hidden></div>
 
         <!-- ── Tablero ── -->
         <div class="chk-panel" id="chkPanelBoard">
@@ -1406,23 +1408,23 @@
               </div>
             </div>
             <div class="chk-filter-row">
-              <select id="chkGroup" aria-label="Agrupación">
+              <select id="chkGroup" aria-label="Agrupación" data-owner-only>
                 <option value="day">Distribución por día</option>
                 <option value="week">Distribución por semana</option>
                 <option value="biweek">Distribución por quincena</option>
                 <option value="month">Distribución por mes</option>
               </select>
-              <select id="chkBranchFilter" aria-label="Sucursal"><option value="">Todas las sucursales</option></select>
+              <select id="chkBranchFilter" aria-label="Sucursal" data-owner-only><option value="">Todas las sucursales</option></select>
               <select id="chkEmployeeFilter" aria-label="Empleado"><option value="">Todos los empleados</option></select>
               <button class="btn btn-primary" type="button" id="chkApplyBtn"><i class="ph-bold ph-magnifying-glass"></i> Consultar</button>
-              <button class="btn btn-ghost" type="button" id="chkExportBtn"><i class="ph-bold ph-file-xls"></i> Exportar</button>
+              <button class="btn btn-ghost" type="button" id="chkExportBtn" data-owner-only><i class="ph-bold ph-file-xls"></i> Exportar</button>
             </div>
           </div>
 
-          <div class="chk-kpis chk-kpis-sm" id="chkAttendanceTotals"></div>
+          <div class="chk-kpis chk-kpis-sm" id="chkAttendanceTotals" data-owner-only></div>
           <div class="card">
             <div class="chk-card-head">
-              <h3><i class="ph-bold ph-table"></i> Distribución de horas</h3>
+              <h3 id="chkAttendanceTitle"><i class="ph-bold ph-table"></i> Distribución de horas</h3>
               <span class="hint" id="chkAttendanceRange">—</span>
             </div>
             <div class="table-wrap" id="chkAttendanceTable"></div>
@@ -1531,6 +1533,26 @@
                 <button class="btn btn-primary btn-sm" type="button" id="chkSaveRulesBtn"><i class="ph-bold ph-check"></i> Guardar reglas</button>
               </div>
               <form id="chkRulesForm" class="chk-rules-grid">
+                <div class="chk-span chk-goal-box">
+                  <div class="chk-goal-head">
+                    <i class="ph-bold ph-calendar-check"></i>
+                    <div><b>Inicio y periodo de seguimiento</b><span>Define desde cuándo contará el checador y el periodo que usarán el tablero, la asistencia y el avance del empleado.</span></div>
+                  </div>
+                  <div class="toggle-row">
+                    <div class="t-info"><i class="ph-bold ph-calendar-plus"></i><div><b>Contar asistencia desde una fecha</b><span>Los días anteriores no generan faltas, retardos ni horas por completar. Las checadas se conservan.</span></div></div>
+                    <label class="switch"><input type="checkbox" id="chkTrackingEnabled" /><span class="track"></span></label>
+                  </div>
+                  <div id="chkTrackingStartFields" class="chk-tracking-start-fields" hidden>
+                    <div class="field"><label for="chkTrackingStartDate">Comenzar a contar desde</label><input type="date" id="chkTrackingStartDate" /><div class="hint">La fecha es inclusiva. La meta del primer periodo se ajusta a los días de seguimiento.</div></div>
+                    <button type="button" class="btn btn-ghost btn-sm" id="chkTrackingTomorrow"><i class="ph-bold ph-calendar-plus"></i> Empezar mañana</button>
+                  </div>
+                  <div class="chk-goal-grid">
+                    <div class="field"><label for="chkMeasurementPeriod">Periodo de referencia</label><select id="chkMeasurementPeriod"><option value="weekly">Semanal</option><option value="biweekly">Quincenal</option><option value="monthly">Mensual</option></select></div>
+                    <div class="field"><label for="chkWeekStartsOn">La semana comienza el</label><select id="chkWeekStartsOn"><option value="1">Lunes</option><option value="2">Martes</option><option value="3">Miércoles</option><option value="4">Jueves</option><option value="5">Viernes</option><option value="6">Sábado</option><option value="0">Domingo</option></select></div>
+                    <div class="field"><label for="chkPeriodMode">Cierre de quincena y mes</label><select id="chkPeriodMode"><option value="closed_30">Día 30 · quincenas 1–15 y 16–30</option><option value="calendar">Último día del mes · calendario completo</option></select><div class="hint">Con cierre al 30, el día 31 conserva sus checadas para consulta y queda fuera de las metas quincenal y mensual. Febrero cierra el 28 o 29.</div></div>
+                  </div>
+                  <p class="hint">Guarda las reglas para aplicar estos cambios al negocio. Se recalculan las asistencias y los descuentos por faltas; las nóminas ya guardadas se conservan.</p>
+                </div>
                 <div class="field">
                   <label><i class="ph-bold ph-clock"></i> Jornada estándar (horas/día)</label>
                   <input type="number" id="chkStdDaily" min="1" max="24" step="0.5" />
@@ -1547,7 +1569,12 @@
                     <div class="field"><label>Quincena</label><input type="number" id="chkGoalBiweekly" min="1" max="372" step="0.5" data-goal-factor="2" /></div>
                     <div class="field"><label>Mes</label><input type="number" id="chkGoalMonthly" min="1" max="744" step="0.5" data-goal-factor="4" /></div>
                   </div>
-                  <label class="chk-goal-link"><input type="checkbox" id="chkGoalLinked" /> Mantener la proporción (quincena = 2 semanas, mes = 4 semanas). Ej. quincena 92 h → semana 46 h · mes 100 h → semana 25 h.</label>
+                  <label class="chk-goal-link"><input type="checkbox" id="chkGoalLinked" /> Vincular las metas de horas en proporción 1:2:4. Ej. semana 46 h → quincena 92 h → mes 184 h. Las fechas respetan el cierre elegido.</label>
+                  <div class="row-2" style="margin-top:12px">
+                    <div class="field"><label for="chkProrationBasis">Prorrateo al iniciar a mitad del periodo</label><select id="chkProrationBasis"><option value="period_workdays">Meta del periodo ÷ días laborables del periodo</option><option value="weekly_daily">Horas semanales ÷ días de referencia semanal</option></select><div class="hint">La base elegida se multiplica por los días laborables que quedan desde el inicio, respetando el descanso del empleado.</div></div>
+                    <div class="field" id="chkReferenceWorkdaysField" hidden><label for="chkReferenceWorkdays">Días laborables de referencia por semana</label><input id="chkReferenceWorkdays" type="number" min="1" max="7" step="1" value="6" /><div class="hint">Ejemplo: 46 h ÷ 6 = 7 h 40 min por día. Con 11 días restantes: 84 h 20 min. Este divisor no cambia el día de descanso asignado.</div></div>
+                  </div>
+                  <p class="hint">Cada periodo completo conserva su meta, aunque tenga dos o tres descansos. La meta del arranque parcial no supera la del periodo completo. El avance suma las horas reales de las checadas: un día más largo y otro más corto se acumulan en el mismo periodo.</p>
                 </div>
                 <div class="field">
                   <label><i class="ph-bold ph-timer"></i> Tolerancia de entrada (min)</label>
@@ -1632,7 +1659,7 @@
                   <label class="switch"><input type="checkbox" id="chkSundayPremium" /><span class="track"></span></label>
                 </div>
                 <div class="toggle-row chk-span">
-                  <div class="t-info"><i class="ph-bold ph-bed"></i><div><b>El descanso trabajado es tiempo extra</b><span>Todas las horas del día de descanso se pagan como extra</span></div></div>
+                  <div class="t-info"><i class="ph-bold ph-bed"></i><div><b>El descanso trabajado es tiempo extra</b><span>Aplica al descanso del empleado o de su horario; este interruptor no asigna días libres</span></div></div>
                   <label class="switch"><input type="checkbox" id="chkRestOvertime" /><span class="track"></span></label>
                 </div>
                 <div class="toggle-row chk-span">
@@ -1641,7 +1668,7 @@
                 </div>
                 <h4 class="chk-subhead chk-span chk-rules-section"><i class="ph-bold ph-user-focus"></i> Lo que ve el empleado al checar</h4>
                 <div class="toggle-row chk-span">
-                  <div class="t-info"><i class="ph-bold ph-chart-bar-horizontal"></i><div><b>Mostrar su avance semanal</b><span>Barra de horas acumuladas contra la jornada semanal, en el checador y en la caja</span></div></div>
+                  <div class="t-info"><i class="ph-bold ph-chart-bar-horizontal"></i><div><b>Mostrar su avance del periodo</b><span>Barra de horas acumuladas según el periodo semanal, quincenal o mensual elegido, en el checador y en la caja</span></div></div>
                   <label class="switch"><input type="checkbox" id="chkShowProgress" /><span class="track"></span></label>
                 </div>
                 <div class="toggle-row chk-span">
@@ -4439,9 +4466,11 @@
               <div class="reconcile-head-tag">
                 <i class="ph-bold ph-calculator"></i> Arqueo de Efectivo y Cuadre
               </div>
-              <button type="button" class="btn-outline-primary" id="posCloseCopyExpectedBtn" title="Copiar el efectivo esperado al monto contado">
-                <i class="ph-bold ph-copy"></i> Usar monto esperado
-              </button>
+            </div>
+
+            <div class="pos-close-cash-reminder" id="posCloseCashReminder" role="note">
+              <i class="ph-bold ph-warning-circle" aria-hidden="true"></i>
+              <p><strong>Antes de cerrar, revisa y reporta los sobrantes.</strong> Un sobrante puede indicar un faltante en otro medio de pago o en el inventario. Revisa antes de cerrar y reporta el efectivo real que contaste.</p>
             </div>
 
             <div class="pos-close-reconcile-inputs">
@@ -4461,13 +4490,13 @@
                 </label>
                 <div class="pos-input-currency-wrapper">
                   <span class="pos-currency-symbol">$</span>
-                  <input type="number" id="posClosingAmountModal" min="0" step="0.01" required placeholder="0.00" class="pos-closing-input" />
+                  <input type="number" id="posClosingAmountModal" min="0" step="0.01" required placeholder="Captura el monto" autocomplete="off" class="pos-closing-input" aria-describedby="posCloseCashReminder" />
                 </div>
               </div>
             </div>
 
             <!-- Banner dinámico de Diferencia (Sobrante / Faltante / Exacto) -->
-            <div id="posCloseDiffCard" class="pos-close-diff-card status-exact">
+            <div id="posCloseDiffCard" class="pos-close-diff-card status-exact" hidden>
               <div class="pos-close-diff-icon-wrap" id="posCloseDiffIcon">
                 <i class="ph-fill ph-check-circle"></i>
               </div>
@@ -5170,7 +5199,7 @@
           </div>
         </div>
         <div class="toggle-row">
-          <div class="t-info"><i class="ph-bold ph-lock-key"></i><div><b>Sólo empleados de la sucursal</b><span>Impide checar desde otra ubicación</span></div></div>
+          <div class="t-info"><i class="ph-bold ph-lock-key"></i><div><b>Sólo empleados asignados a la sucursal</b><span>Acepta personal fijo y rotativo autorizado para esta sucursal</span></div></div>
           <label class="switch"><input type="checkbox" id="chkDeviceLock" checked /><span class="track"></span></label>
         </div>
         <div class="toggle-row">
@@ -5236,6 +5265,7 @@
           <div class="field"><label><i class="ph-bold ph-storefront"></i> Sucursal</label><select id="chkScheduleBranch"><option value="">Todas / sin sucursal</option></select></div>
         </div>
         <div class="chk-week-head"><span>Día</span><span>Entrada</span><span>Salida</span><span>Comida (min)</span></div>
+        <p class="hint">Desmarca los días que sean descanso. Estos descansos se usan para contar los días laborables y prorratear la meta; la quincena no agrega dos descansos automáticamente.</p>
         <div id="chkScheduleDays"></div>
         <div class="field" style="margin-top:14px"><label><i class="ph-bold ph-note"></i> Notas</label><input type="text" id="chkScheduleNotes" maxlength="300" placeholder="Opcional" /></div>
         <div class="modal-actions">
@@ -5257,11 +5287,21 @@
         </div>
         <div class="row-2">
           <div class="field"><label><i class="ph-bold ph-briefcase"></i> Puesto</label><input type="text" id="chkEmpPosition" maxlength="100" /></div>
-          <div class="field"><label><i class="ph-bold ph-storefront"></i> Sucursal *</label><select id="chkEmpBranch" required></select></div>
+          <div class="field"><label for="chkEmpBranch"><i class="ph-bold ph-storefront"></i> Sucursal principal *</label><select id="chkEmpBranch" required></select><div class="hint">Se usa para agrupar su nómina y productividad.</div></div>
+        </div>
+        <div class="field">
+          <label id="chkEmpBranchesLabel"><i class="ph-bold ph-buildings"></i> Sucursales adicionales para checar</label>
+          <div id="chkEmpBranches" class="chk-branch-options" role="group" aria-labelledby="chkEmpBranchesLabel"></div>
+          <div class="hint">Puede checar en su sucursal principal y en las que marques aquí. Para personal fijo, deja las adicionales sin marcar.</div>
         </div>
         <div class="row-2">
           <div class="field"><label><i class="ph-bold ph-calendar-dots"></i> Horario asignado</label><select id="chkEmpSchedule"><option value="">Sin horario</option></select></div>
           <div class="field"><label><i class="ph-bold ph-calendar-plus"></i> Fecha de ingreso</label><input type="date" id="chkEmpHireDate" /></div>
+        </div>
+        <div class="field">
+          <label for="chkEmpRestWeekday"><i class="ph-bold ph-bed"></i> Descanso semanal del empleado</label>
+          <select id="chkEmpRestWeekday"><option value="">Usar los descansos del horario</option><option value="1">Lunes</option><option value="2">Martes</option><option value="3">Miércoles</option><option value="4">Jueves</option><option value="5">Viernes</option><option value="6">Sábado</option><option value="0">Domingo</option></select>
+          <div class="hint">Al elegir un día, éste será su único descanso semanal y sustituirá los descansos del horario para esta persona. Los demás empleados conservan sus propios días. Se usa para faltas, metas y trabajo en descanso.</div>
         </div>
         <div class="row-2">
           <div class="field">
@@ -5331,6 +5371,7 @@
       <form id="chkPunchForm">
         <input type="hidden" id="chkPunchId" />
         <div class="field"><label><i class="ph-bold ph-user"></i> Empleado *</label><select id="chkPunchEmployee" required></select></div>
+        <div class="field"><label for="chkPunchBranch"><i class="ph-bold ph-storefront"></i> Sucursal de la checada *</label><select id="chkPunchBranch" required></select></div>
         <div class="row-2">
           <div class="field"><label><i class="ph-bold ph-calendar"></i> Fecha *</label><input type="date" id="chkPunchDate" required /></div>
           <div class="field"><label><i class="ph-bold ph-clock"></i> Hora *</label><input type="time" id="chkPunchTime" required /></div>
@@ -5590,13 +5631,13 @@
   <script src="/static/vendor/qz-tray.js?v=2.3.0"></script>
   <script src="/static/js/whatsapp.js?v=20261009-whatsapp-inbox-app"></script>
   <script src="/static/js/whatsapp-bot.js?v=20261101-activity-inbox-1"></script>
-  <script src="/static/js/app.js?v=20261217-pos-quick-expense"></script>
+  <script src="/static/js/app.js?v=20261217-close-reminder"></script>
   <script src="/static/js/insumos.js?v=20261216-rb-ai"></script>
   <script src="/static/js/recipe-bulk.js?v=20261216-rb-resale2"></script>
   <script src="/static/js/sales-products.js?v=20261214-ventas-productos"></script>
   <script src="/static/js/platforms.js?v=20261215-platforms"></script>
   <script src="/static/js/sar.js?v=20260929-tabs-1"></script>
-  <script src="/static/js/checador.js?v=20261217-goals"></script>
+  <script src="/static/js/checador.js?v=20261217-punch-history"></script>
   <script src="/static/js/cash-semaphore.js?v=20261217-semaforo1"></script>
   <script src="/static/js/cashier-nudges.js?v=20261217-semaforo1"></script>
 </body>

@@ -52,8 +52,13 @@ const DEFAULT_CONFIG = Object.freeze({
   min_punch_gap_min: 1,              // evita dobles checadas accidentales
   round_minutes: 0,                  // redondeo de la jornada (0 = sin redondeo)
   default_payroll_period: 'biweekly',
+  attendance_start_enabled: 0,       // excluir del seguimiento los días anteriores al arranque
+  attendance_start_date: '',
+  attendance_period_mode: 'calendar', // calendar | closed_30 (31 fuera de metas de quincena/mes)
+  attendance_proration_basis: 'period_workdays', // period_workdays | weekly_daily (arranque parcial)
+  attendance_reference_workdays: 6,
   allow_open_shift_pay: 0,           // pagar turnos sin salida registrada
-  show_progress_to_employees: 1,     // el empleado ve su avance contra la jornada semanal
+  show_progress_to_employees: 1,     // el empleado ve su avance en el periodo configurado
   warn_late_entry: 1,                // advertir al empleado sobre retardos de entrada
   warn_early_leave: 1,               // advertir al empleado sobre salidas anticipadas
   warning_note: '',                  // nota del negocio que acompaña a las advertencias
@@ -112,7 +117,8 @@ function minutesToTime(minutes) {
 }
 
 function isIsoDate(value) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(String(value || ''));
+  return /^\d{4}-\d{2}-\d{2}$/.test(String(value || ''))
+    && utcToDate(dateToUtc(value)) === value;
 }
 
 /** Fechas de negocio: siempre se manipulan como texto YYYY-MM-DD en UTC puro. */
@@ -174,7 +180,7 @@ function normalizeConfig(raw) {
     standard_weekly_hours: weeklyHours,
     goal_biweekly_hours: clampNumber(parsed.goal_biweekly_hours, 1, 372, weeklyHours * 2),
     goal_monthly_hours: clampNumber(parsed.goal_monthly_hours, 1, 744, weeklyHours * 4),
-    week_starts_on: clampNumber(parsed.week_starts_on, 0, 6, DEFAULT_CONFIG.week_starts_on),
+    week_starts_on: Math.round(clampNumber(parsed.week_starts_on, 0, 6, DEFAULT_CONFIG.week_starts_on)),
     late_tolerance_min: clampNumber(parsed.late_tolerance_min, 0, 240, DEFAULT_CONFIG.late_tolerance_min),
     early_leave_tolerance_min: clampNumber(parsed.early_leave_tolerance_min, 0, 240, DEFAULT_CONFIG.early_leave_tolerance_min),
     overtime_mode: overtimeMode,
@@ -196,6 +202,11 @@ function normalizeConfig(raw) {
     default_payroll_period: ['weekly', 'biweekly', 'monthly'].includes(parsed.default_payroll_period)
       ? parsed.default_payroll_period
       : DEFAULT_CONFIG.default_payroll_period,
+    attendance_start_enabled: flag(parsed.attendance_start_enabled, DEFAULT_CONFIG.attendance_start_enabled),
+    attendance_start_date: isIsoDate(parsed.attendance_start_date) ? parsed.attendance_start_date : '',
+    attendance_period_mode: parsed.attendance_period_mode === 'closed_30' ? 'closed_30' : 'calendar',
+    attendance_proration_basis: parsed.attendance_proration_basis === 'weekly_daily' ? 'weekly_daily' : 'period_workdays',
+    attendance_reference_workdays: Math.round(clampNumber(parsed.attendance_reference_workdays, 1, 7, DEFAULT_CONFIG.attendance_reference_workdays)),
     allow_open_shift_pay: parsed.allow_open_shift_pay ? 1 : 0,
     show_progress_to_employees: flag(parsed.show_progress_to_employees, DEFAULT_CONFIG.show_progress_to_employees),
     warn_late_entry: flag(parsed.warn_late_entry, DEFAULT_CONFIG.warn_late_entry),
@@ -265,6 +276,24 @@ function scheduleDayFor(scheduleMap, scheduleId, dateStr) {
   const schedule = scheduleMap.get(positiveInt(scheduleId));
   if (!schedule) return null;
   return schedule.days[weekdayOf(dateStr)] || null;
+}
+
+/** El descanso personal sustituye los descansos de la plantilla sin cambiarla para otros empleados. */
+function employeeSchedule(schedule, employee) {
+  if (!schedule || employee.rest_weekday === null || employee.rest_weekday === undefined || employee.rest_weekday === '') return schedule;
+  const weekday = Number(employee.rest_weekday);
+  if (!Number.isInteger(weekday) || weekday < 0 || weekday > 6) return schedule;
+  return { ...schedule, days: Object.fromEntries(Object.entries(schedule.days).map(([key, day]) =>
+    [key, { ...day, is_rest: Number(key) === weekday }])) };
+}
+
+function measurementEnd(year, month, config) {
+  const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return utcToDate(Date.UTC(year, month - 1, config.attendance_period_mode === 'closed_30' ? Math.min(30, last) : last));
+}
+
+function outsideMeasurement(date, config, period) {
+  return config.attendance_period_mode === 'closed_30' && date.endsWith('-31') && period !== 'week';
 }
 
 /* ─────────────────────────────────────────────
@@ -393,6 +422,31 @@ function pendingStatus({ date, scheduleDay, config, today, nowMinutes }) {
 }
 
 function summarizeDay({ date, punches = [], scheduleDay = null, incidence = null, config, nowEpoch, today = '', nowMinutes = null }) {
+  const plannedMinutes = scheduledMinutes(scheduleDay);
+  const trackingActive = !config.attendance_start_enabled || !isIsoDate(config.attendance_start_date)
+    || date >= config.attendance_start_date;
+  let recorded = null;
+  if (!trackingActive) {
+    // Conservar las checadas para consulta sin incorporarlas a metas ni nómina.
+    const valid = punches.filter((punch) => !punch.status || punch.status === 'valid');
+    if (valid.length) {
+      const sessions = buildDaySessions(valid, config, nowEpoch);
+      const entry = valid.find((punch) => normalizePunchType(punch.punch_type) === 'in');
+      const exit = [...valid].reverse().find((punch) => normalizePunchType(punch.punch_type) === 'out');
+      recorded = {
+        first_in: entry?.punched_at || null,
+        first_in_minutes: entry ? Number(entry.local_minutes) : null,
+        last_out: exit?.punched_at || null,
+        last_out_minutes: exit ? Number(exit.local_minutes) : null,
+        worked_minutes: sessions.worked_minutes,
+        break_minutes: sessions.break_minutes,
+        open_shift: sessions.open_shift,
+      };
+    }
+    punches = [];
+    scheduleDay = null;
+    incidence = null;
+  }
   const sessionData = buildDaySessions(punches, config, nowEpoch);
   const expectedMinutes = scheduledMinutes(scheduleDay);
   const isRest = !scheduleDay || Boolean(scheduleDay.is_rest);
@@ -451,6 +505,9 @@ function summarizeDay({ date, punches = [], scheduleDay = null, incidence = null
 
   return {
     date,
+    tracking_active: trackingActive,
+    recorded,
+    planned_minutes: plannedMinutes,
     weekday: weekdayOf(date),
     is_rest: isRest,
     expected_minutes: expectedMinutes,
@@ -474,7 +531,7 @@ function summarizeDay({ date, punches = [], scheduleDay = null, incidence = null
       : null,
     counts_absent: Boolean(!pending && !firstIn && !isRest && expectedMinutes > 0 && sessionData.worked_minutes === 0 && (!incidence || incidenceMeta?.countsAbsent)),
     pending: Boolean(pending),
-    status,
+    status: trackingActive ? status : 'antes_inicio',
   };
 }
 
@@ -538,13 +595,13 @@ function bucketFor(dateStr, grouping, config) {
       const start = `${year}-${String(month).padStart(2, '0')}-${firstHalf ? '01' : '16'}`;
       const end = firstHalf
         ? `${year}-${String(month).padStart(2, '0')}-15`
-        : utcToDate(Date.UTC(year, month, 0));
+        : measurementEnd(year, month, config);
       return { key: start, label: `${firstHalf ? '1ª' : '2ª'} quincena ${monthLabel(month)} ${year}`, start, end };
     }
     case 'month': {
       const [year, month] = dateStr.split('-').map(Number);
       const start = `${year}-${String(month).padStart(2, '0')}-01`;
-      return { key: start, label: `${monthLabel(month)} ${year}`, start, end: utcToDate(Date.UTC(year, month, 0)) };
+      return { key: start, label: `${monthLabel(month)} ${year}`, start, end: measurementEnd(year, month, config) };
     }
     case 'day':
     default:
@@ -584,6 +641,7 @@ function emptyTotals() {
 }
 
 function accumulate(totals, day) {
+  if (day.tracking_active === false) return totals;
   totals.expected_minutes += day.expected_minutes;
   totals.worked_minutes += day.worked_minutes;
   totals.regular_minutes += day.regular_minutes;
@@ -658,30 +716,48 @@ function buildAttendance({
 
   const rows = employees.map((employee) => {
     const employeeId = Number(employee.id);
+    const personalSchedule = employeeSchedule(scheduleMap.get(positiveInt(employee.schedule_id)), employee);
+    const personalSchedules = new Map(scheduleMap);
+    if (personalSchedule) personalSchedules.set(positiveInt(employee.schedule_id), personalSchedule);
+    const referencePeriod = goal.period === 'custom' || goal.period === 'day' ? measurementPeriod(cfg).preset : goal.period;
     const days = dates.map((date) => {
       const incidence = incidenceByEmployeeDate.get(`${employeeId}|${date}`)
         || incidenceByEmployeeDate.get(`all|${date}`)
         || null;
-      return summarizeDay({
+      const day = summarizeDay({
         date,
         punches: punchesByEmployeeDate.get(`${employeeId}|${date}`) || [],
-        scheduleDay: scheduleDayFor(scheduleMap, employee.schedule_id, date),
+        scheduleDay: scheduleDayFor(personalSchedules, employee.schedule_id, date),
         incidence,
         config: cfg,
         nowEpoch,
         today: isIsoDate(today) ? today : '',
         nowMinutes,
       });
+      day.measurement_active = !outsideMeasurement(date, cfg, referencePeriod);
+      if (!day.measurement_active) {
+        day.counts_absent = false;
+        day.late_minutes = 0;
+        day.early_leave_minutes = 0;
+        if (!day.first_in) day.status = day.tracking_active === false ? 'antes_inicio' : 'fuera_medicion';
+      }
+      return day;
     });
 
     const overtime = splitOvertime(days, cfg);
     const totals = days.reduce(accumulate, emptyTotals());
-    const workDaysPerWeek = scheduleWorkDays(scheduleMap.get(positiveInt(employee.schedule_id)));
-    const progress = hoursProgress(days, cfg, { today: progressToday, workDaysPerWeek, periodGoalMinutes: goal.minutes });
+    const workDaysPerWeek = scheduleWorkDays(personalSchedule);
+    const goalPlan = goal.minutes === null || cfg.attendance_proration_basis === 'weekly_daily'
+      ? periodDailyGoals(days, cfg, personalSchedules, employee.schedule_id, workDaysPerWeek, goal.minutes === null ? null : goal.period)
+      : null;
+    const progress = hoursProgress(days, cfg, { today: progressToday, workDaysPerWeek, periodGoalMinutes: goal.minutes,
+      dailyGoals: goalPlan?.days || null, goalCalculation: goalPlan?.calculation || null });
 
     const bucketMap = new Map();
     for (const day of days) {
-      const bucket = bucketFor(day.date, group, cfg);
+      const bucket = day.measurement_active === false
+        ? { key: `${day.date}:outside`, label: `${formatShort(day.date)} · fuera de medición`, start: day.date, end: day.date }
+        : bucketFor(day.date, group, cfg);
       if (!bucketMap.has(bucket.key)) {
         bucketMap.set(bucket.key, { ...bucket, totals: emptyTotals(), days: [] });
       }
@@ -701,6 +777,7 @@ function buildAttendance({
         avatar_color: employee.avatar_color || '#6c47ff',
         photo_url: employee.photo_url || '',
         schedule_id: employee.schedule_id || null,
+        rest_weekday: employee.rest_weekday ?? null,
         schedule_name: scheduleMap.get(positiveInt(employee.schedule_id))?.name || '',
         pay_type: normalizePayType(employee.pay_type),
         pay_rate: Number(employee.pay_rate) || 0,
@@ -717,7 +794,11 @@ function buildAttendance({
     return acc;
   }, emptyTotals());
 
-  return { from, to, today: progressToday, grouping: group, config: cfg, period_goal: goal, rows, totals: grandTotals };
+  return {
+    from, to, today: progressToday, grouping: group, config: cfg, period_goal: goal, rows, totals: grandTotals,
+    measurement_period: measurementPeriod(cfg).preset,
+    tracking: { enabled: Boolean(cfg.attendance_start_enabled), start_date: cfg.attendance_start_date, period_mode: cfg.attendance_period_mode },
+  };
 }
 
 /* ─────────────────────────────────────────────
@@ -729,7 +810,7 @@ const PERIOD_LABELS = { week: 'semana', biweek: 'quincena', month: 'mes', day: '
  * Jornada que aplica al rango consultado. Una semana completa (según el día de inicio
  * configurado), una quincena (1–15 o 16–fin) o un mes completo usan la jornada que el
  * negocio configuró para ese periodo; cualquier otro rango (un día, un rango libre) se
- * prorratea desde la jornada semanal y `minutes` queda en null.
+ * prorratea desde el periodo de referencia del negocio y `minutes` queda en null.
  */
 function periodGoal(from, to, config) {
   const cfg = normalizeConfig(config);
@@ -739,14 +820,49 @@ function periodGoal(from, to, config) {
   const [fromYear, fromMonth, fromDay] = from.split('-').map(Number);
   const [toYear, toMonth, toDay] = to.split('-').map(Number);
   const sameMonth = fromYear === toYear && fromMonth === toMonth;
-  const lastDay = new Date(Date.UTC(toYear, toMonth, 0)).getUTCDate();
+  const lastDay = Number(measurementEnd(toYear, toMonth, cfg).slice(-2));
+  const closesPeriod = toDay === lastDay || (cfg.attendance_period_mode === 'closed_30' && toDay === 31);
   const make = (period, hours) => ({ ...base, period, label: PERIOD_LABELS[period], minutes: Math.round(hours * 60) });
 
   if (daysBetween(from, to) === 6 && weekdayOf(from) === cfg.week_starts_on) return make('week', cfg.standard_weekly_hours);
-  if (sameMonth && fromDay === 1 && toDay === lastDay) return make('month', cfg.goal_monthly_hours);
-  if (sameMonth && ((fromDay === 1 && toDay === 15) || (fromDay === 16 && toDay === lastDay))) return make('biweek', cfg.goal_biweekly_hours);
+  if (sameMonth && fromDay === 1 && closesPeriod) return make('month', cfg.goal_monthly_hours);
+  if (sameMonth && ((fromDay === 1 && toDay === 15) || (fromDay === 16 && closesPeriod))) return make('biweek', cfg.goal_biweekly_hours);
   const period = from === to ? 'day' : 'custom';
-  return { ...base, period, label: PERIOD_LABELS[period], minutes: null };
+  const reference = measurementPeriod(cfg);
+  const referenceHours = { week: cfg.standard_weekly_hours, biweek: cfg.goal_biweekly_hours, month: cfg.goal_monthly_hours }[reference.preset];
+  return { ...base, period, label: PERIOD_LABELS[period], minutes: null,
+    reference_period: reference.preset, reference_label: reference.label, reference_minutes: Math.round(referenceHours * 60) };
+}
+
+/** Valor diario anclado al periodo completo; el arranque admite una base semanal configurable. */
+function periodDailyGoals(days, config, scheduleMap, scheduleId, workDaysPerWeek, fullPeriod = null) {
+  const reference = fullPeriod || measurementPeriod(config).preset;
+  const minutes = Math.round({ week: config.standard_weekly_hours, biweek: config.goal_biweekly_hours, month: config.goal_monthly_hours }[reference] * 60);
+  const weeklyMinutes = Math.round(config.standard_weekly_hours * 60);
+  const weeklyDaily = weeklyMinutes / config.attendance_reference_workdays;
+  const cache = new Map();
+  const dailyGoals = new Map(days.map((day) => {
+    if (outsideMeasurement(day.date, config, reference)) return [day.date, 0];
+    const range = periodPreset(reference, day.date, config);
+    if (!cache.has(range.from)) {
+      const planned = dateRange(range.from, range.to).filter((date) => !workDaysPerWeek
+        || scheduledMinutes(scheduleDayFor(scheduleMap, scheduleId, date)) > 0);
+      const weeklyStart = config.attendance_proration_basis === 'weekly_daily' && config.attendance_start_enabled
+        && isIsoDate(config.attendance_start_date) && config.attendance_start_date > range.from && config.attendance_start_date <= range.to;
+      const remainingDays = planned.filter((date) => date >= config.attendance_start_date).length;
+      const perDay = weeklyStart
+        ? (remainingDays ? Math.min(weeklyDaily, minutes / remainingDays) : 0)
+        : (planned.length ? minutes / planned.length : 0);
+      cache.set(range.from, { perDay, calculation: weeklyStart ? {
+        basis: 'weekly_daily', period_minutes: minutes, reference_weekly_minutes: weeklyMinutes,
+        reference_work_days: config.attendance_reference_workdays, reference_daily_minutes: weeklyDaily,
+        applied_daily_minutes: perDay, capped_to_period: perDay < weeklyDaily,
+      } : { basis: fullPeriod ? 'period_goal' : 'calendar_reference', period_minutes: fullPeriod ? minutes : null } });
+    }
+    return [day.date, cache.get(range.from).perDay];
+  }));
+  return { days: dailyGoals, calculation: config.attendance_proration_basis === 'weekly_daily' && cache.size === 1
+    ? [...cache.values()][0].calculation : null };
 }
 
 /** Días de la semana con jornada programada en el horario del empleado (0 si no tiene horario). */
@@ -771,32 +887,37 @@ function scheduleWorkDays(schedule) {
  * - `pace_minutes` es lo que debería llevar acumulado al cierre de `today`;
  *   compararlo contra lo trabajado da el ritmo (adelantado, en ritmo, atrasado).
  */
-function hoursProgress(days, config, { today, workDaysPerWeek = 0, periodGoalMinutes = null } = {}) {
+function hoursProgress(days, config, { today, workDaysPerWeek = 0, periodGoalMinutes = null, dailyGoals = null, goalCalculation = null } = {}) {
   const weeklyGoal = Math.round((Number(config.standard_weekly_hours) || 0) * 60);
   const coveredByIncidence = (day) => Boolean(day.incidence) && day.worked_minutes === 0;
-  const workingDay = (day) => (workDaysPerWeek > 0 ? day.expected_minutes > 0 : true);
+  const workingDay = (day) => (workDaysPerWeek > 0 ? (day.planned_minutes ?? day.expected_minutes) > 0 : true);
   // Con jornada del periodo (semana/quincena/mes configurada) ésta se reparte entre los días
   // laborables del rango; si no, cada día laborable vale su parte de la jornada semanal.
-  const baseDays = days.filter(workingDay).length;
+  const measuredDays = days.filter((day) => day.measurement_active !== false);
+  const baseDays = measuredDays.filter(workingDay).length;
   const perDay = Number.isFinite(periodGoalMinutes) && periodGoalMinutes > 0 && baseDays > 0
     ? periodGoalMinutes / baseDays
     : weeklyGoal / (workDaysPerWeek > 0 ? workDaysPerWeek : 7);
-  const goalDays = days.filter((day) => workingDay(day) && !coveredByIncidence(day));
+  const goalDays = measuredDays.filter((day) => day.tracking_active !== false && workingDay(day) && !coveredByIncidence(day));
+  const trackingDays = measuredDays.filter((day) => day.tracking_active !== false);
+  const goalForDay = (day) => dailyGoals?.get(day.date) ?? perDay;
+  const sumGoal = (list) => list.reduce((sum, day) => sum + goalForDay(day), 0);
   const cutoff = isIsoDate(today) ? today : (days[days.length - 1]?.date || '');
 
-  const worked = days.reduce((sum, day) => sum + (Number(day.worked_minutes) || 0), 0);
-  const goal = Math.round(perDay * goalDays.length);
-  const pace = Math.round(perDay * goalDays.filter((day) => day.date <= cutoff).length);
-  const paceBeforeToday = Math.round(perDay * goalDays.filter((day) => day.date < cutoff).length);
+  const worked = measuredDays.reduce((sum, day) => sum + (day.tracking_active === false ? 0 : (Number(day.worked_minutes) || 0)), 0);
+  const goal = Math.round(sumGoal(goalDays));
+  const pace = Math.round(sumGoal(goalDays.filter((day) => day.date <= cutoff)));
+  const paceBeforeToday = Math.round(sumGoal(goalDays.filter((day) => day.date < cutoff)));
   const remaining = Math.max(0, goal - worked);
   // Días en los que aún puede reponer: los futuros y hoy, si todavía no cubre su parte del día.
   const daysLeft = goalDays.filter((day) => (
-    day.date > cutoff || (day.date === cutoff && day.worked_minutes < perDay)
+    day.date > cutoff || (day.date === cutoff && day.worked_minutes < goalForDay(day))
   )).length;
 
   let status = 'none';
   if (goal > 0) {
-    if (worked >= goal) status = 'done';
+    if (config.attendance_start_enabled && config.attendance_start_date > cutoff) status = 'pending';
+    else if (worked >= goal) status = 'done';
     else if (worked >= pace) status = 'ahead';
     else if (worked >= paceBeforeToday) status = 'on_track';
     else status = 'behind';
@@ -805,7 +926,7 @@ function hoursProgress(days, config, { today, workDaysPerWeek = 0, periodGoalMin
 
   return {
     weekly_goal_minutes: weeklyGoal,
-    per_day_goal_minutes: Math.round(perDay),
+    per_day_goal_minutes: Math.round(dailyGoals && goalDays.length ? sumGoal(goalDays) / goalDays.length : perDay),
     work_days_per_week: workDaysPerWeek,
     goal_days: goalDays.length,
     goal_minutes: goal,
@@ -817,8 +938,26 @@ function hoursProgress(days, config, { today, workDaysPerWeek = 0, periodGoalMin
     extra_minutes: Math.max(0, worked - goal),
     days_left: daysLeft,
     needed_per_day_minutes: daysLeft > 0 ? Math.ceil(remaining / daysLeft) : 0,
-    // Horas que programa el horario en esos mismos días: si superan la meta, el horario excede la jornada legal.
+    // Horas que programa el horario en esos mismos días, para compararlas con la meta del negocio.
     scheduled_minutes: goalDays.reduce((sum, day) => sum + (Number(day.expected_minutes) || 0), 0),
+    calculation: {
+      basis: dailyGoals ? 'calendar_reference' : 'period_goal',
+      period_minutes: Number.isFinite(periodGoalMinutes) ? periodGoalMinutes : null,
+      ...goalCalculation,
+      calendar_days: days.length,
+      period_work_days: baseDays,
+      period_rest_days: measuredDays.length - baseDays,
+      excluded_calendar_days: days.length - measuredDays.length,
+      excluded_calendar_worked_minutes: days.filter((day) => day.measurement_active === false && day.tracking_active !== false)
+        .reduce((sum, day) => sum + day.worked_minutes, 0),
+      tracking_calendar_days: trackingDays.length,
+      tracking_work_days: trackingDays.filter(workingDay).length,
+      excluded_start_work_days: measuredDays.filter((day) => day.tracking_active === false && workingDay(day)).length,
+      excluded_incidence_work_days: trackingDays.filter((day) => workingDay(day) && coveredByIncidence(day)).length,
+      goal_days: goalDays.length,
+      tracking_from: trackingDays[0]?.date || null,
+      tracking_to: trackingDays.at(-1)?.date || null,
+    },
     status,
   };
 }
@@ -851,7 +990,7 @@ function attendanceNotices(row, config, { today = '', nowMinutes = null, scopeLa
   const day = (row?.days || []).find((item) => item.date === today) || null;
   const start = day?.schedule ? timeToMinutes(day.schedule.start) : null;
   const end = day?.schedule ? timeToMinutes(day.schedule.end) : null;
-  const scheduledToday = Boolean(day && !day.is_rest && day.expected_minutes > 0 && !day.incidence);
+  const scheduledToday = Boolean(day && day.measurement_active !== false && !day.is_rest && day.expected_minutes > 0 && !day.incidence);
   const live = Number.isFinite(Number(nowMinutes)) && nowMinutes !== null;
 
   if (cfg.warn_late_entry) {
@@ -1062,10 +1201,20 @@ function computePayroll({ attendance, from, to, adjustmentsByEmployee = new Map(
 /* ─────────────────────────────────────────────
    Periodos sugeridos (atajos del panel)
 ───────────────────────────────────────────── */
+function measurementPeriod(config = DEFAULT_CONFIG) {
+  const cfg = normalizeConfig(config);
+  return {
+    weekly: { preset: 'week', label: 'semana', scope_label: 'esta semana', title: 'Mi semana' },
+    biweekly: { preset: 'biweek', label: 'quincena', scope_label: 'esta quincena', title: 'Mi quincena' },
+    monthly: { preset: 'month', label: 'mes', scope_label: 'este mes', title: 'Mi mes' },
+  }[cfg.default_payroll_period];
+}
+
 function periodPreset(preset, todayDate, config = DEFAULT_CONFIG) {
   const cfg = normalizeConfig(config);
   const [year, month, day] = todayDate.split('-').map(Number);
-  switch (String(preset || '').toLowerCase()) {
+  const key = String(preset || '').toLowerCase();
+  switch (key === 'current' ? measurementPeriod(cfg).preset : key) {
     case 'today':
       return { from: todayDate, to: todayDate };
     case 'yesterday': {
@@ -1084,24 +1233,24 @@ function periodPreset(preset, todayDate, config = DEFAULT_CONFIG) {
       const firstHalf = day <= 15;
       return {
         from: `${year}-${String(month).padStart(2, '0')}-${firstHalf ? '01' : '16'}`,
-        to: firstHalf ? `${year}-${String(month).padStart(2, '0')}-15` : utcToDate(Date.UTC(year, month, 0)),
+        to: firstHalf ? `${year}-${String(month).padStart(2, '0')}-15` : measurementEnd(year, month, cfg),
       };
     }
     case 'last_biweek': {
       const firstHalf = day <= 15;
       if (firstHalf) {
         const prevMonthEnd = utcToDate(Date.UTC(year, month - 1, 0));
-        return { from: `${prevMonthEnd.slice(0, 7)}-16`, to: prevMonthEnd };
+        return { from: `${prevMonthEnd.slice(0, 7)}-16`, to: measurementEnd(Number(prevMonthEnd.slice(0, 4)), Number(prevMonthEnd.slice(5, 7)), cfg) };
       }
       return { from: `${year}-${String(month).padStart(2, '0')}-01`, to: `${year}-${String(month).padStart(2, '0')}-15` };
     }
     case 'last_month': {
       const start = utcToDate(Date.UTC(year, month - 2, 1));
-      return { from: start, to: utcToDate(Date.UTC(year, month - 1, 0)) };
+      return { from: start, to: measurementEnd(Number(start.slice(0, 4)), Number(start.slice(5, 7)), cfg) };
     }
     case 'month':
     default:
-      return { from: `${year}-${String(month).padStart(2, '0')}-01`, to: utcToDate(Date.UTC(year, month, 0)) };
+      return { from: `${year}-${String(month).padStart(2, '0')}-01`, to: measurementEnd(year, month, cfg) };
   }
 }
 
@@ -1125,6 +1274,7 @@ module.exports = {
   periodGoal,
   isIsoDate,
   minutesToTime,
+  measurementPeriod,
   normalizeConfig,
   normalizeGrouping,
   normalizePayType,

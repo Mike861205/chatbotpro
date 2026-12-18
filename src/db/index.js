@@ -1335,6 +1335,13 @@ async function createTenantSchema(slug) {
     );
     ALTER TABLE "${s}".employees ADD COLUMN IF NOT EXISTS branch_id INTEGER;
     CREATE INDEX IF NOT EXISTS idx_${s}_employees_branch ON "${s}".employees(branch_id);
+    -- La sucursal principal es implícita; aquí sólo se agregan las de rotación.
+    CREATE TABLE IF NOT EXISTS "${s}".employee_branches (
+      employee_id INTEGER NOT NULL REFERENCES "${s}".employees(id) ON DELETE CASCADE,
+      branch_id INTEGER NOT NULL REFERENCES "${s}".branches(id) ON DELETE CASCADE,
+      PRIMARY KEY (employee_id, branch_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_${s}_employee_branches_branch ON "${s}".employee_branches(branch_id, employee_id);
     CREATE TABLE IF NOT EXISTS "${s}".emp_metric_types (
       id SERIAL PRIMARY KEY,
       name TEXT NOT NULL,
@@ -1424,6 +1431,7 @@ async function createTenantSchema(slug) {
     ALTER TABLE "${s}".employees ADD COLUMN IF NOT EXISTS photo_url TEXT NOT NULL DEFAULT '';
     ALTER TABLE "${s}".employees ADD COLUMN IF NOT EXISTS external_biometric_id TEXT NOT NULL DEFAULT '';
     ALTER TABLE "${s}".employees ADD COLUMN IF NOT EXISTS schedule_id INTEGER;
+    ALTER TABLE "${s}".employees ADD COLUMN IF NOT EXISTS rest_weekday INTEGER CHECK (rest_weekday BETWEEN 0 AND 6);
     ALTER TABLE "${s}".employees ADD COLUMN IF NOT EXISTS pay_type TEXT NOT NULL DEFAULT 'monthly';
     ALTER TABLE "${s}".employees ADD COLUMN IF NOT EXISTS pay_rate NUMERIC(12,2) NOT NULL DEFAULT 0;
     ALTER TABLE "${s}".employees ADD COLUMN IF NOT EXISTS clock_enabled INTEGER NOT NULL DEFAULT 1;
