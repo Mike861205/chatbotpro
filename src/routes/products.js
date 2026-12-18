@@ -20,6 +20,7 @@ const {
   listRecipeSummaries,
   saveProductRecipe,
 } = require('../utils/recipes');
+const { loadResaleMarks } = require('../utils/recipeResale');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -557,16 +558,22 @@ router.get('/', async (req, res, next) => {
        ORDER BY p.created_at DESC`
     );
     const ids = rows.map((r) => r.id);
-    const [soldQtyByProduct, extras, recipeMap] = await Promise.all([
+    const [soldQtyByProduct, extras, recipeMap, resaleMarks] = await Promise.all([
       listSoldQtyByProduct(req.tdb),
       getProductExtras(req.tdb, ids),
       listRecipeSummaries(req.tdb, ids),
+      loadResaleMarks(req.tdb),
     ]);
     const { variantsMap, groupsMap } = extras;
     const result = await Promise.all(rows.map(async (p) => {
       const recipe = recipeMap.get(Number(p.id)) || null;
+      // Reventa configurada: se compra y se vende tal cual (con o sin insumos extra).
+      const resale = resaleMarks.get(Number(p.id)) || null;
       return {
         ...p,
+        isResale: Boolean(resale),
+        resaleWithRecipe: Boolean(resale && resale.withRecipe && recipe && recipe.count > 0),
+        resaleBaseCost: resale ? resale.baseCost : 0,
         ...productAvailabilityFields(p, new Date(), req.timezone),
         image: await resolveExistingPublicMediaPath(p.image),
         soldQty: Number(soldQtyByProduct.get(Number(p.id)) || 0),

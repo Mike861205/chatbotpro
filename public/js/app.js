@@ -208,7 +208,7 @@ let ORDER_ALERT_AUDIO_CTX = null;
 
 const $ = (s) => document.querySelector(s);
 function enhanceResponsiveTables(root = document) {
-  root.querySelectorAll?.('.table-wrap table:not(.branch-stock-table)').forEach((table) => {
+  root.querySelectorAll?.('.table-wrap table:not(.branch-stock-table):not(.ck-table)').forEach((table) => {
     const headings = [...table.querySelectorAll('thead th')].map((cell) => cell.textContent.trim());
     if (headings.length < 4) return;
     table.classList.add('mobile-card-table');
@@ -1082,6 +1082,7 @@ const VIEW_META = {
   kds: ['Pantallas KDS', 'Comandas automáticas por área de preparación', 'ph-monitor-play'],
   ventas: ['Ventas', 'Reportes diarios y mensuales por sucursal', 'ph-chart-line-up'],
   'ventas-productos': ['Ventas por producto', 'Productos vendidos por día, semana, mes o rango', 'ph-chart-bar'],
+  'ventas-hora': ['Ventas por hora', 'Qué horas venden más y cuáles necesitan una promoción', 'ph-clock-countdown'],
   plataformas: ['Plataformas', 'Ventas, comparativa y ranking de Uber Eats, Didi Food y Rappi', 'ph-moped'],
   sar: ['Facturación Honduras', 'CAI, ventas y compras ante el SAR', 'ph-receipt'],
   facturacion: ['Facturación MX', 'CFDI 4.0, timbrado y portal de autofacturación', 'ph-file-text'],
@@ -1115,6 +1116,7 @@ const VIEW_LOADERS = {
   kds: loadKds,
   ventas: loadSalesReport,
   'ventas-productos': () => window.loadSalesByProduct?.(),
+  'ventas-hora': () => window.loadHourlySales?.(),
   plataformas: () => window.loadPlatformsReport?.(),
   sar: () => window.loadSar?.(),
   facturacion: loadInvoicing,
@@ -2025,117 +2027,162 @@ function populateSalesBranchFilter() {
   }
 }
 
+/* Formas de cobro: el mismo color en tarjetas, calendario, resumen mensual y tabla. */
+const SALES_PAY_DEFS = [
+  { key: 'cash', label: 'Efectivo', short: 'Efec', icon: 'ph-money', tone: 'cash' },
+  { key: 'card', label: 'Tarjeta', short: 'Tarj', icon: 'ph-credit-card', tone: 'card' },
+  { key: 'transfer', label: 'Transferencia', short: 'Transf', icon: 'ph-bank', tone: 'transfer' },
+  { key: 'platform', label: 'Plataforma', short: 'Plataforma', icon: 'ph-device-mobile', tone: 'platform' },
+];
+
+/** Cobros de un día o mes con monto: las cuatro formas base, medios personalizados y "otros". */
+function salesPaymentParts(row) {
+  const parts = SALES_PAY_DEFS
+    .map((def) => ({ ...def, amount: Number(row[def.key] || 0) }))
+    .filter((part) => part.amount > 0);
+  const custom = (row.customPayments || []).filter((method) => Number(method.total || 0) > 0);
+  for (const method of custom) {
+    parts.push({ key: 'custom', label: method.label, short: method.label, icon: 'ph-device-mobile', tone: 'other', amount: Number(method.total) });
+  }
+  const customTotal = (row.customPayments || []).reduce((sum, method) => sum + Number(method.total || 0), 0);
+  const uncategorized = Math.max(0, Number(row.other || 0) - customTotal);
+  if (uncategorized > 0) parts.push({ key: 'other', label: 'Otros', short: 'Otro', icon: 'ph-dots-three-circle', tone: 'other', amount: uncategorized });
+  return parts;
+}
+
+/** Barra de composición + etiquetas de cobro; un día sin desglose cuenta como efectivo. */
+function salesPaymentsHtml(row) {
+  let parts = salesPaymentParts(row);
+  if (!parts.length) {
+    if (!(Number(row.sales) > 0)) return '';
+    parts = [{ ...SALES_PAY_DEFS[0], amount: Number(row.sales) }];
+  }
+  const total = parts.reduce((sum, part) => sum + part.amount, 0) || 1;
+  const bar = parts.map((part) => `<i class="mix-${part.tone}" style="width:${((part.amount / total) * 100).toFixed(2)}%" title="${esc(part.label)}: ${fmtMoney(part.amount)}"></i>`).join('');
+  const chips = parts.map((part) => `<span class="sales-pay-chip sales-pay-${part.tone}" title="${esc(part.label)}: ${fmtMoney(part.amount)}"><i class="ph-bold ${part.icon}"></i> ${esc(part.short)} ${fmtMoney(part.amount)}</span>`).join('');
+  return `<div class="sales-mix" aria-hidden="true">${bar}</div><div class="sales-calendar-payments">${chips}</div>`;
+}
+
+/** Texto del tooltip con la cascada completa de un día o mes. */
+function salesBreakdownTitle(row) {
+  const lines = [
+    `Ventas ${fmtMoney(row.sales)}`,
+    `Costo de ventas −${fmtMoney(row.cogs)}`,
+    `Gastos −${fmtMoney(row.expenses)}`,
+    `Nómina y renta −${fmtMoney(row.fixedCosts)}`,
+    `${Number(row.netProfit) < 0 ? 'Pérdida' : 'Utilidad'} neta ${fmtMoney(row.netProfit)}`,
+  ];
+  if (Number(row.purchases) > 0) lines.push(`(Compras recibidas ${fmtMoney(row.purchases)}: informativo, no se resta)`);
+  return lines.join('\n');
+}
+
+function salesResultPill(row) {
+  const net = Number(row.netProfit || 0);
+  if (!Number(row.sales) && !net) return '<div class="sales-day-result is-empty">Sin movimiento</div>';
+  const loss = net < 0;
+  return `<div class="sales-day-result ${loss ? 'loss' : 'profit'}"><span><i class="ph-bold ${loss ? 'ph-trend-down' : 'ph-trend-up'}"></i> ${loss ? 'Pérdida' : 'Utilidad'}</span><b>${fmtMoney(net)}</b></div>`;
+}
+
 function renderSalesReportStats() {
   const host = $('#salesReportStats');
   if (!host || !SALES_REPORT_DATA) return;
   const summary = SALES_REPORT_DATA.summary || {};
   const dailyMode = SALES_REPORT_MODE === 'daily';
-  const sales = dailyMode ? summary.selectedMonthSales : summary.yearSales;
-  const tickets = dailyMode ? summary.selectedMonthTickets : summary.yearTickets;
-  const cogs = dailyMode ? summary.selectedMonthCogs : summary.yearCogs;
-  const expenses = dailyMode ? summary.selectedMonthExpenses : summary.yearExpenses;
-  const purchases = dailyMode ? summary.selectedMonthPurchases : summary.yearPurchases;
-  const cashResult = dailyMode ? summary.selectedMonthCashResult : summary.yearCashResult;
-  const netProfit = dailyMode ? summary.selectedMonthNetProfit : summary.yearNetProfit;
-  const marginPercent = dailyMode ? summary.selectedMonthMarginPercent : summary.yearMarginPercent;
+  const pick = (monthKey, yearKey) => Number(dailyMode ? summary[monthKey] : summary[yearKey]) || 0;
+  const sales = pick('selectedMonthSales', 'yearSales');
+  const tickets = pick('selectedMonthTickets', 'yearTickets');
+  const cogs = pick('selectedMonthCogs', 'yearCogs');
+  const expenses = pick('selectedMonthExpenses', 'yearExpenses');
+  const payroll = pick('selectedMonthPayroll', 'yearPayroll');
+  const rent = pick('selectedMonthRent', 'yearRent');
+  const fixedCosts = pick('selectedMonthFixedCosts', 'yearFixedCosts');
+  const purchases = pick('selectedMonthPurchases', 'yearPurchases');
+  const grossProfit = pick('selectedMonthGrossProfit', 'yearGrossProfit');
+  const netProfit = pick('selectedMonthNetProfit', 'yearNetProfit');
+  const marginPercent = pick('selectedMonthMarginPercent', 'yearMarginPercent');
   const periodLabel = dailyMode ? `${salesMonthName(SALES_REPORT_MONTH)} ${SALES_REPORT_YEAR}` : `Año ${SALES_REPORT_YEAR}`;
 
   const payments = dailyMode ? summary.selectedMonthPayments : summary.yearPayments;
-  const cashCollected = payments?.cash ?? (dailyMode ? summary.selectedMonthCash : summary.yearCash) ?? 0;
-  const cardCollected = payments?.card ?? (dailyMode ? summary.selectedMonthCard : summary.yearCard) ?? 0;
-  const transferCollected = payments?.transfer ?? (dailyMode ? summary.selectedMonthTransfer : summary.yearTransfer) ?? 0;
-  const platformCollected = payments?.platform ?? (dailyMode ? summary.selectedMonthPlatform : summary.yearPlatform) ?? 0;
+  const collected = {
+    cash: payments?.cash ?? (dailyMode ? summary.selectedMonthCash : summary.yearCash) ?? 0,
+    card: payments?.card ?? (dailyMode ? summary.selectedMonthCard : summary.yearCard) ?? 0,
+    transfer: payments?.transfer ?? (dailyMode ? summary.selectedMonthTransfer : summary.yearTransfer) ?? 0,
+    platform: payments?.platform ?? (dailyMode ? summary.selectedMonthPlatform : summary.yearPlatform) ?? 0,
+  };
   const customPayments = payments?.custom || [];
 
-  const totalSales = Number(sales || 0);
-  const pct = (val) => totalSales > 0 ? ` (${((Number(val || 0) / totalSales) * 100).toFixed(0)}%)` : '';
+  const pctOfSales = (value) => (sales > 0 ? `${((Number(value || 0) / sales) * 100).toFixed(0)}%` : '0%');
+  const loss = netProfit < 0;
+
+  const steps = [
+    { op: '', tone: 'sales', icon: 'ph-chart-line-up', label: 'Ventas', value: sales, note: `${tickets} venta${tickets === 1 ? '' : 's'} · ${salesScopeLabel()}` },
+    { op: '−', tone: 'cogs', icon: 'ph-package', label: 'Costo de ventas', value: cogs, share: pctOfSales(cogs), note: `Utilidad bruta ${fmtMoney(grossProfit)}` },
+    { op: '−', tone: 'expenses', icon: 'ph-receipt', label: 'Gastos', value: expenses, share: pctOfSales(expenses), note: 'Operación: manuales y de caja' },
+    { op: '−', tone: 'fixed', icon: 'ph-users-three', label: 'Nómina y renta', value: fixedCosts, share: pctOfSales(fixedCosts), note: `Nómina ${fmtMoney(payroll)} · Renta ${fmtMoney(rent)}` },
+    { op: '=', tone: loss ? 'loss' : 'profit', icon: loss ? 'ph-trend-down' : 'ph-trend-up', label: loss ? 'Pérdida neta' : 'Utilidad neta', value: netProfit, share: `${marginPercent.toFixed(1)}%`, note: 'Margen neto sobre ventas' },
+  ];
+  const stepHtml = steps.map((step) => `
+      ${step.op ? `<span class="sales-pnl-op" aria-hidden="true">${step.op}</span>` : ''}
+      <div class="sales-pnl-step tone-${step.tone}">
+        <div class="sales-pnl-step-head"><i class="ph-duotone ${step.icon}"></i><small>${step.label}</small></div>
+        <strong>${fmtMoney(step.value)}</strong>
+        <span>${step.share ? `<b>${step.share}</b> · ` : ''}${esc(step.note)}</span>
+      </div>`).join('');
+
+  const outflow = cogs + expenses + fixedCosts;
+  const base = Math.max(sales, outflow, 1);
+  const seg = (value) => `${((Math.max(0, value) / base) * 100).toFixed(2)}%`;
+  const barHtml = `
+      <div class="sales-pnl-bar" role="img" aria-label="Cómo se reparte cada peso vendido">
+        <i class="seg-cogs" style="width:${seg(cogs)}" title="Costo de ventas ${fmtMoney(cogs)}"></i>
+        <i class="seg-expenses" style="width:${seg(expenses)}" title="Gastos ${fmtMoney(expenses)}"></i>
+        <i class="seg-fixed" style="width:${seg(fixedCosts)}" title="Nómina y renta ${fmtMoney(fixedCosts)}"></i>
+        ${netProfit > 0 ? `<i class="seg-profit" style="width:${seg(netProfit)}" title="Utilidad neta ${fmtMoney(netProfit)}"></i>` : ''}
+      </div>
+      <div class="sales-pnl-legend">
+        <span><i class="seg-cogs"></i> Costo de ventas</span>
+        <span><i class="seg-expenses"></i> Gastos</span>
+        <span><i class="seg-fixed"></i> Nómina y renta</span>
+        ${netProfit > 0 ? '<span><i class="seg-profit"></i> Utilidad neta</span>' : ''}
+        ${loss ? `<em class="loss"><i class="ph-bold ph-warning"></i> Los egresos superan a las ventas por ${fmtMoney(Math.abs(netProfit))}</em>` : ''}
+      </div>`;
+
+  const payCard = (def, amount, subtitle) => `
+    <div class="sales-pay-card tone-${def.tone}">
+      <span class="sales-pay-card-icon"><i class="ph-duotone ${def.icon}"></i></span>
+      <div class="sales-pay-card-body">
+        <small>${def.title}</small>
+        <strong>${fmtMoney(amount)}</strong>
+        <em>${subtitle}</em>
+      </div>
+      <div class="sales-pay-card-bar" aria-hidden="true"><i style="width:${sales > 0 ? Math.min(100, (Number(amount) / sales) * 100).toFixed(1) : 0}%"></i></div>
+      <b class="sales-pay-card-pct">${pctOfSales(amount)}</b>
+    </div>`;
 
   host.innerHTML = `
-    <div class="card sales-report-stat sales-report-stat-primary">
-      <div class="sales-stat-top">
-        <small>Ingresos · ${esc(periodLabel)}</small>
-        <i class="sales-stat-icon-free ph-duotone ph-chart-line-up icon-emerald"></i>
+    <div class="card sales-pnl ${loss ? 'is-loss' : 'is-profit'}">
+      <div class="sales-pnl-head">
+        <div>
+          <span class="sales-pnl-kicker"><i class="ph-bold ph-scales"></i> Estado de resultados · ${esc(periodLabel)}</span>
+          <h3>${loss ? 'El periodo cierra en pérdida' : 'El periodo cierra con utilidad'}</h3>
+        </div>
+        <div class="sales-pnl-formula" title="Las compras no se restan: su costo ya está en el costo de ventas cuando el producto se vende.">
+          <b>Ventas</b> − <b>Costo</b> − <b>Gastos</b> − <b>Nómina y renta</b> = <b>Utilidad</b>
+        </div>
       </div>
-      <strong>${fmtMoney(sales)}</strong>
-      <span>${tickets} venta${Number(tickets) === 1 ? '' : 's'} · ${esc(salesScopeLabel())}</span>
+      <div class="sales-pnl-flow">${stepHtml}</div>
+      ${barHtml}
+      <div class="sales-pnl-foot">
+        <i class="ph-bold ph-info"></i>
+        <span><b>Compras recibidas: ${fmtMoney(purchases)}</b> · Entrada a inventario. No se resta de la utilidad porque su costo ya está en el costo de ventas al vender el producto; restarla de nuevo lo duplicaría.</span>
+      </div>
     </div>
-    <div class="card sales-report-stat">
-      <div class="sales-stat-top">
-        <small>Efectivo cobrado</small>
-        <i class="sales-stat-icon-free ph-duotone ph-money icon-emerald"></i>
-      </div>
-      <strong>${fmtMoney(cashCollected)}</strong>
-      <span>${pct(cashCollected)} cobrado en caja / chatbot</span>
-    </div>
-    <div class="card sales-report-stat">
-      <div class="sales-stat-top">
-        <small>Tarjeta cobrada</small>
-        <i class="sales-stat-icon-free ph-duotone ph-credit-card icon-blue"></i>
-      </div>
-      <strong>${fmtMoney(cardCollected)}</strong>
-      <span>${pct(cardCollected)} pagos con terminal / tarjeta</span>
-    </div>
-    <div class="card sales-report-stat">
-      <div class="sales-stat-top">
-        <small>Transferencias</small>
-        <i class="sales-stat-icon-free ph-duotone ph-bank icon-cyan"></i>
-      </div>
-      <strong>${fmtMoney(transferCollected)}</strong>
-      <span>${pct(transferCollected)} transferencias bancarias</span>
-    </div>
-    <div class="card sales-report-stat">
-      <div class="sales-stat-top"><small>Plataforma</small><i class="sales-stat-icon-free ph-duotone ph-device-mobile icon-cyan"></i></div>
-      <strong>${fmtMoney(platformCollected)}</strong>
-      <span>${pct(platformCollected)} cobros digitales de plataforma</span>
-    </div>
-    ${customPayments.map((method) => `
-    <div class="card sales-report-stat">
-      <div class="sales-stat-top">
-        <small>${esc(method.label)}</small>
-        <i class="sales-stat-icon-free ph-duotone ph-device-mobile icon-cyan"></i>
-      </div>
-      <strong>${fmtMoney(method.total || 0)}</strong>
-      <span>${pct(method.total)} · ${Number(method.tickets || 0)} ticket${Number(method.tickets || 0) === 1 ? '' : 's'}</span>
-    </div>`).join('')}
-    <div class="card sales-report-stat">
-      <div class="sales-stat-top">
-        <small>Costo de ventas</small>
-        <i class="sales-stat-icon-free ph-duotone ph-package icon-indigo"></i>
-      </div>
-      <strong>${fmtMoney(cogs)}</strong>
-      <span>Costo de las unidades vendidas</span>
-    </div>
-    <div class="card sales-report-stat ${Number(netProfit) < 0 ? 'sales-report-stat-loss' : ''}">
-      <div class="sales-stat-top">
-        <small>${Number(netProfit) < 0 ? 'Pérdida neta' : 'Utilidad neta'}</small>
-        <i class="sales-stat-icon-free ph-duotone ${Number(netProfit) < 0 ? 'ph-trend-down icon-rose' : 'ph-trend-up icon-amber'}"></i>
-      </div>
-      <strong>${fmtMoney(netProfit)}</strong>
-      <span>Margen neto ${Number(marginPercent || 0).toFixed(1)}%</span>
-    </div>
-    <div class="card sales-report-stat">
-      <div class="sales-stat-top">
-        <small>Gastos</small>
-        <i class="sales-stat-icon-free ph-duotone ph-receipt icon-violet"></i>
-      </div>
-      <strong>${fmtMoney(expenses)}</strong>
-      <span>Manuales y registrados en caja</span>
-    </div>
-    <div class="card sales-report-stat">
-      <div class="sales-stat-top">
-        <small>Compras recibidas</small>
-        <i class="sales-stat-icon-free ph-duotone ph-shopping-cart-simple icon-sky"></i>
-      </div>
-      <strong>${fmtMoney(purchases)}</strong>
-      <span>Entrada de inventario; no duplica costo</span>
-    </div>
-    <div class="card sales-report-stat ${Number(cashResult) < 0 ? 'sales-report-stat-loss' : ''}">
-      <div class="sales-stat-top">
-        <small>Resultado de efectivo</small>
-        <i class="sales-stat-icon-free ph-duotone ph-wallet ${Number(cashResult) < 0 ? 'icon-rose' : 'icon-amber'}"></i>
-      </div>
-      <strong>${fmtMoney(cashResult)}</strong>
-      <span>Ventas menos compras y gastos</span>
+    <div class="sales-pay-grid">
+      ${payCard({ tone: 'cash', icon: 'ph-money', title: 'Efectivo cobrado' }, collected.cash, 'Cobrado en caja / chatbot')}
+      ${payCard({ tone: 'card', icon: 'ph-credit-card', title: 'Tarjeta cobrada' }, collected.card, 'Pagos con terminal / tarjeta')}
+      ${payCard({ tone: 'transfer', icon: 'ph-bank', title: 'Transferencias' }, collected.transfer, 'Transferencias bancarias')}
+      ${payCard({ tone: 'platform', icon: 'ph-device-mobile', title: 'Plataforma' }, collected.platform, 'Cobros digitales de plataforma')}
+      ${customPayments.map((method) => payCard({ tone: 'other', icon: 'ph-device-mobile', title: esc(method.label) }, method.total || 0, `${Number(method.tickets || 0)} ticket${Number(method.tickets || 0) === 1 ? '' : 's'}`)).join('')}
     </div>`;
 }
 
@@ -2154,38 +2201,28 @@ function renderSalesCalendar() {
 
   const firstWeekday = new Date(`${rows[0].date}T12:00:00`).getDay();
   const bestDate = SALES_REPORT_DATA.summary?.bestDay?.sales > 0 ? SALES_REPORT_DATA.summary.bestDay.date : '';
+  const today = businessIsoDate();
+  const maxSales = Math.max(0, ...rows.map((row) => Number(row.sales) || 0));
   const blanks = Array.from({ length: firstWeekday }, () => '<div class="sales-calendar-empty" aria-hidden="true"></div>');
   const days = rows.map((row) => {
     const hasSales = Number(row.sales) > 0;
     const isBest = row.date === bestDate;
-    const classes = ['sales-calendar-day', hasSales ? 'has-sales' : 'no-sales', isBest ? 'is-best' : ''].filter(Boolean).join(' ');
-    const cash = Number(row.cash || 0);
-    const card = Number(row.card || 0);
-    const transfer = Number(row.transfer || 0);
-    const platform = Number(row.platform || 0);
-
-    const paymentBadges = [];
-    if (cash > 0) paymentBadges.push(`<span class="sales-pay-chip sales-pay-cash" title="Efectivo: ${fmtMoney(cash)}"><i class="ph-bold ph-money"></i> Efec ${fmtMoney(cash)}</span>`);
-    if (card > 0) paymentBadges.push(`<span class="sales-pay-chip sales-pay-card" title="Tarjeta: ${fmtMoney(card)}"><i class="ph-bold ph-credit-card"></i> Tarj ${fmtMoney(card)}</span>`);
-    if (transfer > 0) paymentBadges.push(`<span class="sales-pay-chip sales-pay-transfer" title="Transferencia: ${fmtMoney(transfer)}"><i class="ph-bold ph-bank"></i> Transf ${fmtMoney(transfer)}</span>`);
-    if (platform > 0) paymentBadges.push(`<span class="sales-pay-chip sales-pay-other" title="Plataforma: ${fmtMoney(platform)}"><i class="ph-bold ph-device-mobile"></i> Plataforma ${fmtMoney(platform)}</span>`);
-    const customTotal = (row.customPayments || []).reduce((sum, method) => sum + Number(method.total || 0), 0);
-    for (const method of (row.customPayments || []).filter((item) => Number(item.total || 0) > 0)) {
-      paymentBadges.push(`<span class="sales-pay-chip sales-pay-other" title="${esc(method.label)}: ${fmtMoney(method.total)}"><i class="ph-bold ph-device-mobile"></i> ${esc(method.label)} ${fmtMoney(method.total)}</span>`);
-    }
-    const uncategorizedTotal = Math.max(0, Number(row.other || 0) - customTotal);
-    if (uncategorizedTotal > 0) paymentBadges.push(`<span class="sales-pay-chip sales-pay-other" title="Otros: ${fmtMoney(uncategorizedTotal)}"><i class="ph-bold ph-dots-three-circle"></i> Otro ${fmtMoney(uncategorizedTotal)}</span>`);
-
-    const paymentsHtml = paymentBadges.length
-      ? `<div class="sales-calendar-payments">${paymentBadges.join('')}</div>`
-      : (hasSales ? `<div class="sales-calendar-payments"><span class="sales-pay-chip sales-pay-cash"><i class="ph-bold ph-money"></i> Efec ${fmtMoney(row.sales)}</span></div>` : '');
-
-    return `<article class="${classes}" role="button" tabindex="0" data-sales-detail-date="${row.date}" title="Ver detalle e imprimir este día">
-      <div class="sales-calendar-day-head"><b>${row.day}</b>${isBest ? '<span><i class="ph-fill ph-trophy"></i> Mejor día</span>' : ''}</div>
+    const isToday = row.date === today;
+    const net = Number(row.netProfit || 0);
+    const heat = maxSales > 0 ? (Number(row.sales) / maxSales) : 0;
+    const classes = ['sales-calendar-day', hasSales ? 'has-sales' : 'no-sales', hasSales && net < 0 ? 'is-loss' : '', isBest ? 'is-best' : '', isToday ? 'is-today' : ''].filter(Boolean).join(' ');
+    const badge = isBest
+      ? '<span class="sales-day-badge best"><i class="ph-fill ph-trophy"></i> Mejor día</span>'
+      : isToday ? '<span class="sales-day-badge today">Hoy</span>' : '';
+    const meta = hasSales
+      ? `${row.tickets} ${Number(row.tickets) === 1 ? 'venta' : 'ventas'} · Costo ${fmtMoney(row.cogs)}`
+      : (net ? 'Sin ventas' : '');
+    return `<article class="${classes}" style="--heat:${heat.toFixed(3)}" role="button" tabindex="0" data-sales-detail-date="${row.date}" title="${esc(salesBreakdownTitle(row))}" aria-label="Día ${row.day}: ${fmtMoney(row.sales)} vendidos. Clic para ver el detalle">
+      <div class="sales-calendar-day-head"><b>${row.day}</b>${badge}</div>
       <strong>${fmtMoney(row.sales)}</strong>
-      <small>${row.tickets} ${Number(row.tickets) === 1 ? 'venta' : 'ventas'} · Costo ${fmtMoney(row.cogs)}</small>
-      ${paymentsHtml}
-      <span class="sales-calendar-result ${Number(row.netProfit) < 0 ? 'loss' : 'profit'}">${Number(row.netProfit) < 0 ? 'Pérdida' : 'Utilidad'} ${fmtMoney(row.netProfit)}</span>
+      ${meta ? `<small>${meta}</small>` : ''}
+      ${salesPaymentsHtml(row)}
+      ${salesResultPill(row)}
     </article>`;
   });
   host.innerHTML = [...blanks, ...days].join('');
@@ -2200,6 +2237,14 @@ function renderSalesCalendar() {
   });
 }
 
+/** Ventas, egresos totales (costo + gastos + nómina y renta) y utilidad neta, en la misma escala. */
+function salesTrendDatasets(rows) {
+  return {
+    outflow: rows.map((row) => Number(row.cogs || 0) + Number(row.expenses || 0) + Number(row.fixedCosts || 0)),
+    net: rows.map((row) => Number(row.netProfit || 0)),
+  };
+}
+
 function renderSalesDailyChart() {
   const canvas = $('#salesDailyChart');
   if (!canvas || !SALES_REPORT_DATA) return;
@@ -2209,13 +2254,15 @@ function renderSalesDailyChart() {
   const gradient = ctx.createLinearGradient(0, 0, 0, 280);
   gradient.addColorStop(0, `${primary}55`);
   gradient.addColorStop(1, `${primary}05`);
+  const rows = SALES_REPORT_DATA.daily;
+  const { outflow, net } = salesTrendDatasets(rows);
   SALES_DAILY_CHART = new Chart(ctx, {
     type: 'line',
     data: {
-      labels: SALES_REPORT_DATA.daily.map((row) => row.day),
+      labels: rows.map((row) => row.day),
       datasets: [{
         label: 'Ventas',
-        data: SALES_REPORT_DATA.daily.map((row) => row.sales),
+        data: rows.map((row) => row.sales),
         borderColor: primary,
         backgroundColor: gradient,
         borderWidth: 3,
@@ -2227,10 +2274,10 @@ function renderSalesDailyChart() {
         fill: true,
         tension: 0.35,
       }, {
-        label: 'Compras recibidas',
-        data: SALES_REPORT_DATA.daily.map((row) => row.purchases),
-        borderColor: '#2563eb',
-        backgroundColor: '#2563eb',
+        label: 'Egresos (costo + gastos + nómina y renta)',
+        data: outflow,
+        borderColor: '#8b5cf6',
+        backgroundColor: '#8b5cf6',
         borderWidth: 2,
         borderDash: [5, 4],
         pointRadius: 2,
@@ -2238,7 +2285,7 @@ function renderSalesDailyChart() {
         tension: 0.25,
       }, {
         label: 'Utilidad neta',
-        data: SALES_REPORT_DATA.daily.map((row) => row.netProfit),
+        data: net,
         borderColor: '#f59e0b',
         backgroundColor: '#f59e0b',
         borderWidth: 2,
@@ -2253,7 +2300,7 @@ function renderSalesDailyChart() {
       interaction: { intersect: false, mode: 'index' },
       plugins: {
         legend: { display: true, position: 'bottom', labels: { usePointStyle: true, boxWidth: 8 } },
-        tooltip: { callbacks: { label: (context) => ` ${fmtMoney(context.parsed.y)}` } },
+        tooltip: { callbacks: { label: (context) => ` ${context.dataset.label}: ${fmtMoney(context.parsed.y)}` } },
       },
       scales: {
         y: { beginAtZero: true, grid: { color: '#eef0f6' }, ticks: { callback: (value) => fmtMoney(value) } },
@@ -2271,9 +2318,43 @@ function renderSalesBranchBreakdown() {
     host.innerHTML = emptyHTML('ph-storefront', 'Sin ventas en este mes', 'No hay operaciones registradas para el filtro seleccionado.');
     return;
   }
-  host.innerHTML = `<div class="table-wrap"><table class="sales-branch-table"><thead><tr><th>Sucursal</th><th>Ventas</th><th>Efectivo</th><th>Tarjeta</th><th>Transferencia</th><th>Plataforma</th><th>Costo vendido</th><th>Compras</th><th>Gastos</th><th>Utilidad / pérdida</th><th>Resultado efectivo</th></tr></thead><tbody>${rows.map((row) => {
-    return `<tr><td><b>${esc(row.name)}</b><small>${row.tickets} operaciones</small></td><td><b>${fmtMoney(row.sales)}</b></td><td><span class="sales-pay-chip sales-pay-cash">${fmtMoney(row.cash || 0)}</span></td><td><span class="sales-pay-chip sales-pay-card">${fmtMoney(row.card || 0)}</span></td><td><span class="sales-pay-chip sales-pay-transfer">${fmtMoney(row.transfer || 0)}</span></td><td><span class="sales-pay-chip sales-pay-other">${fmtMoney(row.platform || 0)}</span></td><td>${fmtMoney(row.cogs)}</td><td>${fmtMoney(row.purchases)}</td><td>${fmtMoney(row.expenses)}</td><td><b class="${Number(row.netProfit) < 0 ? 'sales-value-loss' : 'sales-value-profit'}">${fmtMoney(row.netProfit)}</b><small>${Number(row.marginPercent || 0).toFixed(1)}%</small></td><td><b class="${Number(row.cashResult) < 0 ? 'sales-value-loss' : 'sales-value-profit'}">${fmtMoney(row.cashResult)}</b></td></tr>`;
-  }).join('')}</tbody></table></div>`;
+  const totals = rows.reduce((acc, row) => {
+    for (const key of ['sales', 'cash', 'card', 'transfer', 'platform', 'cogs', 'expenses', 'payroll', 'rent', 'fixedCosts', 'netProfit', 'tickets']) acc[key] += Number(row[key] || 0);
+    return acc;
+  }, { sales: 0, cash: 0, card: 0, transfer: 0, platform: 0, cogs: 0, expenses: 0, payroll: 0, rent: 0, fixedCosts: 0, netProfit: 0, tickets: 0 });
+  totals.marginPercent = totals.sales ? (totals.netProfit / totals.sales) * 100 : 0;
+  // Con sólo un tipo el monto ya lo dice todo; el desglose aparece cuando hay nómina y renta a la vez.
+  const fixedCell = (row) => `${fmtMoney(row.fixedCosts)}${Number(row.payroll) > 0 && Number(row.rent) > 0 ? `<small>Nómina ${fmtMoney(row.payroll)} · Renta ${fmtMoney(row.rent)}</small>` : (Number(row.fixedCosts) > 0 ? `<small>${Number(row.payroll) > 0 ? 'Nómina' : 'Renta'}</small>` : '')}`;
+  const profitCell = (row) => {
+    const loss = Number(row.netProfit) < 0;
+    return `<span class="sales-profit-pill ${loss ? 'loss' : 'profit'}"><i class="ph-bold ${loss ? 'ph-trend-down' : 'ph-trend-up'}"></i> ${fmtMoney(row.netProfit)}</span><small>${Number(row.marginPercent || 0).toFixed(1)}% del vendido</small>`;
+  };
+  const body = rows.map((row, index) => {
+    const share = totals.sales > 0 ? (Number(row.sales) / totals.sales) * 100 : 0;
+    return `<tr>
+      <td><div class="sales-branch-name"><span class="sales-branch-rank">${index + 1}</span><div><b>${esc(row.name)}</b><small>${row.tickets} operaciones</small><div class="sales-share"><i style="width:${share.toFixed(1)}%"></i></div></div></div></td>
+      <td><b>${fmtMoney(row.sales)}</b><small>${share.toFixed(0)}% del total</small></td>
+      <td><span class="sales-pay-chip sales-pay-cash">${fmtMoney(row.cash || 0)}</span></td>
+      <td><span class="sales-pay-chip sales-pay-card">${fmtMoney(row.card || 0)}</span></td>
+      <td><span class="sales-pay-chip sales-pay-transfer">${fmtMoney(row.transfer || 0)}</span></td>
+      <td><span class="sales-pay-chip sales-pay-platform">${fmtMoney(row.platform || 0)}</span></td>
+      <td>${fmtMoney(row.cogs)}</td>
+      <td>${fmtMoney(row.expenses)}</td>
+      <td>${fixedCell(row)}</td>
+      <td>${profitCell(row)}</td></tr>`;
+  }).join('');
+  const footer = rows.length > 1 ? `<tfoot><tr>
+      <td><b>Total</b><small>${totals.tickets} operaciones</small></td>
+      <td><b>${fmtMoney(totals.sales)}</b></td>
+      <td><span class="sales-pay-chip sales-pay-cash">${fmtMoney(totals.cash)}</span></td>
+      <td><span class="sales-pay-chip sales-pay-card">${fmtMoney(totals.card)}</span></td>
+      <td><span class="sales-pay-chip sales-pay-transfer">${fmtMoney(totals.transfer)}</span></td>
+      <td><span class="sales-pay-chip sales-pay-platform">${fmtMoney(totals.platform)}</span></td>
+      <td>${fmtMoney(totals.cogs)}</td>
+      <td>${fmtMoney(totals.expenses)}</td>
+      <td>${fixedCell(totals)}</td>
+      <td>${profitCell(totals)}</td></tr></tfoot>` : '';
+  host.innerHTML = `<div class="table-wrap"><table class="sales-branch-table"><thead><tr><th>Sucursal</th><th>Ventas</th><th>Efectivo</th><th>Tarjeta</th><th>Transferencia</th><th>Plataforma</th><th>Costo vendido</th><th>Gastos</th><th>Nómina y renta</th><th>Utilidad / pérdida</th></tr></thead><tbody>${body}</tbody>${footer}</table></div>`;
 }
 
 function renderSalesMonthly() {
@@ -2282,34 +2363,19 @@ function renderSalesMonthly() {
   $('#salesMonthlyScope').textContent = salesScopeLabel();
   const host = $('#salesMonthGrid');
   const bestMonth = SALES_REPORT_DATA.summary?.bestMonth?.sales > 0 ? Number(SALES_REPORT_DATA.summary.bestMonth.month) : 0;
+  const maxSales = Math.max(0, ...SALES_REPORT_DATA.monthly.map((row) => Number(row.sales) || 0));
   host.innerHTML = SALES_REPORT_DATA.monthly.map((row) => {
-    const cash = Number(row.cash || 0);
-    const card = Number(row.card || 0);
-    const transfer = Number(row.transfer || 0);
-    const platform = Number(row.platform || 0);
-    const paymentBadges = [];
-    if (cash > 0) paymentBadges.push(`<span class="sales-pay-chip sales-pay-cash" title="Efectivo: ${fmtMoney(cash)}"><i class="ph-bold ph-money"></i> Efec ${fmtMoney(cash)}</span>`);
-    if (card > 0) paymentBadges.push(`<span class="sales-pay-chip sales-pay-card" title="Tarjeta: ${fmtMoney(card)}"><i class="ph-bold ph-credit-card"></i> Tarj ${fmtMoney(card)}</span>`);
-    if (transfer > 0) paymentBadges.push(`<span class="sales-pay-chip sales-pay-transfer" title="Transferencia: ${fmtMoney(transfer)}"><i class="ph-bold ph-bank"></i> Transf ${fmtMoney(transfer)}</span>`);
-    if (platform > 0) paymentBadges.push(`<span class="sales-pay-chip sales-pay-other" title="Plataforma: ${fmtMoney(platform)}"><i class="ph-bold ph-device-mobile"></i> Plataforma ${fmtMoney(platform)}</span>`);
-    const customTotal = (row.customPayments || []).reduce((sum, method) => sum + Number(method.total || 0), 0);
-    for (const method of (row.customPayments || []).filter((item) => Number(item.total || 0) > 0)) {
-      paymentBadges.push(`<span class="sales-pay-chip sales-pay-other" title="${esc(method.label)}: ${fmtMoney(method.total)}"><i class="ph-bold ph-device-mobile"></i> ${esc(method.label)} ${fmtMoney(method.total)}</span>`);
-    }
-    const uncategorizedTotal = Math.max(0, Number(row.other || 0) - customTotal);
-    if (uncategorizedTotal > 0) paymentBadges.push(`<span class="sales-pay-chip sales-pay-other" title="Otros: ${fmtMoney(uncategorizedTotal)}"><i class="ph-bold ph-dots-three-circle"></i> Otro ${fmtMoney(uncategorizedTotal)}</span>`);
-
-    const paymentsHtml = paymentBadges.length
-      ? `<div class="sales-calendar-payments">${paymentBadges.join('')}</div>`
-      : (Number(row.sales) > 0 ? `<div class="sales-calendar-payments"><span class="sales-pay-chip sales-pay-cash"><i class="ph-bold ph-money"></i> Efec ${fmtMoney(row.sales)}</span></div>` : '');
-
+    const hasSales = Number(row.sales) > 0;
+    const net = Number(row.netProfit || 0);
+    const heat = maxSales > 0 ? Number(row.sales) / maxSales : 0;
+    const classes = ['card', 'sales-month-card', hasSales ? 'has-sales' : 'no-sales', hasSales && net < 0 ? 'is-loss' : '', Number(row.month) === bestMonth ? 'is-best' : ''].filter(Boolean).join(' ');
     return `
-      <article class="card sales-month-card ${Number(row.month) === bestMonth ? 'is-best' : ''}" role="button" tabindex="0" data-sales-detail-month="${row.month}" title="Ver detalle e imprimir este mes">
-        <div><span>${esc(row.label)}</span>${Number(row.month) === bestMonth ? '<i class="ph-fill ph-trophy" title="Mejor mes"></i>' : ''}</div>
+      <article class="${classes}" style="--heat:${heat.toFixed(3)}" role="button" tabindex="0" data-sales-detail-month="${row.month}" title="${esc(salesBreakdownTitle(row))}">
+        <div class="sales-month-head"><span>${esc(row.label)}</span>${Number(row.month) === bestMonth ? '<span class="sales-day-badge best"><i class="ph-fill ph-trophy"></i> Mejor mes</span>' : ''}</div>
         <strong>${fmtMoney(row.sales)}</strong>
-        <small>${row.tickets} ${Number(row.tickets) === 1 ? 'venta' : 'ventas'} · Costo ${fmtMoney(row.cogs)}</small>
-        ${paymentsHtml}
-        <span class="sales-month-result ${Number(row.netProfit) < 0 ? 'loss' : 'profit'}">${Number(row.netProfit) < 0 ? 'Pérdida' : 'Utilidad'} ${fmtMoney(row.netProfit)}</span>
+        ${hasSales ? `<small>${row.tickets} ${Number(row.tickets) === 1 ? 'venta' : 'ventas'} · Costo ${fmtMoney(row.cogs)}</small>` : ''}
+        ${salesPaymentsHtml(row)}
+        ${salesResultPill(row)}
       </article>`;
   }).join('');
   host.querySelectorAll('[data-sales-detail-month]').forEach((card) => {
@@ -2326,6 +2392,7 @@ function renderSalesMonthly() {
   const canvas = $('#salesMonthlyChart');
   if (SALES_MONTHLY_CHART) SALES_MONTHLY_CHART.destroy();
   const primary = ME?.tenant?.primaryColor || '#16a34a';
+  const { outflow, net } = salesTrendDatasets(SALES_REPORT_DATA.monthly);
   SALES_MONTHLY_CHART = new Chart(canvas, {
     type: 'bar',
     data: {
@@ -2338,16 +2405,16 @@ function renderSalesMonthly() {
         borderSkipped: false,
         maxBarThickness: 54,
       }, {
-        label: 'Compras recibidas',
-        data: SALES_REPORT_DATA.monthly.map((row) => row.purchases),
-        backgroundColor: '#2563ebbb',
+        label: 'Egresos (costo + gastos + nómina y renta)',
+        data: outflow,
+        backgroundColor: '#8b5cf6bb',
         borderRadius: 9,
         borderSkipped: false,
         maxBarThickness: 40,
       }, {
         label: 'Utilidad neta',
-        data: SALES_REPORT_DATA.monthly.map((row) => row.netProfit),
-        backgroundColor: SALES_REPORT_DATA.monthly.map((row) => Number(row.netProfit) < 0 ? '#ef4444cc' : '#10b981cc'),
+        data: net,
+        backgroundColor: net.map((value) => (value < 0 ? '#ef4444cc' : '#10b981cc')),
         borderRadius: 9,
         borderSkipped: false,
         maxBarThickness: 40,
@@ -2359,7 +2426,7 @@ function renderSalesMonthly() {
       interaction: { intersect: false, mode: 'index' },
       plugins: {
         legend: { display: true, position: 'bottom', labels: { usePointStyle: true, boxWidth: 8 } },
-        tooltip: { callbacks: { label: (context) => ` ${fmtMoney(context.parsed.y)}` } },
+        tooltip: { callbacks: { label: (context) => ` ${context.dataset.label}: ${fmtMoney(context.parsed.y)}` } },
       },
       scales: {
         y: { beginAtZero: true, grid: { color: '#eef0f6' }, ticks: { callback: (value) => fmtMoney(value) } },
@@ -2512,18 +2579,20 @@ function renderSalesDetail(data) {
     <td>${esc(sale.createdAt)}</td><td>${esc(sale.branchName)}</td><td>${sale.channel === 'pos' ? 'POS' : 'Chatbot'}</td><td>${esc(salesDetailPaymentLabel(sale))}</td>
     <td><b>${fmtMoney(sale.total)}</b></td><td>${fmtMoney(sale.cogs)}</td><td><b class="${Number(sale.grossProfit) < 0 ? 'sales-value-loss' : 'sales-value-profit'}">${fmtMoney(sale.grossProfit)}</b></td></tr>`).join('')}</tbody></table>` : emptyHTML('ph-receipt', 'Sin ventas en el periodo', 'No se encontraron operaciones no canceladas.');
   const productRows = data.products.length ? `<table><thead><tr><th>Producto</th><th>Cantidad</th><th>Ventas</th><th>Costo</th><th>Utilidad</th></tr></thead><tbody>${data.products.map((row) => `<tr><td><b>${esc(row.name)}</b></td><td>${row.quantity}</td><td>${fmtMoney(row.sales)}</td><td>${fmtMoney(row.cogs)}</td><td><b class="${Number(row.profit) < 0 ? 'sales-value-loss' : 'sales-value-profit'}">${fmtMoney(row.profit)}</b></td></tr>`).join('')}</tbody></table>` : emptyHTML('ph-package', 'Sin productos vendidos', 'No hay productos en este periodo.');
-  const expenseRows = data.expenses.length ? `<table><thead><tr><th>Fecha</th><th>Sucursal</th><th>Concepto</th><th>Origen</th><th>Monto</th></tr></thead><tbody>${data.expenses.map((expense) => `<tr><td>${esc(expense.createdAt || expense.date)}</td><td>${esc(expense.branchName)}</td><td><b>${esc(expense.concept)}</b>${expense.notes ? `<small>${esc(expense.notes)}</small>` : ''}</td><td>${expense.source === 'pos' ? 'Caja POS' : 'Manual'}</td><td><b class="sales-value-loss">${fmtMoney(expense.amount)}</b></td></tr>`).join('')}</tbody></table>` : emptyHTML('ph-receipt', 'Sin gastos en el periodo', 'No existen gastos manuales ni gastos registrados en caja.');
+  const expenseTable = (list, emptyTitle, emptyText) => (list.length ? `<table><thead><tr><th>Fecha</th><th>Sucursal</th><th>Concepto</th><th>Origen</th><th>Monto</th></tr></thead><tbody>${list.map((expense) => `<tr><td>${esc(expense.createdAt || expense.date)}</td><td>${esc(expense.branchName)}</td><td><b>${esc(expense.concept)}</b>${expense.categoryName ? `<small>${esc(expense.categoryName)}</small>` : ''}${expense.notes ? `<small>${esc(expense.notes)}</small>` : ''}</td><td>${expense.source === 'pos' ? 'Caja POS' : 'Manual'}</td><td><b class="sales-value-loss">${fmtMoney(expense.amount)}</b></td></tr>`).join('')}</tbody></table>` : emptyHTML('ph-receipt', emptyTitle, emptyText));
+  const expenseRows = expenseTable(data.expenses.filter((row) => row.kind === 'operating'), 'Sin gastos en el periodo', 'No existen gastos manuales ni gastos registrados en caja.');
+  const fixedCostRows = expenseTable(data.expenses.filter((row) => row.kind !== 'operating'), 'Sin nómina ni renta en el periodo', 'No hay gastos de las categorías Nómina o Renta.');
   const purchaseRows = data.purchases?.length ? `<table><thead><tr><th>Orden</th><th>Recepción</th><th>Proveedor</th><th>Sucursal</th><th>Productos</th><th>Total</th></tr></thead><tbody>${data.purchases.map((purchase) => `<tr><td><b>${esc(purchase.orderNumber)}</b></td><td>${esc(purchase.receivedAt)}</td><td>${esc(purchase.supplierName)}</td><td>${esc(purchase.branchName)}</td><td>${purchase.items.map((item) => `${esc(item.name)} × ${item.quantity}`).join('<br>')}</td><td><b>${fmtMoney(purchase.total)}</b></td></tr>`).join('')}</tbody></table>` : emptyHTML('ph-shopping-cart-simple', 'Sin compras recibidas', 'No hubo entradas de inventario por compra en este periodo.');
   host.innerHTML = `
     <div class="sales-detail-summary">
       <div><small>Ventas</small><strong>${fmtMoney(summary.sales)}</strong><span>${summary.tickets} operaciones</span></div>
       <div><small>Costo de ventas</small><strong>${fmtMoney(summary.cogs)}</strong><span>Unidades vendidas</span></div>
-      <div><small>Utilidad bruta</small><strong>${fmtMoney(summary.grossProfit)}</strong><span>Antes de gastos</span></div>
-      <div><small>Gastos</small><strong>${fmtMoney(summary.expenses)}</strong><span>Caja y manuales</span></div>
-      <div><small>Compras recibidas</small><strong>${fmtMoney(summary.purchases)}</strong><span>Flujo destinado a inventario</span></div>
+      <div><small>Utilidad bruta</small><strong>${fmtMoney(summary.grossProfit)}</strong><span>Ventas − costo de ventas</span></div>
+      <div><small>Gastos</small><strong>${fmtMoney(summary.expenses)}</strong><span>Operación: caja y manuales</span></div>
+      <div><small>Nómina y renta</small><strong>${fmtMoney(summary.fixedCosts)}</strong><span>Nómina ${fmtMoney(summary.payroll)} · Renta ${fmtMoney(summary.rent)}</span></div>
       <div class="${netLoss ? 'loss' : 'profit'}"><small>${netLoss ? 'Pérdida neta' : 'Utilidad neta'}</small><strong>${fmtMoney(summary.netProfit)}</strong><span>Margen ${Number(summary.marginPercent || 0).toFixed(1)}%</span></div>
-      <div class="${Number(summary.cashResult) < 0 ? 'loss' : 'profit'}"><small>Resultado de efectivo</small><strong>${fmtMoney(summary.cashResult)}</strong><span>Ventas − compras − gastos</span></div>
       <div><small>Ticket promedio</small><strong>${fmtMoney(summary.averageTicket)}</strong><span>Promedio del periodo</span></div>
+      <div class="is-info"><small>Compras recibidas</small><strong>${fmtMoney(summary.purchases)}</strong><span>Informativo · no se resta</span></div>
     </div>
     <div class="sales-detail-payments">
       <div><i class="ph-bold ph-money"></i><span>Efectivo</span><b>${fmtMoney(data.payments.cash)}</b></div>
@@ -2534,11 +2603,12 @@ function renderSalesDetail(data) {
       ${Number(data.payments.other || 0) > 0 ? `<div><i class="ph-bold ph-dots-three-circle"></i><span>Otros</span><b>${fmtMoney(data.payments.other)}</b></div>` : ''}
     </div>
     <div class="sales-detail-section"><h4><i class="ph-bold ph-receipt"></i> Ventas y formas de pago</h4><div class="table-wrap">${salesRows}</div></div>
-    <div class="sales-detail-section"><h4><i class="ph-bold ph-shopping-cart-simple"></i> Compras recibidas <small>Se muestran aparte: aumentan inventario y sólo se vuelven costo cuando el producto se vende.</small></h4><div class="table-wrap">${purchaseRows}</div></div>
+    <div class="sales-detail-section"><h4><i class="ph-bold ph-shopping-cart-simple"></i> Compras recibidas <small>Informativo: aumentan inventario y sólo se vuelven costo cuando el producto se vende, por eso no se restan de la utilidad.</small></h4><div class="table-wrap">${purchaseRows}</div></div>
     <div class="sales-detail-columns">
       <div class="sales-detail-section"><h4><i class="ph-bold ph-package"></i> Productos vendidos</h4><div class="table-wrap">${productRows}</div></div>
       <div class="sales-detail-section"><h4><i class="ph-bold ph-money-wavy"></i> Gastos</h4><div class="table-wrap">${expenseRows}</div></div>
-    </div>`;
+    </div>
+    <div class="sales-detail-section"><h4><i class="ph-bold ph-users-three"></i> Nómina y renta <small>Costos fijos: se miden aparte de los gastos de operación.</small></h4><div class="table-wrap">${fixedCostRows}</div></div>`;
 }
 
 async function fetchSalesDetail(startDate, endDate, title = '') {
@@ -2581,9 +2651,11 @@ function salesDetailPrintHtml(data) {
   ].map(([name, amount]) => `<tr><td>${name}</td><td class="num">${esc(fmtMoney(amount))}</td></tr>`).join('');
   const salesRows = data.sales.map((sale) => `<tr><td>#${sale.id}</td><td>${esc(sale.createdAt)}</td><td>${esc(sale.branchName)}</td><td>${esc(salesDetailPaymentLabel(sale))}</td><td class="num">${esc(fmtMoney(sale.total))}</td><td class="num">${esc(fmtMoney(sale.cogs))}</td><td class="num">${esc(fmtMoney(sale.grossProfit))}</td></tr>`).join('');
   const purchaseRows = (data.purchases || []).map((row) => `<tr><td>${esc(row.orderNumber)}</td><td>${esc(row.receivedAt)}</td><td>${esc(row.supplierName)}</td><td>${esc(row.branchName)}</td><td class="num">${esc(fmtMoney(row.total))}</td></tr>`).join('');
-  const expenseRows = data.expenses.map((row) => `<tr><td>${esc(row.createdAt || row.date)}</td><td>${esc(row.branchName)}</td><td>${esc(row.concept)}</td><td class="num">${esc(fmtMoney(row.amount))}</td></tr>`).join('');
+  const expenseRowHtml = (row) => `<tr><td>${esc(row.createdAt || row.date)}</td><td>${esc(row.branchName)}</td><td>${esc(row.concept)}</td><td class="num">${esc(fmtMoney(row.amount))}</td></tr>`;
+  const expenseRows = data.expenses.filter((row) => row.kind === 'operating').map(expenseRowHtml).join('');
+  const fixedCostPrintRows = data.expenses.filter((row) => row.kind !== 'operating').map(expenseRowHtml).join('');
   const productRows = data.products.map((row) => `<tr><td>${esc(row.name)}</td><td class="num">${row.quantity}</td><td class="num">${esc(fmtMoney(row.sales))}</td><td class="num">${esc(fmtMoney(row.cogs))}</td><td class="num">${esc(fmtMoney(row.profit))}</td></tr>`).join('');
-  return `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>${esc(SALES_DETAIL_TITLE)}</title><style>body{font-family:Arial,sans-serif;color:#172033;padding:24px;font-size:11px}h1{font-size:21px;margin:0 0 4px}h2{font-size:14px;margin:22px 0 8px}.muted{color:#64748b}.summary{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:16px 0}.summary div{border:1px solid #dfe4ec;border-radius:8px;padding:9px}.summary small{display:block;color:#64748b;text-transform:uppercase;font-weight:700}.summary b{display:block;font-size:16px;margin-top:4px}table{width:100%;border-collapse:collapse;margin-bottom:14px}th,td{padding:6px;border-bottom:1px solid #e5e7eb;text-align:left}th{background:#f1f5f9;font-size:9px;text-transform:uppercase}.num{text-align:right}@media print{button{display:none}}</style></head><body><h1>${esc(ME?.tenant?.businessName || SETTINGS?.business_name || 'Reporte de ventas')}</h1><div class="muted">${esc(SALES_DETAIL_TITLE)} · ${esc(salesScopeLabel())}</div><div class="summary"><div><small>Ventas</small><b>${esc(fmtMoney(s.sales))}</b></div><div><small>Costo vendido</small><b>${esc(fmtMoney(s.cogs))}</b></div><div><small>Compras</small><b>${esc(fmtMoney(s.purchases))}</b></div><div><small>Gastos</small><b>${esc(fmtMoney(s.expenses))}</b></div><div><small>Utilidad bruta</small><b>${esc(fmtMoney(s.grossProfit))}</b></div><div><small>Utilidad / pérdida neta</small><b>${esc(fmtMoney(s.netProfit))}</b></div><div><small>Resultado efectivo</small><b>${esc(fmtMoney(s.cashResult))}</b></div><div><small>Margen neto</small><b>${Number(s.marginPercent || 0).toFixed(1)}%</b></div></div><h2>Formas de pago</h2><table><thead><tr><th>Forma</th><th class="num">Total</th></tr></thead><tbody>${paymentRows}</tbody></table><h2>Ventas</h2><table><thead><tr><th>Ticket</th><th>Fecha</th><th>Sucursal</th><th>Pago</th><th class="num">Venta</th><th class="num">Costo</th><th class="num">Utilidad</th></tr></thead><tbody>${salesRows || '<tr><td colspan="7">Sin ventas</td></tr>'}</tbody></table><h2>Compras recibidas</h2><table><thead><tr><th>Orden</th><th>Recepción</th><th>Proveedor</th><th>Sucursal</th><th class="num">Total</th></tr></thead><tbody>${purchaseRows || '<tr><td colspan="5">Sin compras</td></tr>'}</tbody></table><h2>Productos vendidos</h2><table><thead><tr><th>Producto</th><th class="num">Cantidad</th><th class="num">Ventas</th><th class="num">Costo</th><th class="num">Utilidad</th></tr></thead><tbody>${productRows || '<tr><td colspan="5">Sin productos</td></tr>'}</tbody></table><h2>Gastos</h2><table><thead><tr><th>Fecha</th><th>Sucursal</th><th>Concepto</th><th class="num">Monto</th></tr></thead><tbody>${expenseRows || '<tr><td colspan="4">Sin gastos</td></tr>'}</tbody></table></body></html>`;
+  return `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>${esc(SALES_DETAIL_TITLE)}</title><style>body{font-family:Arial,sans-serif;color:#172033;padding:24px;font-size:11px}h1{font-size:21px;margin:0 0 4px}h2{font-size:14px;margin:22px 0 8px}.muted{color:#64748b}.summary{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:16px 0}.summary div{border:1px solid #dfe4ec;border-radius:8px;padding:9px}.summary small{display:block;color:#64748b;text-transform:uppercase;font-weight:700}.summary b{display:block;font-size:16px;margin-top:4px}table{width:100%;border-collapse:collapse;margin-bottom:14px}th,td{padding:6px;border-bottom:1px solid #e5e7eb;text-align:left}th{background:#f1f5f9;font-size:9px;text-transform:uppercase}.num{text-align:right}@media print{button{display:none}}</style></head><body><h1>${esc(ME?.tenant?.businessName || SETTINGS?.business_name || 'Reporte de ventas')}</h1><div class="muted">${esc(SALES_DETAIL_TITLE)} · ${esc(salesScopeLabel())}</div><div class="summary"><div><small>Ventas</small><b>${esc(fmtMoney(s.sales))}</b></div><div><small>Costo vendido</small><b>${esc(fmtMoney(s.cogs))}</b></div><div><small>Utilidad bruta</small><b>${esc(fmtMoney(s.grossProfit))}</b></div><div><small>Gastos</small><b>${esc(fmtMoney(s.expenses))}</b></div><div><small>Nómina y renta</small><b>${esc(fmtMoney(s.fixedCosts))}</b></div><div><small>Utilidad / pérdida neta</small><b>${esc(fmtMoney(s.netProfit))}</b></div><div><small>Margen neto</small><b>${Number(s.marginPercent || 0).toFixed(1)}%</b></div><div><small>Compras recibidas (informativo)</small><b>${esc(fmtMoney(s.purchases))}</b></div></div><h2>Formas de pago</h2><table><thead><tr><th>Forma</th><th class="num">Total</th></tr></thead><tbody>${paymentRows}</tbody></table><h2>Ventas</h2><table><thead><tr><th>Ticket</th><th>Fecha</th><th>Sucursal</th><th>Pago</th><th class="num">Venta</th><th class="num">Costo</th><th class="num">Utilidad</th></tr></thead><tbody>${salesRows || '<tr><td colspan="7">Sin ventas</td></tr>'}</tbody></table><h2>Compras recibidas (informativo, no se resta de la utilidad)</h2><table><thead><tr><th>Orden</th><th>Recepción</th><th>Proveedor</th><th>Sucursal</th><th class="num">Total</th></tr></thead><tbody>${purchaseRows || '<tr><td colspan="5">Sin compras</td></tr>'}</tbody></table><h2>Productos vendidos</h2><table><thead><tr><th>Producto</th><th class="num">Cantidad</th><th class="num">Ventas</th><th class="num">Costo</th><th class="num">Utilidad</th></tr></thead><tbody>${productRows || '<tr><td colspan="5">Sin productos</td></tr>'}</tbody></table><h2>Gastos</h2><table><thead><tr><th>Fecha</th><th>Sucursal</th><th>Concepto</th><th class="num">Monto</th></tr></thead><tbody>${expenseRows || '<tr><td colspan="4">Sin gastos</td></tr>'}</tbody></table><h2>Nómina y renta</h2><table><thead><tr><th>Fecha</th><th>Sucursal</th><th>Concepto</th><th class="num">Monto</th></tr></thead><tbody>${fixedCostPrintRows || '<tr><td colspan="4">Sin nómina ni renta</td></tr>'}</tbody></table></body></html>`;
 }
 
 function printSalesDetail() {
@@ -2600,9 +2672,10 @@ function exportSalesDetailExcel(data = SALES_DETAIL_DATA) {
   const s = data.summary;
   const summaryRows = [
     ['Periodo', SALES_DETAIL_TITLE], ['Sucursal', salesScopeLabel()], ['Ventas', s.sales], ['Costo de ventas', s.cogs],
-    ['Utilidad bruta', s.grossProfit], ['Compras recibidas', s.purchases], ['Gastos', s.expenses], ['Utilidad o pérdida neta', s.netProfit],
-    ['Resultado de efectivo (ventas - compras - gastos)', s.cashResult],
+    ['Utilidad bruta', s.grossProfit], ['Gastos', s.expenses], ['Nómina', s.payroll], ['Renta', s.rent], ['Nómina y renta', s.fixedCosts],
+    ['Utilidad o pérdida neta (ventas - costo - gastos - nómina y renta)', s.netProfit],
     ['Margen neto %', s.marginPercent], ['Operaciones', s.tickets], ['Ticket promedio', s.averageTicket],
+    ['Compras recibidas (informativo, no se resta)', s.purchases],
   ];
   XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([['Concepto', 'Valor'], ...summaryRows]), 'Resumen');
   XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet([
@@ -2614,7 +2687,9 @@ function exportSalesDetailExcel(data = SALES_DETAIL_DATA) {
   XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(data.sales.map((row) => ({ Ticket: row.id, Fecha: row.createdAt, Sucursal: row.branchName, Origen: row.channel, Pago: salesDetailPaymentLabel(row), Venta: row.total, Costo: row.cogs, Utilidad: row.grossProfit }))), 'Ventas');
   XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet((data.purchases || []).map((row) => ({ Orden: row.orderNumber, Recepción: row.receivedAt, Proveedor: row.supplierName, Sucursal: row.branchName, Total: row.total, Productos: row.items.map((item) => `${item.name} x ${item.quantity}`).join('; ') }))), 'Compras');
   XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(data.products.map((row) => ({ Producto: row.name, Cantidad: row.quantity, Ventas: row.sales, Costo: row.cogs, Utilidad: row.profit }))), 'Productos');
-  XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(data.expenses.map((row) => ({ Fecha: row.createdAt || row.date, Sucursal: row.branchName, Concepto: row.concept, Origen: row.source === 'pos' ? 'Caja POS' : 'Manual', Monto: row.amount }))), 'Gastos');
+  const expenseSheetRow = (row) => ({ Fecha: row.createdAt || row.date, Sucursal: row.branchName, Concepto: row.concept, Categoría: row.categoryName || '', Origen: row.source === 'pos' ? 'Caja POS' : 'Manual', Monto: row.amount });
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(data.expenses.filter((row) => row.kind === 'operating').map(expenseSheetRow)), 'Gastos');
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(data.expenses.filter((row) => row.kind !== 'operating').map((row) => ({ ...expenseSheetRow(row), Tipo: row.kind === 'payroll' ? 'Nómina' : 'Renta' }))), 'Nómina y renta');
   XLSX.writeFile(workbook, `${salesDetailFileBase(data)}.xlsx`);
 }
 
@@ -2624,12 +2699,13 @@ function exportSalesDetailPdf(data = SALES_DETAIL_DATA) {
   const s = data.summary;
   doc.setFontSize(16); doc.text(ME?.tenant?.businessName || SETTINGS?.business_name || 'Reporte de ventas', 14, 14);
   doc.setFontSize(9); doc.setTextColor(90); doc.text(`${SALES_DETAIL_TITLE} · ${salesScopeLabel()}`, 14, 20); doc.setTextColor(0);
-  doc.autoTable({ startY: 25, theme: 'grid', head: [['Ventas', 'Costo vendido', 'Compras', 'Gastos', 'Utilidad neta', 'Resultado efectivo', 'Margen']], body: [[fmtMoney(s.sales), fmtMoney(s.cogs), fmtMoney(s.purchases), fmtMoney(s.expenses), fmtMoney(s.netProfit), fmtMoney(s.cashResult), `${Number(s.marginPercent || 0).toFixed(1)}%`]], styles: { fontSize: 8 }, headStyles: { fillColor: [30, 136, 76] } });
+  doc.autoTable({ startY: 25, theme: 'grid', head: [['Ventas', 'Costo vendido', 'Gastos', 'Nómina y renta', 'Utilidad neta', 'Margen', 'Compras (informativo)']], body: [[fmtMoney(s.sales), fmtMoney(s.cogs), fmtMoney(s.expenses), fmtMoney(s.fixedCosts), fmtMoney(s.netProfit), `${Number(s.marginPercent || 0).toFixed(1)}%`, fmtMoney(s.purchases)]], styles: { fontSize: 8 }, headStyles: { fillColor: [30, 136, 76] } });
   doc.autoTable({ startY: doc.lastAutoTable.finalY + 5, theme: 'striped', head: [['Forma de pago', 'Total']], body: [['Efectivo', fmtMoney(data.payments.cash)], ['Tarjeta', fmtMoney(data.payments.card)], ['Transferencia', fmtMoney(data.payments.transfer)], ['Plataforma', fmtMoney(data.payments.platform)], ...(data.payments.custom || []).map((method) => [method.label, fmtMoney(method.total || 0)]), ...(Number(data.payments.other || 0) > 0 ? [['Otros', fmtMoney(data.payments.other)]] : [])], styles: { fontSize: 8 }, tableWidth: 90 });
   doc.autoTable({ startY: doc.lastAutoTable.finalY + 6, theme: 'striped', head: [['Ticket', 'Fecha', 'Sucursal', 'Origen', 'Pago', 'Venta', 'Costo', 'Utilidad']], body: data.sales.map((row) => [`#${row.id}`, row.createdAt, row.branchName, row.channel === 'pos' ? 'POS' : 'Chatbot', salesDetailPaymentLabel(row), fmtMoney(row.total), fmtMoney(row.cogs), fmtMoney(row.grossProfit)]), styles: { fontSize: 7 }, headStyles: { fillColor: [37, 99, 235] } });
   doc.autoTable({ startY: doc.lastAutoTable.finalY + 6, theme: 'striped', head: [['Orden', 'Recepción', 'Proveedor', 'Sucursal', 'Total']], body: (data.purchases || []).map((row) => [row.orderNumber, row.receivedAt, row.supplierName, row.branchName, fmtMoney(row.total)]), styles: { fontSize: 7 }, headStyles: { fillColor: [234, 88, 12] } });
   doc.autoTable({ startY: doc.lastAutoTable.finalY + 6, theme: 'striped', head: [['Producto', 'Cantidad', 'Ventas', 'Costo', 'Utilidad']], body: data.products.map((row) => [row.name, row.quantity, fmtMoney(row.sales), fmtMoney(row.cogs), fmtMoney(row.profit)]), styles: { fontSize: 7 }, headStyles: { fillColor: [124, 58, 237] } });
-  doc.autoTable({ startY: doc.lastAutoTable.finalY + 6, theme: 'striped', head: [['Fecha', 'Sucursal', 'Concepto', 'Origen', 'Monto']], body: data.expenses.map((row) => [row.createdAt || row.date, row.branchName, row.concept, row.source === 'pos' ? 'Caja POS' : 'Manual', fmtMoney(row.amount)]), styles: { fontSize: 7 }, headStyles: { fillColor: [220, 38, 38] } });
+  doc.autoTable({ startY: doc.lastAutoTable.finalY + 6, theme: 'striped', head: [['Fecha', 'Sucursal', 'Concepto', 'Origen', 'Monto']], body: data.expenses.filter((row) => row.kind === 'operating').map((row) => [row.createdAt || row.date, row.branchName, row.concept, row.source === 'pos' ? 'Caja POS' : 'Manual', fmtMoney(row.amount)]), styles: { fontSize: 7 }, headStyles: { fillColor: [220, 38, 38] } });
+  doc.autoTable({ startY: doc.lastAutoTable.finalY + 6, theme: 'striped', head: [['Fecha', 'Sucursal', 'Nómina y renta', 'Tipo', 'Monto']], body: data.expenses.filter((row) => row.kind !== 'operating').map((row) => [row.createdAt || row.date, row.branchName, row.concept, row.kind === 'payroll' ? 'Nómina' : 'Renta', fmtMoney(row.amount)]), styles: { fontSize: 7 }, headStyles: { fillColor: [217, 119, 6] } });
   doc.save(`${salesDetailFileBase(data)}.pdf`);
 }
 
@@ -11119,6 +11195,18 @@ function renderProductsGrid() {
   grid.classList.remove('view-card', 'view-detail', 'view-compact');
   grid.classList.add(`view-${PRODUCT_VIEW_MODE}`);
 
+  // Marca de reventa configurada (se compra y se vende tal cual, con o sin insumos extra).
+  const resaleBadgeHTML = (product, compact = false) => {
+    if (!product?.isResale) return '';
+    const withExtras = Boolean(product.resaleWithRecipe);
+    const tip = withExtras
+      ? `Reventa con insumos extra. Costo de compra del artículo: ${fmtMoney(product.resaleBaseCost)}; el costo total incluye los extras de la receta.`
+      : `Artículo de reventa: se compra y se vende tal cual. Su costo es el de compra (${fmtMoney(product.unit_cost)}).`;
+    if (compact) return `<span class="prod-badge prod-badge-resale" title="${esc(tip)}"><i class="ph-bold ph-storefront"></i></span>`;
+    const label = withExtras ? `Reventa · compra ${fmtMoney(product.resaleBaseCost)}` : `Reventa · ${fmtMoney(product.unit_cost)}`;
+    return `<span class="prod-badge prod-badge-resale" title="${esc(tip)}"><i class="ph-bold ph-storefront"></i> ${label}</span>`;
+  };
+
   const showTopBadge = normalizePosSortMode(POS_PRODUCT_SORT) === 'top_sold';
   const topBadgeHTML = (product, index) => {
     const soldQty = Number(product?.soldQty || 0);
@@ -11139,6 +11227,7 @@ function renderProductsGrid() {
         (p, idx) => {
           const varBadge = (p.variants?.length > 1) ? `<span class="prod-badge prod-badge-variant"><i class="ph-bold ph-stack"></i> ${p.variants.length} variantes</span>` : '';
           const modBadge = (p.modifierGroups?.length > 0) ? `<span class="prod-badge prod-badge-mod"><i class="ph-bold ph-sliders"></i> ${p.modifierGroups.length} grupo${p.modifierGroups.length > 1 ? 's' : ''}</span>` : '';
+          const resaleBadge = resaleBadgeHTML(p);
           const topBadge = topBadgeHTML(p, idx);
           const scheduleBadge = productSaleScheduleBadge(p);
           return `<article class="prod-row ${p.active || Number(p.pos_active) ? '' : 'inactive'}">
@@ -11150,7 +11239,7 @@ function renderProductsGrid() {
           <div>
             <div class="name">${esc(p.name)}</div>
             ${p.category_name ? `<div class="cat">${esc(p.category_name)}</div>` : ''}
-            ${topBadge || scheduleBadge || varBadge || modBadge ? `<div class="prod-badges-row">${topBadge}${scheduleBadge}${varBadge}${modBadge}</div>` : ''}
+            ${topBadge || scheduleBadge || resaleBadge || varBadge || modBadge ? `<div class="prod-badges-row">${topBadge}${scheduleBadge}${resaleBadge}${varBadge}${modBadge}</div>` : ''}
           </div>
           <span class="price-tag">${fmtMoney(p.price)}</span>
         </div>
@@ -11177,6 +11266,7 @@ function renderProductsGrid() {
           if (topBadge) extras.push(topBadge);
           const scheduleBadge = productSaleScheduleBadge(p, true);
           if (scheduleBadge) extras.push(scheduleBadge);
+          if (p.isResale) extras.push(resaleBadgeHTML(p, true));
           if (p.variants?.length > 1) extras.push(`<span class="prod-badge prod-badge-variant"><i class="ph-bold ph-stack"></i>${p.variants.length}</span>`);
           if (p.modifierGroups?.length > 0) extras.push(`<span class="prod-badge prod-badge-mod"><i class="ph-bold ph-sliders"></i>${p.modifierGroups.length}</span>`);
           return `<article class="prod-mini ${p.active || Number(p.pos_active) ? '' : 'inactive'}">
@@ -11201,6 +11291,7 @@ function renderProductsGrid() {
           const varBadge = (p.variants?.length > 1) ? `<span class="prod-badge prod-badge-variant"><i class="ph-bold ph-stack"></i> ${p.variants.length} var.</span>` : '';
           const modBadge = (p.modifierGroups?.length > 0) ? `<span class="prod-badge prod-badge-mod"><i class="ph-bold ph-sliders"></i> ${p.modifierGroups.length} opc.</span>` : '';
           const recipeBadge = p.hasRecipe ? `<span class="prod-badge prod-badge-recipe"><i class="ph-bold ph-cube"></i> Receta (${p.recipeCount}) · ${fmtMoney(p.recipeCost)}</span>` : '';
+          const resaleBadge = resaleBadgeHTML(p);
           const topBadge = topBadgeHTML(p, idx);
           const scheduleBadge = productSaleScheduleBadge(p);
           return `<div class="prod-card ${p.active || Number(p.pos_active) ? '' : 'inactive'}">
@@ -11214,7 +11305,7 @@ function renderProductsGrid() {
         <div class="name">${esc(p.name)}</div>
         <div class="desc">${esc(p.description || '')}</div>
         ${productBarcodeHTML(p)}
-        ${topBadge || scheduleBadge || varBadge || modBadge || recipeBadge ? `<div class="prod-badges-row">${topBadge}${scheduleBadge}${recipeBadge}${varBadge}${modBadge}</div>` : ''}
+        ${topBadge || scheduleBadge || varBadge || modBadge || recipeBadge || resaleBadge ? `<div class="prod-badges-row">${topBadge}${scheduleBadge}${resaleBadge}${recipeBadge}${varBadge}${modBadge}</div>` : ''}
       </div>
       <div class="actions">
         ${productQrButtonHTML(p)}
@@ -15494,6 +15585,11 @@ let CUTS_PAGE = 1;
 let CUTS_PAGE_SIZE = 10;
 let CUTS_SEARCH = '';
 let CUTS_BRANCH = 'all';
+let CUTS_PERIOD = 'all';
+let CUTS_FOCUS = 'all';
+let CUTS_START = '';
+let CUTS_END = '';
+let CUTS_SUMMARY = null;
 let CUTS_CACHE = [];
 let CUTS_SELECTED = null;
 let CUTS_SEARCH_TIMER = null;
@@ -15652,20 +15748,135 @@ function printAuditEvent(id) {
   openBrowserPrintDocument(html, 'width=900,height=820');
 }
 
+const CUTS_PERIOD_LABELS = { all: 'Todo el historial', today: 'Hoy', '7d': 'Últimos 7 días', '30d': 'Últimos 30 días', month: 'Este mes', custom: 'Rango de fechas' };
+
+function cutsSigned(value) {
+  const amount = Math.round(Number(value || 0) * 100) / 100;
+  return `${amount > 0 ? '+' : amount < 0 ? '−' : ''}${fmtMoney(Math.abs(amount))}`;
+}
+
+function cutsPlural(count, one, many) {
+  return `${count} ${Number(count) === 1 ? one : many}`;
+}
+
+// Chip del kárdex de apertura: compara el fondo inicial con lo contado al cerrar el turno anterior.
+function cutsOpeningChip(check) {
+  const status = check?.status || 'none';
+  if (status === 'match') return '<span class="ck-chip match"><i class="ph-bold ph-check-circle"></i> Coincide</span>';
+  if (status === 'short') return `<span class="ck-chip short" title="Abrió con ${fmtMoney(Math.abs(check.gap))} menos de lo que se contó al cerrar el turno anterior"><i class="ph-bold ph-arrow-circle-down"></i> ${cutsSigned(check.gap)}<small>de menos</small></span>`;
+  if (status === 'over') return `<span class="ck-chip over" title="Abrió con ${fmtMoney(Math.abs(check.gap))} más de lo que se contó al cerrar el turno anterior"><i class="ph-bold ph-arrow-circle-up"></i> ${cutsSigned(check.gap)}<small>de más</small></span>`;
+  return '<span class="ck-chip none"><i class="ph-bold ph-minus-circle"></i> Sin cierre previo</span>';
+}
+
+// Chip del arqueo al cierre: efectivo contado contra el esperado.
+function cutsDifferenceChip(row) {
+  if (row.status === 'open') return '<span class="ck-chip pending"><i class="ph-bold ph-hourglass-medium"></i> En curso</span>';
+  if (row.closing_amount == null) return '<span class="ck-chip none"><i class="ph-bold ph-minus-circle"></i> Sin conteo</span>';
+  const difference = Number(row.difference_amount || 0);
+  if (Math.abs(difference) < 0.01) return '<span class="ck-chip match"><i class="ph-bold ph-check-circle"></i> Cuadra</span>';
+  return difference < 0
+    ? `<span class="ck-chip short"><i class="ph-bold ph-arrow-circle-down"></i> ${cutsSigned(difference)}<small>faltante</small></span>`
+    : `<span class="ck-chip over"><i class="ph-bold ph-arrow-circle-up"></i> ${cutsSigned(difference)}<small>sobrante</small></span>`;
+}
+
+function renderCutsKpis(summary) {
+  const host = $('#cutsKpis');
+  if (!host) return;
+  const s = summary || {};
+  const kpi = (tone, icon, label, value, note) => `<article class="ck-kpi ${tone}"><i class="ph-bold ${icon}"></i><span>${label}</span><b>${value}</b><small>${note}</small></article>`;
+  const differenceTotal = Number(s.differenceShortAmount || 0) + Number(s.differenceOverAmount || 0);
+  if (!Number(s.total || 0)) {
+    // Sin cortes no hay nada que "cuadre": estado neutro en vez de verde.
+    host.innerHTML = [['ph-receipt', 'Cortes'], ['ph-arrow-circle-down', 'Abrieron de menos'], ['ph-arrow-circle-up', 'Abrieron de más'], ['ph-scales', 'Cierres con diferencia']].map(([icon, label]) => kpi('idle', icon, label, '—', 'Sin cortes en esta vista')).join('');
+    return;
+  }
+  host.innerHTML = [
+    kpi('info', 'ph-receipt', 'Cortes', Number(s.total || 0), s.open ? `${cutsPlural(s.open, 'turno abierto', 'turnos abiertos')} ahora` : 'Todos los turnos cerrados'),
+    kpi(s.short ? 'bad' : 'good', 'ph-arrow-circle-down', 'Abrieron de menos', s.short ? cutsSigned(s.shortAmount) : 'Sin casos', s.short ? `${cutsPlural(s.short, 'apertura', 'aperturas')} con menos efectivo que el cierre anterior` : 'Ninguna apertura quedó por debajo'),
+    kpi(s.over ? 'warn' : 'good', 'ph-arrow-circle-up', 'Abrieron de más', s.over ? cutsSigned(s.overAmount) : 'Sin casos', s.over ? `${cutsPlural(s.over, 'apertura', 'aperturas')} con más efectivo que el cierre anterior` : 'Ninguna apertura quedó por encima'),
+    kpi(s.difference ? 'warn' : 'good', 'ph-scales', 'Cierres con diferencia', s.difference ? cutsPlural(s.difference, 'cierre', 'cierres') : 'Todos cuadran', s.difference ? `Faltante ${fmtMoney(Math.abs(s.differenceShortAmount || 0))} · Sobrante ${fmtMoney(s.differenceOverAmount || 0)} · Neto ${cutsSigned(differenceTotal)}` : 'El efectivo contado coincide con el esperado'),
+  ].join('');
+}
+
+function renderCutsAlert(summary) {
+  const host = $('#cutsAlert');
+  if (!host) return;
+  const s = summary || {};
+  const periodLabel = CUTS_PERIOD === 'custom' && CUTS_START && CUTS_END ? `${CUTS_START} al ${CUTS_END}` : (CUTS_PERIOD_LABELS[CUTS_PERIOD] || '');
+  if (Number(s.mismatch || 0) > 0) {
+    const parts = [];
+    if (s.short) parts.push(`${cutsPlural(s.short, 'abrió', 'abrieron')} de menos (${cutsSigned(s.shortAmount)})`);
+    if (s.over) parts.push(`${cutsPlural(s.over, 'abrió', 'abrieron')} de más (${cutsSigned(s.overAmount)})`);
+    const action = CUTS_FOCUS === 'all'
+      ? '<button class="btn btn-ghost" type="button" data-cuts-go="mismatch"><i class="ph-bold ph-funnel"></i> Ver solo esas</button>'
+      : '<button class="btn btn-ghost" type="button" data-cuts-go="all"><i class="ph-bold ph-list-bullets"></i> Ver todos</button>';
+    host.className = 'ck-alert bad';
+    host.innerHTML = `<i class="ph-fill ph-warning-circle"></i><div><b>${s.mismatch === 1 ? '1 apertura no coincide' : `${s.mismatch} aperturas no coinciden`} con el cierre anterior</b><p>${parts.join(' · ')} · ${esc(periodLabel)}</p></div>${action}`;
+    host.hidden = false;
+  } else if (Number(s.compared || 0) > 0) {
+    host.className = 'ck-alert ok';
+    host.innerHTML = `<i class="ph-fill ph-check-circle"></i><div><b>Todas las aperturas coinciden con el cierre anterior</b><p>${cutsPlural(s.compared, 'apertura comparada', 'aperturas comparadas')} · ${esc(periodLabel)}</p></div>`;
+    host.hidden = false;
+  } else {
+    host.hidden = true;
+    host.innerHTML = '';
+  }
+  host.querySelectorAll('[data-cuts-go]').forEach((button) => button.addEventListener('click', () => setCutsFocus(button.dataset.cutsGo)));
+}
+
+function updateCutsTabs(summary) {
+  const s = summary || {};
+  const counts = { all: s.total, mismatch: s.mismatch, short: s.short, over: s.over, difference: s.difference, open: s.open };
+  document.querySelectorAll('#cutsTabs [data-cuts-focus]').forEach((tab) => {
+    const count = Number(counts[tab.dataset.cutsFocus] || 0);
+    tab.classList.toggle('on', tab.dataset.cutsFocus === CUTS_FOCUS);
+    const badge = tab.querySelector('em');
+    if (badge) {
+      badge.textContent = count;
+      badge.classList.toggle('has', count > 0 && tab.dataset.cutsFocus !== 'all' && tab.dataset.cutsFocus !== 'open');
+    }
+  });
+}
+
+function setCutsFocus(focus) {
+  CUTS_FOCUS = focus || 'all';
+  loadCutsHistory(1).catch((error) => toast(error.message, true));
+}
+
+function syncCutsPeriodControls() {
+  if ($('#cutsPeriodFilter')) $('#cutsPeriodFilter').value = CUTS_PERIOD;
+  const range = $('#cutsCustomRange');
+  if (range) range.hidden = CUTS_PERIOD !== 'custom';
+  if ($('#cutsStartDate')) $('#cutsStartDate').value = CUTS_START;
+  if ($('#cutsEndDate')) $('#cutsEndDate').value = CUTS_END;
+}
+
 async function loadCutsHistory(page = 1) {
   if (isCashierUser()) {
     CUTS_BRANCH = ME?.branchId ? String(ME.branchId) : 'general';
   }
+  if (CUTS_PERIOD === 'custom' && (!CUTS_START || !CUTS_END)) {
+    CUTS_END = CUTS_END || getLocalIsoDate();
+    CUTS_START = CUTS_START || `${CUTS_END.slice(0, 7)}-01`;
+  }
+  syncCutsPeriodControls();
   const query = new URLSearchParams({
     page: String(Math.max(1, page)),
     pageSize: String(CUTS_PAGE_SIZE),
     search: CUTS_SEARCH,
     branchId: CUTS_BRANCH,
+    period: CUTS_PERIOD,
+    focus: CUTS_FOCUS,
   });
+  if (CUTS_PERIOD === 'custom') {
+    query.set('startDate', CUTS_START);
+    query.set('endDate', CUTS_END);
+  }
   const data = await api(`/api/pos/cuts?${query.toString()}`);
   CUTS_PAGE = Number(data.page || 1);
   CUTS_PAGE_SIZE = Number(data.pageSize || CUTS_PAGE_SIZE);
   CUTS_CACHE = Array.isArray(data.rows) ? data.rows : [];
+  CUTS_SUMMARY = data.summary || null;
   const branchSelect = $('#cutsBranchFilter');
   if (branchSelect) {
     if (isCashierUser()) {
@@ -15678,29 +15889,41 @@ async function loadCutsHistory(page = 1) {
       branchSelect.disabled = false;
     }
   }
-  $('#cutsResultSummary').innerHTML = `<span><i class="ph-bold ph-receipt"></i> ${Number(data.total || 0)} corte${Number(data.total || 0) === 1 ? '' : 's'}</span><span><i class="ph-bold ph-files"></i> Página ${CUTS_PAGE} de ${Number(data.totalPages || 1)}</span>`;
-  $('#cutsHistoryTable').innerHTML = CUTS_CACHE.length ? `<table class="cuts-table"><thead><tr><th class="cut-head-id"><i class="ph-bold ph-hash"></i> Corte</th><th class="cut-head-branch"><i class="ph-bold ph-storefront"></i> Sucursal</th><th class="cut-head-user"><i class="ph-bold ph-user-circle"></i> Usuario</th><th class="cut-head-open"><i class="ph-bold ph-door-open"></i> Apertura</th><th class="cut-head-close"><i class="ph-bold ph-lock-key"></i> Cierre</th><th class="cut-head-sales"><i class="ph-bold ph-chart-line-up"></i> Ventas</th><th class="cut-head-expected"><i class="ph-bold ph-calculator"></i> Esperado</th><th class="cut-head-counted"><i class="ph-bold ph-money"></i> Contado</th><th class="cut-head-difference"><i class="ph-bold ph-scales"></i> Diferencia</th><th class="cut-head-actions"><i class="ph-bold ph-dots-three"></i></th></tr></thead><tbody>${CUTS_CACHE.map(renderCutRow).join('')}</tbody></table>` : emptyHTML('ph-safe', 'Sin cortes encontrados', 'Cambia la búsqueda o los filtros para consultar otros turnos.');
+  renderCutsKpis(CUTS_SUMMARY);
+  renderCutsAlert(CUTS_SUMMARY);
+  updateCutsTabs(CUTS_SUMMARY);
+  const total = Number(data.total || 0);
+  const hiddenByPeriod = CUTS_PERIOD !== 'all' && Number(data.historyTotal || 0) > 0;
+  $('#cutsResultSummary').innerHTML = `<span><i class="ph-bold ph-receipt"></i> ${cutsPlural(total, 'corte', 'cortes')}</span><span><i class="ph-bold ph-files"></i> Página ${CUTS_PAGE} de ${Number(data.totalPages || 1)}</span><span><i class="ph-bold ph-calendar-blank"></i> ${esc(CUTS_PERIOD === 'custom' ? `${CUTS_START} al ${CUTS_END}` : CUTS_PERIOD_LABELS[CUTS_PERIOD] || '')}</span>`;
+  $('#cutsHistoryTable').innerHTML = CUTS_CACHE.length
+    ? `<table class="ck-table"><thead><tr class="ck-groups"><th rowspan="2" class="ck-h-id"><i class="ph-bold ph-hash"></i> Corte</th><th rowspan="2" class="ck-h-turn"><i class="ph-bold ph-clock"></i> Turno</th><th colspan="3" class="ck-g-open"><i class="ph-bold ph-door-open"></i> Apertura · Kárdex</th><th rowspan="2" class="ck-h-sales"><i class="ph-bold ph-chart-line-up"></i> Ventas</th><th colspan="3" class="ck-g-close"><i class="ph-bold ph-lock-key"></i> Cierre · Arqueo</th><th rowspan="2" class="ck-h-actions"></th></tr><tr class="ck-subs"><th class="ck-s-open">Cierre anterior</th><th class="ck-s-open">Fondo inicial</th><th class="ck-s-open">Diferencia</th><th class="ck-s-close">Esperado</th><th class="ck-s-close">Contado</th><th class="ck-s-close">Diferencia</th></tr></thead><tbody>${CUTS_CACHE.map(renderCutRow).join('')}</tbody></table>`
+    : (hiddenByPeriod
+      ? `${emptyHTML('ph-calendar-x', `Sin cortes en este periodo`, `No hay cortes en el periodo «${esc(CUTS_PERIOD === 'custom' ? `${CUTS_START} al ${CUTS_END}` : (CUTS_PERIOD_LABELS[CUTS_PERIOD] || ''))}», pero sí ${cutsPlural(Number(data.historyTotal), 'corte', 'cortes')} en otras fechas.`)}<div class="ck-empty-action"><button class="btn btn-primary" type="button" data-cuts-all><i class="ph-bold ph-clock-counter-clockwise"></i> Ver todo el historial</button></div>`
+      : emptyHTML('ph-safe', 'Sin cortes en esta vista', CUTS_FOCUS === 'all' ? 'Cambia la búsqueda, la sucursal o el periodo para consultar otros turnos.' : 'Ningún corte cumple este filtro en el periodo elegido. Prueba con otro periodo o quita el filtro.'));
+  document.querySelectorAll('[data-cuts-all]').forEach((button) => button.addEventListener('click', () => { CUTS_PERIOD = 'all'; loadCutsHistory(1).catch((error) => toast(error.message, true)); }));
   document.querySelectorAll('[data-view-cut]').forEach((button) => button.addEventListener('click', () => openCutDetail(button.dataset.viewCut)));
   document.querySelectorAll('[data-print-cut]').forEach((button) => button.addEventListener('click', () => printHistoricalCut(button.dataset.printCut)));
   reportPager($('#cutsPagination'), CUTS_PAGE, Number(data.totalPages || 1), (next) => loadCutsHistory(next).catch((error) => toast(error.message, true)));
 }
 
 function renderCutRow(row) {
-  const difference = Number(row.difference_amount || 0);
-  const statusLabel = row.status === 'open' ? 'Abierta' : 'Cerrada';
-  const initials = String(row.opened_by || '?').slice(0, 2).toUpperCase();
-  const differenceClass = difference < 0 ? 'negative' : difference > 0 ? 'positive' : 'balanced';
-  return `<tr class="cut-row ${row.status === 'open' ? 'is-open' : ''}">
-    <td data-label="Corte"><div class="cut-id"><b>#${row.id}</b><span class="cut-status ${row.status}">${statusLabel}</span></div></td>
-    <td data-label="Sucursal"><span class="cut-branch"><i class="ph-fill ph-map-pin"></i>${esc(row.branch_name || 'General')}</span></td>
-    <td data-label="Usuario"><div class="cut-user"><span>${esc(initials)}</span><div><b>${esc(row.opened_by || '—')}</b><small>Cerró: ${esc(row.closed_by || '—')}</small></div></div></td>
-    <td data-label="Apertura"><div class="cut-date open"><i class="ph-bold ph-sun-horizon"></i><span>${esc(row.opened_at || '—')}</span></div></td>
-    <td data-label="Cierre"><div class="cut-date close"><i class="ph-bold ph-moon-stars"></i><span>${esc(row.closed_at || 'Pendiente')}</span></div></td>
-    <td data-label="Ventas"><div class="cut-money sales"><b>${fmtMoney(row.totals?.totalSales || 0)}</b><small>${Number(row.totals?.tickets || 0)} ticket${Number(row.totals?.tickets || 0) === 1 ? '' : 's'}</small></div></td>
-    <td data-label="Esperado"><span class="cut-money expected">${fmtMoney(row.expected_cash || 0)}</span></td>
-    <td data-label="Contado"><span class="cut-money counted">${row.closing_amount == null ? '—' : fmtMoney(row.closing_amount)}</span></td>
-    <td data-label="Diferencia"><span class="cut-difference ${differenceClass}">${row.status === 'open' ? 'Pendiente' : fmtMoney(difference)}</span></td>
-    <td data-label="Acciones"><div class="cut-actions"><button class="btn btn-ghost btn-icon" type="button" data-view-cut="${row.id}" title="Ver detalle"><i class="ph-bold ph-eye"></i></button><button class="btn btn-ghost btn-icon" type="button" data-print-cut="${row.id}" title="Imprimir corte"><i class="ph-bold ph-printer"></i></button></div></td>
+  const check = row.opening_check || { status: 'none' };
+  const isOpen = row.status === 'open';
+  const tickets = Number(row.totals?.tickets || 0);
+  const previous = check.prevId
+    ? `<span class="ck-amt">${fmtMoney(check.prevClosing)}</span><small>Corte #${check.prevId} · ${esc(check.prevClosedAt || '—')}</small>`
+    : '<span class="ck-muted">—</span><small>Sin turno anterior</small>';
+  return `<tr class="ck-row ${isOpen ? 'is-open' : ''} is-${check.status}">
+    <td data-label="Corte"><div class="ck-id"><b>#${row.id}</b><span class="ck-pill ${row.status}">${isOpen ? 'Abierta' : 'Cerrada'}</span></div><span class="ck-branch"><i class="ph-fill ph-map-pin"></i>${esc(row.branch_name || 'General')}</span></td>
+    <td data-label="Turno"><div class="ck-turn"><span><i class="ph-bold ph-sun-horizon"></i><b>${esc(row.opened_at || '—')}</b><small>Abrió ${esc(row.opened_by || '—')}</small></span><span><i class="ph-bold ph-moon-stars"></i><b>${esc(row.closed_at || 'En curso')}</b><small>${isOpen ? 'Turno abierto' : `Cerró ${esc(row.closed_by || '—')}`}</small></span></div></td>
+    <td data-label="Cierre anterior" class="ck-c-open ck-sep"><div class="ck-stack">${previous}</div></td>
+    <td data-label="Fondo inicial" class="ck-c-open"><div class="ck-stack"><span class="ck-amt strong" title="Efectivo con el que se abrió la caja">${fmtMoney(row.opening_amount || 0)}</span></div></td>
+    <td data-label="Dif. apertura" class="ck-c-open">${cutsOpeningChip(check)}</td>
+    <td data-label="Ventas" class="ck-sep"><div class="ck-stack"><span class="ck-amt sales">${fmtMoney(row.totals?.totalSales || 0)}</span><small>${cutsPlural(tickets, 'ticket', 'tickets')}</small></div></td>
+    <td data-label="Esperado" class="ck-c-close ck-sep"><span class="ck-amt">${fmtMoney(row.expected_cash || 0)}</span></td>
+    <td data-label="Contado" class="ck-c-close"><span class="ck-amt strong">${row.closing_amount == null ? '—' : fmtMoney(row.closing_amount)}</span></td>
+    <td data-label="Dif. cierre" class="ck-c-close">${cutsDifferenceChip(row)}</td>
+    <td data-label="Acciones" class="ck-sep"><div class="cut-actions"><button class="btn btn-ghost btn-icon" type="button" data-view-cut="${row.id}" title="Ver detalle"><i class="ph-bold ph-eye"></i></button><button class="btn btn-ghost btn-icon" type="button" data-print-cut="${row.id}" title="Imprimir corte"><i class="ph-bold ph-printer"></i></button></div></td>
   </tr>`;
 }
 
@@ -15720,6 +15943,32 @@ function printHistoricalCut(id) {
   printPosCloseReport(historicalCutResult(row));
 }
 
+// Kárdex del turno: del cierre anterior al efectivo esperado, línea por línea.
+function cutsLedgerHtml(row) {
+  const totals = row.totals || {};
+  const movements = totals.movements || {};
+  const check = row.opening_check || { status: 'none' };
+  const cash = Number(totals.collected?.cash || 0);
+  const income = Number(movements.income || 0);
+  const withdrawal = Number(movements.withdrawal || 0);
+  const expense = Number(movements.expense || 0);
+  const expected = Number(row.expected_cash || 0);
+  const adjustment = Math.round((expected - (Number(row.opening_amount || 0) + cash + income - withdrawal - expense)) * 100) / 100;
+  const line = (tone, label, note, value) => `<div class="ck-line ${tone}"><span>${label}${note ? `<small>${note}</small>` : ''}</span><b>${value}</b></div>`;
+  return `<section class="ck-ledger"><h4><i class="ph-bold ph-notebook"></i> Kárdex de efectivo</h4>
+    ${check.prevId ? line('ref', 'Cierre anterior', `Corte #${check.prevId} · ${esc(check.prevClosedAt || '—')}${check.prevClosedBy ? ` · cerró ${esc(check.prevClosedBy)}` : ''}`, fmtMoney(check.prevClosing)) : line('ref', 'Cierre anterior', 'No hay un turno cerrado previo en esta sucursal', '—')}
+    ${line('base', 'Fondo inicial', 'Efectivo con el que se abrió la caja', `${fmtMoney(row.opening_amount || 0)} ${cutsOpeningChip(check)}`)}
+    ${line('plus', '+ Efectivo cobrado', 'Ventas pagadas en efectivo', fmtMoney(cash))}
+    ${line('plus', '+ Ingresos a caja', '', fmtMoney(income))}
+    ${line('minus', '− Retiros', '', fmtMoney(withdrawal))}
+    ${line('minus', '− Gastos pagados en efectivo', '', fmtMoney(expense))}
+    ${Math.abs(adjustment) >= 0.01 ? line('ref', '± Otros ajustes', 'El esperado guardado al cierre difiere de los movimientos actuales', cutsSigned(adjustment)) : ''}
+    ${line('total', '= Efectivo esperado', '', fmtMoney(expected))}
+    ${line('count', 'Efectivo contado', row.status === 'open' ? 'El turno sigue abierto' : '', row.closing_amount == null ? 'Pendiente' : fmtMoney(row.closing_amount))}
+    ${line('result', 'Diferencia al cierre', '', cutsDifferenceChip(row))}
+  </section>`;
+}
+
 function openCutDetail(id) {
   const row = CUTS_CACHE.find((item) => Number(item.id) === Number(id));
   if (!row) return toast('No se encontró el corte', true);
@@ -15727,15 +15976,19 @@ function openCutDetail(id) {
   const totals = row.totals || {};
   const methods = totals.salesByMethod || {};
   const customPayments = totals.customPayments || [];
-  const movements = totals.movements || {};
   const productTax = totals.productTax || {};
   const openCredit = totals.openCredit || { tickets: 0, total: 0, lines: [] };
-  const difference = Number(row.difference_amount || 0);
+  const cancellations = Number(totals.cancellations?.total || 0);
+  const check = row.opening_check || { status: 'none' };
+  const openingAlert = check.status === 'short' || check.status === 'over'
+    ? `<div class="ck-d-alert ${check.status}"><i class="ph-fill ph-warning-circle"></i><div><b>Este turno ${check.status === 'short' ? 'abrió de menos' : 'abrió de más'} por ${fmtMoney(Math.abs(check.gap))}</b><p>El corte #${check.prevId} cerró con ${fmtMoney(check.prevClosing)} contados y este turno abrió con ${fmtMoney(row.opening_amount || 0)}.</p></div></div>`
+    : '';
   $('#cutsDetailTitle').innerHTML = `<i class="ph-bold ph-receipt"></i> Corte #${row.id} · ${esc(row.branch_name || 'General')}`;
   $('#cutsDetailContent').innerHTML = `
     <div class="cut-detail-meta"><span><i class="ph-bold ph-user"></i><b>Abrió</b>${esc(row.opened_by || '—')}</span><span><i class="ph-bold ph-door-open"></i><b>Apertura</b>${esc(row.opened_at || '—')}</span><span><i class="ph-bold ph-lock-key"></i><b>Cierre</b>${esc(row.closed_at || 'Pendiente')}</span></div>
-    <div class="cut-detail-kpis"><article class="opening"><i class="ph-bold ph-wallet"></i><span>Fondo inicial</span><b>${fmtMoney(row.opening_amount || 0)}</b></article><article class="sales"><i class="ph-bold ph-chart-line-up"></i><span>Ventas</span><b>${fmtMoney(totals.totalSales || 0)}</b><small>${Number(totals.tickets || 0)} tickets</small></article>${Number(productTax.lines || 0) > 0 ? `<article class="sales"><i class="ph-bold ph-percent"></i><span>IVA productos</span><b>${fmtMoney(productTax.tax || 0)}</b><small>Base ${fmtMoney(productTax.base || 0)}</small></article>` : ''}${openCredit.tickets ? `<article class="difference negative"><i class="ph-bold ph-credit-card"></i><span>Crédito abierto</span><b>${fmtMoney(openCredit.total || 0)}</b><small>${Number(openCredit.tickets)} sin cobrar</small></article>` : ''}<article class="expected"><i class="ph-bold ph-calculator"></i><span>Esperado</span><b>${fmtMoney(row.expected_cash || 0)}</b></article><article class="counted"><i class="ph-bold ph-money"></i><span>Contado</span><b>${row.closing_amount == null ? 'Pendiente' : fmtMoney(row.closing_amount)}</b></article><article class="difference ${difference < 0 ? 'negative' : difference > 0 ? 'positive' : ''}"><i class="ph-bold ph-scales"></i><span>Diferencia</span><b>${row.status === 'open' ? 'Pendiente' : fmtMoney(difference)}</b></article></div>
-    <div class="cut-detail-groups"><section><h4><i class="ph-bold ph-credit-card"></i> Ventas por medio</h4><div><span>Efectivo <b>${fmtMoney(methods.cash || 0)}</b></span><span>Tarjeta <b>${fmtMoney(methods.card || 0)}</b></span><span>Transferencia <b>${fmtMoney(methods.transfer || 0)}</b></span><span>Plataforma <b>${fmtMoney(methods.platform || 0)}</b></span>${customPayments.map((method) => `<span>${esc(method.label)} <b>${fmtMoney(method.total || 0)}</b></span>`).join('')}<span>Mixto <b>${fmtMoney(methods.mixed || 0)}</b></span></div></section><section><h4><i class="ph-bold ph-arrows-left-right"></i> Movimientos de caja</h4><div><span>Ingresos <b>${fmtMoney(movements.income || 0)}</b></span><span>Retiros <b>${fmtMoney(movements.withdrawal || 0)}</b></span><span>Gastos <b>${fmtMoney(movements.expense || 0)}</b></span><span>Cancelaciones <b>${fmtMoney(totals.cancellations?.total || 0)}</b></span></div></section></div>
+    ${openingAlert}
+    <div class="ck-d-kpis"><article class="sales"><i class="ph-bold ph-chart-line-up"></i><span>Ventas</span><b>${fmtMoney(totals.totalSales || 0)}</b><small>${cutsPlural(Number(totals.tickets || 0), 'ticket', 'tickets')}</small></article>${Number(productTax.lines || 0) > 0 ? `<article class="tax"><i class="ph-bold ph-percent"></i><span>IVA productos</span><b>${fmtMoney(productTax.tax || 0)}</b><small>Base ${fmtMoney(productTax.base || 0)}</small></article>` : ''}${openCredit.tickets ? `<article class="credit"><i class="ph-bold ph-credit-card"></i><span>Crédito abierto</span><b>${fmtMoney(openCredit.total || 0)}</b><small>${Number(openCredit.tickets)} sin cobrar</small></article>` : ''}${cancellations > 0 ? `<article class="cancel"><i class="ph-bold ph-prohibit"></i><span>Cancelaciones</span><b>${fmtMoney(cancellations)}</b></article>` : ''}</div>
+    <div class="ck-d-main">${cutsLedgerHtml(row)}<section class="ck-methods"><h4><i class="ph-bold ph-credit-card"></i> Ventas por medio</h4><div><span>Efectivo <b>${fmtMoney(methods.cash || 0)}</b></span><span>Tarjeta <b>${fmtMoney(methods.card || 0)}</b></span><span>Transferencia <b>${fmtMoney(methods.transfer || 0)}</b></span><span>Plataforma <b>${fmtMoney(methods.platform || 0)}</b></span>${customPayments.map((method) => `<span>${esc(method.label)} <b>${fmtMoney(method.total || 0)}</b></span>`).join('')}<span>Mixto <b>${fmtMoney(methods.mixed || 0)}</b></span></div></section></div>
     ${openCredit.tickets ? `<div class="cut-detail-notes"><i class="ph-bold ph-warning"></i><div><b>Ventas a crédito abiertas al cierre · ${fmtMoney(openCredit.total || 0)}</b><p>${(openCredit.lines || []).map((line) => `#${line.id} ${esc(line.customerName || 'Cliente')} (${fmtMoney(line.amount || 0)})`).join(' · ')}</p></div></div>` : ''}
     ${row.notes ? `<div class="cut-detail-notes"><i class="ph-bold ph-note"></i><div><b>Notas del corte</b><p>${esc(row.notes)}</p></div></div>` : ''}`;
   $('#cutsDetailModal').classList.add('show');
@@ -15775,6 +16028,18 @@ $('#cutsSearch')?.addEventListener('input', (event) => {
 });
 $('#cutsBranchFilter')?.addEventListener('change', (event) => { CUTS_BRANCH = event.target.value; loadCutsHistory(1).catch((error) => toast(error.message, true)); });
 $('#cutsPageSize')?.addEventListener('change', (event) => { CUTS_PAGE_SIZE = Number(event.target.value) || 10; loadCutsHistory(1).catch((error) => toast(error.message, true)); });
+$('#cutsPeriodFilter')?.addEventListener('change', (event) => {
+  CUTS_PERIOD = event.target.value;
+  if (CUTS_PERIOD === 'custom') { syncCutsPeriodControls(); if (!CUTS_START || !CUTS_END) { CUTS_END = getLocalIsoDate(); CUTS_START = `${CUTS_END.slice(0, 7)}-01`; syncCutsPeriodControls(); } }
+  loadCutsHistory(1).catch((error) => toast(error.message, true));
+});
+$('#cutsApplyRange')?.addEventListener('click', () => {
+  CUTS_START = $('#cutsStartDate').value || '';
+  CUTS_END = $('#cutsEndDate').value || '';
+  if (!CUTS_START || !CUTS_END) return toast('Selecciona fecha inicial y fecha final', true);
+  loadCutsHistory(1).catch((error) => toast(error.message, true));
+});
+document.querySelectorAll('#cutsTabs [data-cuts-focus]').forEach((tab) => tab.addEventListener('click', () => setCutsFocus(tab.dataset.cutsFocus)));
 [$('#cutsDetailClose'), $('#cutsDetailCancel')].forEach((button) => button?.addEventListener('click', () => $('#cutsDetailModal').classList.remove('show')));
 $('#cutsDetailPrint')?.addEventListener('click', () => CUTS_SELECTED && printPosCloseReport(historicalCutResult(CUTS_SELECTED)));
 $('#cutsDetailPdf')?.addEventListener('click', () => CUTS_SELECTED && exportPosClosePdf(historicalCutResult(CUTS_SELECTED)));

@@ -210,7 +210,12 @@
         <td class="num">${row.tickets}</td>
         <td class="num">${fmtMoney(row.avgPrice)}</td>
         <td class="num"><b>${fmtMoney(row.sales)}</b></td>
-        <td class="num">${fmtMoney(row.cogs)}</td>
+        <td class="num">
+          <div class="sbp-share-cell" title="Costo actual de la receta × unidades vendidas">
+            <span>${fmtMoney(row.cogs)}</span>
+            ${Number(row.unitCost || 0) > 0 ? `<small>${sbpFmtQty(row.quantity)} × ${fmtMoney(row.unitCost)}</small>` : ''}
+          </div>
+        </td>
         <td class="num"><strong class="costing-profit-value ${tone}">${fmtMoney(row.grossProfit)}</strong></td>
         <td class="num">
           <div class="sbp-share-cell">

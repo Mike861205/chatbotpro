@@ -27,6 +27,15 @@ const { loadProductTaxConfig, effectiveProductPrice, productTaxLineSnapshot, app
 const { applyPromotionsToItems, getActivePromotions, decorateCatalogProducts } = require('../utils/promotions');
 const { isProductAvailableToday } = require('../utils/productAvailability');
 const { salesRankingRead: readSalesRanking } = require('../utils/salesRanking');
+const {
+  CUTS_CHAIN_CTE,
+  CUTS_SUMMARY_SELECT,
+  FOCUS_SQL: CUTS_FOCUS_SQL,
+  normalizeFocus: normalizeCutsFocus,
+  normalizePeriod: normalizeCutsPeriod,
+  openingCheck: cutOpeningCheck,
+  cleanSummary: cleanCutsSummary,
+} = require('../utils/cutsKardex');
 
 const router = express.Router();
 const closeApprovalLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 12, message: 'Demasiados intentos. Espera unos minutos.' });
@@ -2854,6 +2863,15 @@ router.get('/cuts', async (req, res, next) => {
     const branchId = isCashier
       ? (req.user?.branchId ? String(req.user.branchId) : 'general')
       : String(req.query.branchId || 'all').trim();
+    const period = normalizeCutsPeriod(req.query.period);
+    const focus = normalizeCutsFocus(req.query.focus);
+    const startDate = normalizeIsoDate(req.query.startDate);
+    const endDate = normalizeIsoDate(req.query.endDate);
+    if (req.query.startDate && !startDate) throw badRequest('La fecha inicial no es válida');
+    if (req.query.endDate && !endDate) throw badRequest('La fecha final no es válida');
+    const tz = tenantTimeZone(req.tdb);
+    const localOpened = `(opened_at AT TIME ZONE '${tz}')`;
+    const today = `(now() AT TIME ZONE '${tz}')::date`;
     const params = [];
     const where = [];
     if (search) {
@@ -2866,33 +2884,65 @@ router.get('/cuts', async (req, res, next) => {
       params.push(Number(branchId));
       where.push(`branch_id = $${params.length}`);
     }
+    // Búsqueda + sucursal, sin periodo: sirve para avisar si el periodo elegido esconde cortes existentes.
+    const historyWhereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const historyParams = [...params];
+    if (period === 'today') where.push(`${localOpened}::date = ${today}`);
+    if (period === '7d') where.push(`${localOpened}::date >= ${today} - 6`);
+    if (period === '30d') where.push(`${localOpened}::date >= ${today} - 29`);
+    if (period === 'month') where.push(`${localOpened}::date >= date_trunc('month', ${today})::date`);
+    if (period === 'custom') {
+      if (!startDate || !endDate) throw badRequest('Selecciona fecha inicial y fecha final');
+      if (startDate > endDate) throw badRequest('La fecha inicial no puede ser mayor que la fecha final');
+      params.push(startDate);
+      where.push(`${localOpened}::date >= $${params.length}::date`);
+      params.push(endDate);
+      where.push(`${localOpened}::date <= $${params.length}::date`);
+    }
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
-    const totalRow = await req.tdb.get(`SELECT COUNT(*)::int AS total FROM {s}.pos_sessions ${whereSql}`, params);
-    const total = Number(totalRow?.total || 0);
+    // Los contadores de las pestañas describen periodo, sucursal y búsqueda: ignoran la pestaña activa.
+    const summaryRow = await req.tdb.get(`${CUTS_CHAIN_CTE} ${CUTS_SUMMARY_SELECT} FROM cut_base ps ${whereSql}`, params);
+    const summary = cleanCutsSummary(summaryRow);
+    // Solo se consulta cuando el periodo dejó la vista vacía: cuántos cortes hay fuera de ese periodo.
+    const historyTotal = summary.total === 0 && period !== 'all'
+      ? Number((await req.tdb.get(`${CUTS_CHAIN_CTE} SELECT COUNT(*)::int AS total FROM cut_base ps ${historyWhereSql}`, historyParams))?.total || 0)
+      : null;
+    const rowWhereSql = CUTS_FOCUS_SQL[focus]
+      ? `${whereSql ? `${whereSql} AND` : 'WHERE'} (${CUTS_FOCUS_SQL[focus]})`
+      : whereSql;
+    const total = focus === 'all' ? summary.total : Number((await req.tdb.get(`${CUTS_CHAIN_CTE} SELECT COUNT(*)::int AS total FROM cut_base ps ${rowWhereSql}`, params))?.total || 0);
     const totalPages = Math.max(1, Math.ceil(total / pageSize));
     const page = Math.min(requestedPage, totalPages);
     const rows = await req.tdb.all(
-      `SELECT id, status, opening_amount::float AS opening_amount, closing_amount::float AS closing_amount,
+      `${CUTS_CHAIN_CTE}
+       SELECT id, status, opening_amount::float AS opening_amount, closing_amount::float AS closing_amount,
               expected_amount::float AS expected_amount, difference_amount::float AS difference_amount,
               branch_id, branch_name, notes, opened_by, closed_by,
-              to_char(opened_at AT TIME ZONE '${tenantTimeZone(req.tdb)}', 'DD Mon YYYY, HH24:MI') AS opened_at,
-              to_char(closed_at AT TIME ZONE '${tenantTimeZone(req.tdb)}', 'DD Mon YYYY, HH24:MI') AS closed_at
-            FROM {s}.pos_sessions ps ${whereSql} ORDER BY ps.opened_at DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+              prev_id, prev_closing_amount::float AS prev_closing_amount, prev_closed_by,
+              to_char(prev_closed_at AT TIME ZONE '${tz}', 'DD Mon YYYY, HH24:MI') AS prev_closed_at,
+              to_char(opened_at AT TIME ZONE '${tz}', 'DD Mon YYYY, HH24:MI') AS opened_at,
+              to_char(closed_at AT TIME ZONE '${tz}', 'DD Mon YYYY, HH24:MI') AS closed_at
+            FROM cut_base ps ${rowWhereSql} ORDER BY ps.opened_at DESC, ps.id DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
       [...params, pageSize, (page - 1) * pageSize]
     );
     const enriched = await Promise.all(rows.map(async (row) => {
       const totals = await getSessionTotals(req.tdb, row.id);
+      const { prev_id, prev_closing_amount, prev_closed_by, prev_closed_at, ...session } = row;
       return {
-        ...row,
+        ...session,
         expected_cash: row.status === 'closed' ? n(row.expected_amount) : expectedCashForSession(row, totals),
+        opening_check: cutOpeningCheck(row),
         totals,
       };
     }));
     const branches = isCashier
       ? (req.user?.branchId ? [{ id: Number(req.user.branchId), name: req.user.branchName || 'Mi sucursal' }] : [{ id: 'general', name: 'General' }])
       : await req.tdb.all('SELECT id, name FROM {s}.branches ORDER BY active DESC, name');
-    res.json({ rows: enriched, branches, page, pageSize, total, totalPages, search, branchId });
-  } catch (e) { next(e); }
+    res.json({ rows: enriched, branches, summary, historyTotal, page, pageSize, total, totalPages, search, branchId, period, focus, startDate, endDate });
+  } catch (e) {
+    if (e.statusCode === 400) return res.status(400).json({ error: e.message });
+    next(e);
+  }
 });
 
 module.exports = router;

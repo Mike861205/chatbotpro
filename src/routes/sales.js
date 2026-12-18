@@ -2,6 +2,11 @@ const express = require('express');
 const { requireAuth, requireOwner, requireModules, allowCashierModules } = require('../middleware/auth');
 const { ensureCostingSchema, money } = require('../utils/costing');
 const { ensurePurchasingSchema } = require('../utils/purchasing');
+const { expenseKind, emptyCosts, groupExpenseRows, salesResult } = require('../utils/salesResult');
+const { loadLiveCosts, liveCostsJson, pickUnitCost, itemUnitCostSql } = require('../utils/liveCosts');
+const { buildCostHistory } = require('../utils/costHistory');
+const { productDisplayUnit, normalizeSupplyCategory } = require('../utils/recipes');
+const { loadResaleMarks } = require('../utils/recipeResale');
 const { getSetting } = require('../db');
 const {
   PLATFORM_PROVIDERS,
@@ -108,10 +113,15 @@ router.get('/report', async (req, res, next) => {
     const params = [year, month];
     const branchFilter = branchSql(scopedBranch(req), params);
 
+    // Costo de ventas = unidades × costo ACTUAL de la receta (ver utils/liveCosts). Los
+    // costos vigentes viajan como un parámetro jsonb extra, sólo para las consultas de ventas.
+    const costParams = [...params, liveCostsJson(await loadLiveCosts(req.tdb))];
+    const liveCostRef = `$${costParams.length}`;
+
     const costedOrdersCte = `costed_orders AS (
       SELECT o.*,
               COALESCE(o.credit_paid_at, o.created_at) AS financial_at,
-             COALESCE(o.cogs_total, item_cost.cogs, 0)::numeric AS calculated_cogs,
+             CASE WHEN item_cost.lines > 0 THEN item_cost.cogs ELSE COALESCE(o.cogs_total, 0) END::numeric AS calculated_cogs,
              CASE
                WHEN o.payment_method IN ('mixed', 'multiple') OR (o.payment_breakdown IS NOT NULL AND o.payment_breakdown ~ '^\\s*\\{.*\\}\\s*$') THEN
                  COALESCE((NULLIF(o.payment_breakdown, '')::jsonb ->> 'cash')::numeric, 0)
@@ -144,24 +154,14 @@ router.get('/report', async (req, res, next) => {
       FROM {s}.orders o
       LEFT JOIN LATERAL (
         SELECT COALESCE(SUM(
-          COALESCE(NULLIF(item->>'unitCost', '')::numeric, p.unit_cost, 0)
+          ${itemUnitCostSql(liveCostRef)}
           * COALESCE(NULLIF(item->>'qty', '')::numeric, NULLIF(item->>'quantity', '')::numeric, 0)
-        ), 0)::numeric AS cogs
+        ), 0)::numeric AS cogs,
+        COUNT(*)::int AS lines
         FROM jsonb_array_elements(COALESCE(NULLIF(o.items, '')::jsonb, '[]'::jsonb)) item
         LEFT JOIN {s}.products p
           ON p.id = COALESCE(NULLIF(item->>'id', '')::int, NULLIF(item->>'product_id', '')::int)
       ) item_cost ON TRUE
-    )`;
-
-    const expenseEventsCte = `expense_events AS (
-      SELECT e.expense_date AS event_date, e.amount::numeric AS amount, e.branch_id
-      FROM {s}.business_expenses e
-      UNION ALL
-      SELECT (m.created_at AT TIME ZONE '${TZ}')::date AS event_date,
-             m.amount::numeric AS amount, ps.branch_id
-      FROM {s}.pos_cash_movements m
-      JOIN {s}.pos_sessions ps ON ps.id = m.session_id
-      WHERE m.kind = 'expense'
     )`;
 
     const dailySql = `
@@ -253,45 +253,34 @@ router.get('/report', async (req, res, next) => {
                COALESCE(b.name, NULLIF(o.service_branch_name, ''), NULLIF(o.pickup_branch_name, ''), 'Sin sucursal')
       ORDER BY sales DESC, name ASC`;
 
-    const dailyExpensesSql = `
-      WITH input AS (SELECT $1::int AS report_year, $2::int AS report_month),
-      days AS (
-        SELECT generate_series(
-          make_date(report_year, report_month, 1),
-          (make_date(report_year, report_month, 1) + interval '1 month - 1 day')::date,
-          interval '1 day'
-        )::date AS expense_date FROM input
-      ), ${expenseEventsCte}
-      SELECT to_char(d.expense_date, 'YYYY-MM-DD') AS date,
-             COALESCE(SUM(x.amount), 0)::float AS expenses
-      FROM days d
-      LEFT JOIN expense_events x ON x.event_date = d.expense_date ${branchFilter.expenseClause}
-      GROUP BY d.expense_date ORDER BY d.expense_date`;
+    // Gastos del año con su categoría: se clasifican (gasto / nómina / renta) con la misma regla
+    // que ya reconoce los adelantos de nómina y se reparten por día, mes y sucursal.
+    const expenseEventsCte = `expense_events AS (
+      SELECT e.expense_date AS event_date, e.amount::numeric AS amount, e.branch_id,
+             COALESCE(e.category_name, '') AS category_name, COALESCE(e.concept, '') AS concept
+      FROM {s}.business_expenses e
+      UNION ALL
+      SELECT (m.created_at AT TIME ZONE '${TZ}')::date AS event_date,
+             m.amount::numeric AS amount, ps.branch_id,
+             COALESCE(m.category_name, '') AS category_name, COALESCE(m.note, '') AS concept
+      FROM {s}.pos_cash_movements m
+      JOIN {s}.pos_sessions ps ON ps.id = m.session_id
+      WHERE m.kind = 'expense'
+    )`;
 
-    const monthlyExpensesSql = `
-      WITH input AS (SELECT $1::int AS report_year, $2::int AS report_month),
-      months AS (
-        SELECT generate_series(make_date(report_year, 1, 1), make_date(report_year, 12, 1), interval '1 month')::date AS expense_month
-        FROM input
-      ), ${expenseEventsCte}
-      SELECT EXTRACT(MONTH FROM m.expense_month)::int AS month,
-             COALESCE(SUM(x.amount), 0)::float AS expenses
-      FROM months m
-      LEFT JOIN expense_events x ON date_trunc('month', x.event_date)::date = m.expense_month ${branchFilter.expenseClause}
-      GROUP BY m.expense_month ORDER BY m.expense_month`;
-
-    const branchExpensesSql = `
+    const yearExpensesSql = `
       WITH input AS (SELECT $1::int AS report_year, $2::int AS report_month), ${expenseEventsCte}
-      SELECT COALESCE(x.branch_id::text, 'general') AS key,
-             COALESCE(b.name, 'Sin sucursal') AS name,
-             COALESCE(SUM(x.amount), 0)::float AS expenses
+      SELECT to_char(x.event_date, 'YYYY-MM-DD') AS date,
+             COALESCE(x.branch_id::text, 'general') AS branch_key,
+             COALESCE(b.name, 'Sin sucursal') AS branch_name,
+             x.category_name, x.concept,
+             COALESCE(SUM(x.amount), 0)::float AS amount
       FROM expense_events x
       CROSS JOIN input i
       LEFT JOIN {s}.branches b ON b.id = x.branch_id
       WHERE EXTRACT(YEAR FROM x.event_date)::int = i.report_year
-        AND EXTRACT(MONTH FROM x.event_date)::int = i.report_month
         ${branchFilter.expenseClause}
-      GROUP BY x.branch_id, COALESCE(b.name, 'Sin sucursal')`;
+      GROUP BY to_char(x.event_date, 'YYYY-MM-DD'), x.branch_id, COALESCE(b.name, 'Sin sucursal'), x.category_name, x.concept`;
 
     const purchaseBranchClause = branchFilter.key === 'general'
       ? 'AND COALESCE(po.branch_id, 0) = 0'
@@ -319,13 +308,11 @@ router.get('/report', async (req, res, next) => {
            EXTRACT(MONTH FROM COALESCE(o.credit_paid_at, o.created_at) AT TIME ZONE '${TZ}')
       ORDER BY o.payment_method, date`;
 
-    const [dailyRows, monthlyRows, branchRows, dailyExpenseRows, monthlyExpenseRows, branchExpenseRows, dailyPurchaseRows, monthlyPurchaseRows, branchPurchaseRows, customPaymentRows, branches, customMethodsRaw] = await Promise.all([
-      req.tdb.all(dailySql, params),
-      req.tdb.all(monthlySql, params),
-      req.tdb.all(branchBreakdownSql, params),
-      req.tdb.all(dailyExpensesSql, params),
-      req.tdb.all(monthlyExpensesSql, params),
-      req.tdb.all(branchExpensesSql, params),
+    const [dailyRows, monthlyRows, branchRows, yearExpenseRows, dailyPurchaseRows, monthlyPurchaseRows, branchPurchaseRows, customPaymentRows, branches, customMethodsRaw] = await Promise.all([
+      req.tdb.all(dailySql, costParams),
+      req.tdb.all(monthlySql, costParams),
+      req.tdb.all(branchBreakdownSql, costParams),
+      req.tdb.all(yearExpensesSql, params),
       req.tdb.all(dailyPurchasesSql, params),
       req.tdb.all(monthlyPurchasesSql, params),
       req.tdb.all(branchPurchasesSql, params),
@@ -351,15 +338,9 @@ router.get('/report', async (req, res, next) => {
       };
     });
 
-    const dailyExpenseMap = new Map(dailyExpenseRows.map((row) => [row.date, Number(row.expenses || 0)]));
-    const monthlyExpenseMap = new Map(monthlyExpenseRows.map((row) => [Number(row.month), Number(row.expenses || 0)]));
+    const costs = groupExpenseRows(yearExpenseRows, month);
     const dailyPurchaseMap = new Map(dailyPurchaseRows.map((row) => [row.date, Number(row.purchases || 0)]));
     const monthlyPurchaseMap = new Map(monthlyPurchaseRows.map((row) => [Number(row.month), Number(row.purchases || 0)]));
-    const withProfit = (sales, cogs, expenses) => {
-      const grossProfit = money(sales - cogs);
-      const netProfit = money(grossProfit - expenses);
-      return { grossProfit, netProfit, marginPercent: sales ? Number(((netProfit / sales) * 100).toFixed(2)) : 0 };
-    };
     const daily = dailyRows.map((row) => {
       const sales = Number(row.sales || 0);
       const cogs = Number(row.cogs || 0);
@@ -368,8 +349,7 @@ router.get('/report', async (req, res, next) => {
       const transfer = Number(row.transfer || 0);
       const platform = Number(row.platform || 0);
       const other = Number(row.other || 0);
-      const expenses = dailyExpenseMap.get(row.date) || 0;
-      const purchases = dailyPurchaseMap.get(row.date) || 0;
+      const dayCosts = costs.daily.get(row.date) || emptyCosts();
       return {
         date: row.date,
         day: Number(String(row.date).slice(-2)),
@@ -381,11 +361,10 @@ router.get('/report', async (req, res, next) => {
         platform,
         other,
         customPayments: customPaymentSummary(null, row.date),
-        expenses,
-        purchases,
-        cashResult: money(sales - expenses - purchases),
+        // Informativo: entrada a inventario, no se resta de la utilidad.
+        purchases: dailyPurchaseMap.get(row.date) || 0,
         tickets: Number(row.tickets || 0),
-        ...withProfit(sales, cogs, expenses),
+        ...salesResult({ sales, cogs, ...dayCosts }),
       };
     });
     const monthly = monthlyRows.map((row) => {
@@ -397,8 +376,7 @@ router.get('/report', async (req, res, next) => {
       const transfer = Number(row.transfer || 0);
       const platform = Number(row.platform || 0);
       const other = Number(row.other || 0);
-      const expenses = monthlyExpenseMap.get(monthNumber) || 0;
-      const purchases = monthlyPurchaseMap.get(monthNumber) || 0;
+      const monthCosts = costs.monthly.get(monthNumber) || emptyCosts();
       return {
         month: monthNumber,
         label: MONTH_NAMES[monthNumber - 1],
@@ -410,26 +388,25 @@ router.get('/report', async (req, res, next) => {
         platform,
         other,
         customPayments: customPaymentSummary(monthNumber),
-        expenses,
-        purchases,
-        cashResult: money(sales - expenses - purchases),
+        purchases: monthlyPurchaseMap.get(monthNumber) || 0,
         tickets: Number(row.tickets || 0),
-        ...withProfit(sales, cogs, expenses),
+        ...salesResult({ sales, cogs, ...monthCosts }),
       };
     });
 
-    const selectedMonthSales = daily.reduce((sum, row) => sum + row.sales, 0);
-    const selectedMonthTickets = daily.reduce((sum, row) => sum + row.tickets, 0);
-    const yearSales = monthly.reduce((sum, row) => sum + row.sales, 0);
-    const yearTickets = monthly.reduce((sum, row) => sum + row.tickets, 0);
-    const selectedMonthCogs = daily.reduce((sum, row) => sum + row.cogs, 0);
-    const selectedMonthExpenses = daily.reduce((sum, row) => sum + row.expenses, 0);
-    const yearCogs = monthly.reduce((sum, row) => sum + row.cogs, 0);
-    const yearExpenses = monthly.reduce((sum, row) => sum + row.expenses, 0);
-    const selectedMonthPurchases = daily.reduce((sum, row) => sum + row.purchases, 0);
-    const yearPurchases = monthly.reduce((sum, row) => sum + row.purchases, 0);
-    const selectedMonthProfit = withProfit(selectedMonthSales, selectedMonthCogs, selectedMonthExpenses);
-    const yearProfit = withProfit(yearSales, yearCogs, yearExpenses);
+    const sumOf = (rows, key) => rows.reduce((sum, row) => sum + Number(row[key] || 0), 0);
+    const periodTotals = (rows) => {
+      const sales = sumOf(rows, 'sales');
+      return {
+        sales,
+        tickets: sumOf(rows, 'tickets'),
+        cogs: sumOf(rows, 'cogs'),
+        purchases: sumOf(rows, 'purchases'),
+        ...salesResult({ sales, cogs: sumOf(rows, 'cogs'), expenses: sumOf(rows, 'expenses'), payroll: sumOf(rows, 'payroll'), rent: sumOf(rows, 'rent') }),
+      };
+    };
+    const monthTotals = periodTotals(daily);
+    const yearTotals = periodTotals(monthly);
     const bestDay = daily.reduce((best, row) => (row.sales > (best?.sales || 0) ? row : best), null);
     const bestMonth = monthly.reduce((best, row) => (row.sales > (best?.sales || 0) ? row : best), null);
 
@@ -449,16 +426,18 @@ router.get('/report', async (req, res, next) => {
       filters: { year, month, branch: branchFilter.key },
       branches: ownBranchOnly(req, branches, (row) => row.id).map((row) => ({ id: Number(row.id), name: row.name, active: Number(row.active) })),
       summary: {
-        selectedMonthSales,
-        selectedMonthTickets,
-        selectedMonthAverage: selectedMonthTickets ? selectedMonthSales / selectedMonthTickets : 0,
-        selectedMonthCogs,
-        selectedMonthExpenses,
-        selectedMonthPurchases,
-        selectedMonthCashResult: money(selectedMonthSales - selectedMonthExpenses - selectedMonthPurchases),
-        selectedMonthGrossProfit: selectedMonthProfit.grossProfit,
-        selectedMonthNetProfit: selectedMonthProfit.netProfit,
-        selectedMonthMarginPercent: selectedMonthProfit.marginPercent,
+        selectedMonthSales: monthTotals.sales,
+        selectedMonthTickets: monthTotals.tickets,
+        selectedMonthAverage: monthTotals.tickets ? monthTotals.sales / monthTotals.tickets : 0,
+        selectedMonthCogs: monthTotals.cogs,
+        selectedMonthExpenses: monthTotals.expenses,
+        selectedMonthPayroll: monthTotals.payroll,
+        selectedMonthRent: monthTotals.rent,
+        selectedMonthFixedCosts: monthTotals.fixedCosts,
+        selectedMonthPurchases: monthTotals.purchases,
+        selectedMonthGrossProfit: monthTotals.grossProfit,
+        selectedMonthNetProfit: monthTotals.netProfit,
+        selectedMonthMarginPercent: monthTotals.marginPercent,
         selectedMonthCash,
         selectedMonthCard,
         selectedMonthTransfer,
@@ -472,16 +451,18 @@ router.get('/report', async (req, res, next) => {
           other: selectedMonthOther,
           custom: customPaymentSummary(month),
         },
-        yearSales,
-        yearTickets,
-        yearAverage: yearTickets ? yearSales / yearTickets : 0,
-        yearCogs,
-        yearExpenses,
-        yearPurchases,
-        yearCashResult: money(yearSales - yearExpenses - yearPurchases),
-        yearGrossProfit: yearProfit.grossProfit,
-        yearNetProfit: yearProfit.netProfit,
-        yearMarginPercent: yearProfit.marginPercent,
+        yearSales: yearTotals.sales,
+        yearTickets: yearTotals.tickets,
+        yearAverage: yearTotals.tickets ? yearTotals.sales / yearTotals.tickets : 0,
+        yearCogs: yearTotals.cogs,
+        yearExpenses: yearTotals.expenses,
+        yearPayroll: yearTotals.payroll,
+        yearRent: yearTotals.rent,
+        yearFixedCosts: yearTotals.fixedCosts,
+        yearPurchases: yearTotals.purchases,
+        yearGrossProfit: yearTotals.grossProfit,
+        yearNetProfit: yearTotals.netProfit,
+        yearMarginPercent: yearTotals.marginPercent,
         yearCash,
         yearCard,
         yearTransfer,
@@ -501,10 +482,10 @@ router.get('/report', async (req, res, next) => {
       daily,
       monthly,
       branchBreakdown: (() => {
+        const blank = (key, name) => ({ key, name, sales: 0, cogs: 0, cash: 0, card: 0, transfer: 0, platform: 0, other: 0, expenses: 0, payroll: 0, rent: 0, purchases: 0, tickets: 0 });
         const map = new Map();
         for (const row of branchRows) map.set(row.key, {
-          key: row.key,
-          name: row.name,
+          ...blank(row.key, row.name),
           sales: Number(row.sales || 0),
           cogs: Number(row.cogs || 0),
           cash: Number(row.cash || 0),
@@ -512,23 +493,23 @@ router.get('/report', async (req, res, next) => {
           transfer: Number(row.transfer || 0),
           platform: Number(row.platform || 0),
           other: Number(row.other || 0),
-          expenses: 0,
-          purchases: 0,
           tickets: Number(row.tickets || 0),
         });
-        for (const row of branchExpenseRows) {
-          const current = map.get(row.key) || { key: row.key, name: row.name, sales: 0, cogs: 0, cash: 0, card: 0, transfer: 0, platform: 0, other: 0, expenses: 0, purchases: 0, tickets: 0 };
-          current.expenses = Number(row.expenses || 0);
-          map.set(row.key, current);
+        for (const [key, entry] of costs.branches) {
+          const current = map.get(key) || blank(key, entry.name);
+          current.expenses = entry.costs.expenses;
+          current.payroll = entry.costs.payroll;
+          current.rent = entry.costs.rent;
+          map.set(key, current);
         }
         for (const row of branchPurchaseRows) {
-          const current = map.get(row.key) || { key: row.key, name: row.name, sales: 0, cogs: 0, cash: 0, card: 0, transfer: 0, platform: 0, other: 0, expenses: 0, purchases: 0, tickets: 0 };
-          current.purchases = Number(row.purchases || 0); map.set(row.key,current);
+          const current = map.get(row.key) || blank(row.key, row.name);
+          current.purchases = Number(row.purchases || 0);
+          map.set(row.key, current);
         }
         return ownBranchOnly(req, [...map.values()], (row) => row.key).map((row) => ({
           ...row,
-          cashResult: money(row.sales - row.expenses - row.purchases),
-          ...withProfit(row.sales, row.cogs, row.expenses),
+          ...salesResult(row),
         })).sort((a, b) => b.sales - a.sales);
       })(),
     });
@@ -550,17 +531,22 @@ router.get('/detail', async (req, res, next) => {
 
     const params = [startDate, endDate];
     const branchFilter = branchSql(scopedBranch(req), params);
+    // Costo de ventas con la receta de hoy (ver utils/liveCosts); sólo la consulta de pedidos lo usa.
+    const liveCosts = await loadLiveCosts(req.tdb);
+    const orderParams = [...params, liveCostsJson(liveCosts)];
+    const liveCostRef = `$${orderParams.length}`;
     const ordersSql = `
       WITH costed_orders AS (
         SELECT o.*,
                COALESCE(o.credit_paid_at, o.created_at) AS financial_at,
-               COALESCE(o.cogs_total, item_cost.cogs, 0)::numeric AS calculated_cogs
+               CASE WHEN item_cost.lines > 0 THEN item_cost.cogs ELSE COALESCE(o.cogs_total, 0) END::numeric AS calculated_cogs
         FROM {s}.orders o
         LEFT JOIN LATERAL (
           SELECT COALESCE(SUM(
-            COALESCE(NULLIF(item->>'unitCost', '')::numeric, p.unit_cost, 0)
+            ${itemUnitCostSql(liveCostRef)}
             * COALESCE(NULLIF(item->>'qty', '')::numeric, NULLIF(item->>'quantity', '')::numeric, 0)
-          ), 0)::numeric AS cogs
+          ), 0)::numeric AS cogs,
+          COUNT(*)::int AS lines
           FROM jsonb_array_elements(COALESCE(NULLIF(o.items, '')::jsonb, '[]'::jsonb)) item
           LEFT JOIN {s}.products p
             ON p.id = COALESCE(NULLIF(item->>'id', '')::int, NULLIF(item->>'product_id', '')::int)
@@ -586,7 +572,7 @@ router.get('/detail', async (req, res, next) => {
         SELECT e.id, 'manual'::text AS source, e.expense_date AS event_date,
                e.amount::float AS amount, e.branch_id,
                COALESCE(NULLIF(e.branch_name, ''), b.name, 'Sin sucursal') AS branch_name,
-               e.concept, e.notes, e.created_by,
+               e.concept, COALESCE(e.category_name, '') AS category_name, e.notes, e.created_by,
                to_char(e.created_at AT TIME ZONE '${TZ}', 'DD/MM/YYYY HH24:MI') AS created_at
         FROM {s}.business_expenses e
         LEFT JOIN {s}.branches b ON b.id = e.branch_id
@@ -596,6 +582,7 @@ router.get('/detail', async (req, res, next) => {
                m.amount::float AS amount, ps.branch_id,
                COALESCE(NULLIF(ps.branch_name, ''), b.name, 'Sin sucursal') AS branch_name,
                COALESCE(NULLIF(m.note, ''), 'Gasto de caja') AS concept,
+               COALESCE(m.category_name, '') AS category_name,
                ''::text AS notes, m.created_by,
                to_char(m.created_at AT TIME ZONE '${TZ}', 'DD/MM/YYYY HH24:MI') AS created_at
         FROM {s}.pos_cash_movements m
@@ -632,7 +619,7 @@ router.get('/detail', async (req, res, next) => {
       ORDER BY po.received_at ASC, po.id ASC`;
 
     const [orderRows, expenseRows, purchaseRows, productCosts] = await Promise.all([
-      req.tdb.all(ordersSql, params),
+      req.tdb.all(ordersSql, orderParams),
       req.tdb.all(expensesSql, params),
       req.tdb.all(purchasesSql, params),
       req.tdb.all('SELECT id, COALESCE(unit_cost, 0)::float AS unit_cost FROM {s}.products'),
@@ -679,8 +666,7 @@ router.get('/detail', async (req, res, next) => {
           const name = String(item?.name || 'Producto');
           const qty = Math.max(0, Number(item?.qty || item?.quantity || 0));
           const price = Number(item?.price || 0);
-          const savedCost = Number(item?.unitCost ?? item?.unit_cost);
-          const unitCost = Number.isFinite(savedCost) ? savedCost : (costMap.get(productId) || 0);
+          const unitCost = pickUnitCost(liveCosts.get(productId), item?.unitCost ?? item?.unit_cost, costMap.get(productId));
           const key = productId ? `id:${productId}` : `name:${name}`;
           const current = productMap.get(key) || { productId: productId || null, name, quantity: 0, sales: 0, cogs: 0 };
           current.quantity += qty;
@@ -710,6 +696,9 @@ router.get('/detail', async (req, res, next) => {
     const expenses = expenseRows.map((row) => ({
       id: Number(row.id), source: row.source, date: String(row.event_date).slice(0, 10),
       createdAt: row.created_at, branchName: row.branch_name, concept: row.concept,
+      categoryName: row.category_name || '',
+      // 'operating' (gasto), 'payroll' (nómina) o 'rent' (renta): se miden por separado.
+      kind: expenseKind({ categoryName: row.category_name, concept: row.concept }),
       notes: row.notes || '', amount: money(row.amount), createdBy: row.created_by || '',
     }));
     const purchases = purchaseRows.map((row) => ({
@@ -723,11 +712,12 @@ router.get('/detail', async (req, res, next) => {
     }));
     const totalSales = money(sales.reduce((sum, row) => sum + row.total, 0));
     const totalCogs = money(sales.reduce((sum, row) => sum + row.cogs, 0));
-    const totalExpenses = money(expenses.reduce((sum, row) => sum + row.amount, 0));
     const totalPurchases = money(purchases.reduce((sum, row) => sum + row.total, 0));
-    const grossProfit = money(totalSales - totalCogs);
-    const netProfit = money(grossProfit - totalExpenses);
-    const cashResult = money(totalSales - totalPurchases - totalExpenses);
+    const kindTotal = (kind) => expenses.filter((row) => row.kind === kind).reduce((sum, row) => sum + row.amount, 0);
+    const result = salesResult({
+      sales: totalSales, cogs: totalCogs,
+      expenses: kindTotal('operating'), payroll: kindTotal('payroll'), rent: kindTotal('rent'),
+    });
     const products = [...productMap.values()].map((row) => ({
       ...row, quantity: Number(row.quantity.toFixed(4)), sales: money(row.sales), cogs: money(row.cogs), profit: money(row.sales - row.cogs),
     })).sort((a, b) => b.sales - a.sales);
@@ -735,9 +725,10 @@ router.get('/detail', async (req, res, next) => {
     res.json({
       filters: { startDate, endDate, branch: branchFilter.key, rangeDays },
       summary: {
-        sales: totalSales, cogs: totalCogs, expenses: totalExpenses, purchases: totalPurchases,
-        grossProfit, netProfit, cashResult,
-        marginPercent: totalSales ? Number(((netProfit / totalSales) * 100).toFixed(2)) : 0,
+        sales: totalSales, cogs: totalCogs,
+        // Informativo: entrada a inventario, no se resta de la utilidad.
+        purchases: totalPurchases,
+        ...result,
         tickets: sales.length,
         averageTicket: sales.length ? money(totalSales / sales.length) : 0,
       },
@@ -836,6 +827,9 @@ router.get('/by-product', async (req, res, next) => {
         ${branchFilter.orderClause}
       ORDER BY COALESCE(o.credit_paid_at, o.created_at) ASC, o.id ASC`;
 
+    // El costo es unidades × costo ACTUAL de la receta: si se edita la receta o cambia un
+    // insumo, el reporte se actualiza (ver utils/liveCosts).
+    const liveCosts = await loadLiveCosts(req.tdb);
     const [orders, branches, catalogRows, categories] = await Promise.all([
       req.tdb.all(ordersSql, params),
       req.tdb.all('SELECT id, name, active FROM {s}.branches ORDER BY active DESC, name ASC'),
@@ -882,10 +876,7 @@ router.get('/by-product', async (req, res, next) => {
 
         const name = String(item?.name || catalog?.name || 'Producto').trim() || 'Producto';
         const price = Math.max(0, Number(item?.price || 0));
-        const savedCost = Number(item?.unitCost ?? item?.unit_cost);
-        const unitCost = Number.isFinite(savedCost) && savedCost >= 0
-          ? savedCost
-          : Number(catalog?.unit_cost || 0);
+        const unitCost = pickUnitCost(liveCosts.get(productId), item?.unitCost ?? item?.unit_cost, catalog?.unit_cost);
         const lineSales = price * qty;
         const lineCogs = unitCost * qty;
 
@@ -978,6 +969,8 @@ router.get('/by-product', async (req, res, next) => {
           quantity,
           tickets: row.tickets,
           avgPrice,
+          // Costo por unidad con el que se calculó `cogs` (cogs = quantity × unitCost).
+          unitCost: quantity > 0 ? Number((row.cogs / quantity).toFixed(4)) : 0,
           sales,
           cogs,
           grossProfit,
@@ -1036,6 +1029,100 @@ router.get('/by-product', async (req, res, next) => {
       },
       branchTotals,
       products,
+    });
+  } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json({ error: error.message });
+    next(error);
+  }
+});
+
+// Historial de costos de productos e insumos (compras, recetas, ediciones). Sólo para dueño/personal:
+// no está en CASHIER_SALES_MODULE, así que una caja recibe 403.
+const COST_HISTORY_MAX_EVENTS = 8000;
+const COST_HISTORY_SENT_EVENTS = 4000;
+
+router.get('/cost-history', requireModules('ventas-productos'), async (req, res, next) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    const tz = req.timezone || TZ;
+    const today = localIsoDateInTz(tz);
+    const days = parseInteger(req.query.days, 0, 1, 731);
+    let startDate;
+    let endDate;
+    if (days) {
+      endDate = today;
+      startDate = addDaysIso(today, -(days - 1));
+    } else {
+      endDate = parseIsoDate(req.query.endDate) || today;
+      startDate = parseIsoDate(req.query.startDate) || addDaysIso(endDate, -29);
+    }
+    if (startDate > endDate) return res.status(400).json({ error: 'La fecha inicial no puede ser posterior a la final' });
+    const rangeDays = Math.floor((new Date(`${endDate}T12:00:00Z`) - new Date(`${startDate}T12:00:00Z`)) / 86400000) + 1;
+    if (rangeDays > 731) return res.status(400).json({ error: 'El rango máximo es de 24 meses' });
+
+    await ensureCostingSchema(req.tdb);
+    const liveCosts = await loadLiveCosts(req.tdb);
+    const range = [startDate, endDate];
+    const [itemRows, newestFirst, priorRows, edges, resaleMarks] = await Promise.all([
+      req.tdb.all(
+        `SELECT p.id, p.name, COALESCE(p.item_type, 'product') AS item_type,
+                COALESCE(p.unit_cost, 0)::float AS unit_cost, COALESCE(p.price, 0)::float AS price,
+                COALESCE(c.name, '') AS category_name, p.supply_category, p.stock_unit, p.grocery_unit
+         FROM {s}.products p
+         LEFT JOIN {s}.categories c ON c.id = p.category_id`
+      ),
+      req.tdb.all(
+        `SELECT l.id, l.product_id, l.source_type, l.reference_id, l.reference_label, l.branch_name,
+                l.previous_cost::float AS previous_cost, l.entry_quantity::float AS entry_quantity,
+                l.entry_cost::float AS entry_cost, l.new_cost::float AS new_cost, l.notes, l.actor,
+                (EXTRACT(EPOCH FROM l.created_at) * 1000)::float8 AS at_ms,
+                to_char(l.created_at AT TIME ZONE '${tz}', 'DD/MM/YYYY HH24:MI') AS at_label
+         FROM {s}.product_cost_ledger l
+         WHERE (l.created_at AT TIME ZONE '${tz}')::date BETWEEN $1::date AND $2::date
+         ORDER BY l.id DESC
+         LIMIT ${COST_HISTORY_MAX_EVENTS + 1}`,
+        range
+      ),
+      // Último precio pagado ANTES del periodo: con él se sabe si la primera compra del periodo fue más cara.
+      req.tdb.all(
+        `SELECT DISTINCT ON (l.product_id) l.product_id, l.entry_cost::float AS entry_cost
+         FROM {s}.product_cost_ledger l
+         WHERE l.source_type IN ('purchase', 'inventory_entry') AND l.entry_quantity > 0 AND l.entry_cost > 0
+           AND (l.created_at AT TIME ZONE '${tz}')::date < $1::date
+         ORDER BY l.product_id, l.id DESC`,
+        [startDate]
+      ),
+      req.tdb.all('SELECT product_id, component_id, quantity::float AS quantity FROM {s}.product_recipe_items'),
+      loadResaleMarks(req.tdb),
+    ]);
+
+    const truncated = newestFirst.length > COST_HISTORY_MAX_EVENTS;
+    const eventRows = (truncated ? newestFirst.slice(0, COST_HISTORY_MAX_EVENTS) : newestFirst).reverse();
+    const items = itemRows.map((row) => ({
+      ...row,
+      category_name: row.item_type === 'supply' ? normalizeSupplyCategory(row.supply_category) : row.category_name,
+      unit: productDisplayUnit(row),
+    }));
+    const history = buildCostHistory({
+      items,
+      events: eventRows,
+      priorPaid: new Map(priorRows.map((row) => [Number(row.product_id), Number(row.entry_cost)])),
+      liveCosts,
+      resaleMarks,
+      edges,
+      range: {
+        startMs: new Date(`${startDate}T00:00:00Z`).getTime(),
+        endMs: new Date(`${endDate}T23:59:59Z`).getTime(),
+      },
+    });
+
+    res.json({
+      period: { startDate, endDate, days: rangeDays },
+      generatedAt: new Date().toISOString(),
+      items: history.items,
+      events: history.events.slice(0, COST_HISTORY_SENT_EVENTS),
+      eventsTotal: history.events.length,
+      truncated: truncated || history.events.length > COST_HISTORY_SENT_EVENTS,
     });
   } catch (error) {
     if (error.statusCode) return res.status(error.statusCode).json({ error: error.message });

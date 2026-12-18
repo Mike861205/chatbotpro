@@ -79,6 +79,19 @@ async function loadResaleStates(t) {
   }]));
 }
 
+// Marcas de reventa para el catálogo: product_id -> { withRecipe, baseCost }. Sin DDL:
+// si el negocio nunca usó reventa no existe la tabla y no se crea nada.
+async function loadResaleMarks(t) {
+  if (!(await resaleTableReady(t))) return new Map();
+  const rows = await t.all(
+    'SELECT product_id, with_recipe, COALESCE(base_cost, 0)::float AS base_cost FROM {s}.recipe_resale_items'
+  );
+  return new Map(rows.map((row) => [Number(row.product_id), {
+    withRecipe: Number(row.with_recipe) === 1,
+    baseCost: preciseCost(row.base_cost),
+  }]));
+}
+
 // Reventa con receta: product_id -> { baseCost }. Barata y sin crear nada.
 async function loadResaleRecipeInfo(t) {
   if (!(await resaleTableReady(t))) return new Map();
@@ -239,6 +252,7 @@ module.exports = {
   ensureResaleSchema,
   loadResaleIds,
   loadResaleStates,
+  loadResaleMarks,
   loadResaleRecipeInfo,
   getResaleBaseCost,
   applyResaleBaseCost,

@@ -11,10 +11,13 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/fill/style.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/duotone/style.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="/static/css/styles.css?v=20261218-stock-panorama" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261218-resale-livecost-cortes1" />
   <link rel="stylesheet" href="/static/css/sar.css?v=20260929-tabs-1" />
   <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261217-employee-attendance" />
   <link rel="stylesheet" href="/static/css/cash-semaphore.css?v=20261217-semaforo1" />
+  <link rel="stylesheet" href="/static/css/hourly-sales.css?v=20261218-ventas-hora1" />
+  <link rel="stylesheet" href="/static/css/cost-history.css?v=20261218-costhist1" />
+  <link rel="stylesheet" href="/static/css/cuts-kardex.css?v=20261218-cortes-kardex2" />
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="icon" type="image/png" href="/static/chatbotpro100.png" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
@@ -53,6 +56,7 @@
         <a href="#gastos" data-view="gastos" data-color="amber"><span class="nav-ic"><i class="ph-duotone ph-receipt"></i></span><span>Gastos</span></a>
         <a href="#ventas" data-view="ventas" data-color="blue"><span class="nav-ic"><i class="ph-duotone ph-chart-line-up"></i></span><span>Ventas</span></a>
         <a href="#ventas-productos" data-view="ventas-productos" data-color="violet"><span class="nav-ic"><i class="ph-duotone ph-chart-bar"></i></span><span>Ventas por producto</span></a>
+        <a href="#ventas-hora" data-view="ventas-hora" data-color="amber"><span class="nav-ic"><i class="ph-duotone ph-clock-countdown"></i></span><span>Ventas por hora</span></a>
         <a href="#plataformas" data-view="plataformas" data-color="emerald"><span class="nav-ic"><i class="ph-duotone ph-moped"></i></span><span>Plataformas</span></a>
         <a href="#sar" data-view="sar" data-honduras-only="true" data-owner-only data-color="emerald" hidden><span class="nav-ic"><i class="ph-duotone ph-receipt"></i></span><span>Facturación Honduras</span></a>
         <a href="#facturacion" data-view="facturacion" data-mexico-only="true" data-color="emerald"><span class="nav-ic"><i class="ph-duotone ph-file-text"></i></span><span>Facturación MX</span></a>
@@ -521,8 +525,13 @@
         <div id="salesDailyPanel">
           <div class="card sales-calendar-card">
             <div class="sales-panel-heading">
-            <div><h3><i class="ph-bold ph-calendar-dots"></i> <span id="salesCalendarTitle">Ventas del mes</span></h3><p>Cada día muestra el importe vendido y el número de ventas registradas.</p></div>
+            <div><h3><i class="ph-bold ph-calendar-dots"></i> <span id="salesCalendarTitle">Ventas del mes</span></h3><p>Cada día muestra lo vendido, cómo se cobró y su utilidad después de costo, gastos y nómina y renta. Toca un día para ver el detalle.</p></div>
               <span class="sales-scope-badge" id="salesDailyScope">Todas las sucursales</span>
+            </div>
+            <div class="sales-calendar-legend" aria-label="Leyenda del calendario">
+              <span><i class="mix-cash"></i> Efectivo</span><span><i class="mix-card"></i> Tarjeta</span><span><i class="mix-transfer"></i> Transferencia</span><span><i class="mix-platform"></i> Plataforma</span><span><i class="mix-other"></i> Otros</span>
+              <span class="legend-sep" aria-hidden="true"></span>
+              <span><i class="seg-profit"></i> Día con utilidad</span><span><i class="legend-loss"></i> Día con pérdida</span>
             </div>
             <div class="sales-calendar-weekdays" aria-hidden="true">
               <span>Dom</span><span>Lun</span><span>Mar</span><span>Mié</span><span>Jue</span><span>Vie</span><span>Sáb</span>
@@ -562,13 +571,19 @@
             <h2>Ventas por producto</h2>
             <p>Consulta las unidades vendidas, ingresos, costo y utilidad de cada producto de forma general o filtrando por sucursal. Inicia siempre con las ventas de hoy.</p>
           </div>
-          <div class="sbp-hero-actions">
+          <div class="sbp-hero-actions" id="sbpHeroActions">
             <button type="button" class="btn btn-ghost" id="sbpPrintBtn" disabled><i class="ph-bold ph-printer"></i> Imprimir</button>
             <button type="button" class="btn btn-ghost" id="sbpExcelBtn" disabled><i class="ph-bold ph-file-xls"></i> Excel</button>
             <button type="button" class="btn btn-primary" id="sbpPdfBtn" disabled><i class="ph-bold ph-file-pdf"></i> Descargar PDF</button>
           </div>
         </div>
 
+        <div class="sbp-tabs" id="sbpTabs" role="tablist" aria-label="Secciones de Ventas por producto">
+          <button type="button" class="on" role="tab" data-sbp-tab="sales"><i class="ph-bold ph-chart-bar"></i> Ventas</button>
+          <button type="button" role="tab" data-sbp-tab="costs" id="sbpTabCosts"><i class="ph-bold ph-clock-counter-clockwise"></i> Historial de costos</button>
+        </div>
+
+        <div id="sbpSalesPane">
         <div class="card sbp-toolbar">
           <div class="sbp-toolbar-row">
             <div class="segmented" id="sbpPeriodFilter" aria-label="Periodo de ventas por producto">
@@ -632,6 +647,161 @@
               <tbody id="sbpTbody"></tbody>
               <tfoot id="sbpTfoot"></tfoot>
             </table>
+          </div>
+        </div>
+        </div>
+
+        <!-- Historial de costos: se dibuja desde /static/js/cost-history.js -->
+        <div id="sbpCostPane" hidden></div>
+      </section>
+
+      <!-- ──────── Ventas por hora ──────── -->
+      <section class="section" id="view-ventas-hora">
+        <div class="vh-hero">
+          <div>
+            <span class="vh-kicker"><i class="ph-bold ph-clock-countdown"></i> Rendimiento por horario</span>
+            <h2>Ventas por hora</h2>
+            <p>Mira cómo se reparten tus ventas desde que abre la caja hasta que cierra: qué horas venden más, cuáles son medias y cuáles críticas. Úsalo para decidir cuándo lanzar una promoción y comprobar después si funcionó.</p>
+          </div>
+          <div class="vh-hero-actions">
+            <button type="button" class="btn btn-primary" id="vhRefreshBtn"><i class="ph-bold ph-arrows-clockwise"></i> Actualizar</button>
+          </div>
+        </div>
+
+        <div class="card vh-toolbar">
+          <div class="vh-toolbar-row">
+            <div class="vh-group">
+              <small>Periodo</small>
+              <div class="segmented" id="vhPeriodFilter" aria-label="Periodo de ventas por hora">
+                <button type="button" data-vh-period="today">Hoy</button>
+                <button type="button" data-vh-period="yesterday">Ayer</button>
+                <button type="button" class="on" data-vh-period="7d">7 días</button>
+                <button type="button" data-vh-period="30d">30 días</button>
+                <button type="button" data-vh-period="month">Mes</button>
+                <button type="button" data-vh-period="custom">Rango</button>
+              </div>
+            </div>
+            <div class="vh-custom-dates" id="vhCustomDates" hidden>
+              <div class="field"><label for="vhStartDate">Desde</label><input type="date" id="vhStartDate" /></div>
+              <div class="field"><label for="vhEndDate">Hasta</label><input type="date" id="vhEndDate" /></div>
+              <button type="button" class="btn btn-primary" id="vhApplyRangeBtn"><i class="ph-bold ph-funnel"></i> Aplicar</button>
+            </div>
+            <div class="field vh-filter-field">
+              <label for="vhBranchFilter">Sucursal</label>
+              <select id="vhBranchFilter"><option value="all">Todas las sucursales (General)</option></select>
+            </div>
+            <div class="vh-group">
+              <small>Medir por</small>
+              <div class="segmented" id="vhMetricToggle" aria-label="Métrica del semáforo">
+                <button type="button" class="on" data-vh-metric="sales"><i class="ph-bold ph-currency-dollar"></i> Ventas</button>
+                <button type="button" data-vh-metric="tickets"><i class="ph-bold ph-receipt"></i> Tickets</button>
+              </div>
+            </div>
+            <label class="vh-switch" title="Compara cada hora con el mismo día de la semana pasada (un solo día) o con el tramo anterior de igual duración">
+              <input type="checkbox" id="vhCompareToggle" checked /> Comparar con el periodo anterior
+            </label>
+          </div>
+          <div class="vh-toolbar-foot">
+            <span class="vh-scope-chip" id="vhScopeChip"><i class="ph-bold ph-storefront"></i> Cargando…</span>
+            <div class="vh-legend" id="vhLegend"></div>
+          </div>
+        </div>
+
+        <div class="card vh-empty" id="vhEmpty" hidden>
+          <i class="ph-duotone ph-chart-bar"></i>
+          <b>Sin movimiento en este periodo</b>
+          <span id="vhEmptyText"></span>
+        </div>
+
+        <div id="vhContent">
+          <div class="vh-kpis" id="vhKpis"></div>
+
+          <div class="vh-main">
+            <div class="card vh-chart-card">
+              <div class="vh-card-head">
+                <div>
+                  <h3><i class="ph-bold ph-chart-bar"></i> <span id="vhChartTitle">Venta promedio por hora</span></h3>
+                  <span id="vhChartSub"></span>
+                </div>
+                <div class="vh-legend">
+                  <span><i class="vh-dash"></i> Promedio por hora abierta</span>
+                  <span id="vhChartLegendPrev" hidden><i class="vh-dash prev"></i> Periodo anterior</span>
+                </div>
+              </div>
+              <div class="vh-chart-wrap"><canvas id="vhChart"></canvas></div>
+            </div>
+            <div class="card vh-insights-card">
+              <div class="vh-card-head">
+                <div>
+                  <h3><i class="ph-bold ph-lightbulb"></i> Fortalezas y debilidades</h3>
+                  <span>Lectura automática según tus ventas</span>
+                </div>
+              </div>
+              <div class="vh-insights" id="vhInsights"></div>
+            </div>
+          </div>
+
+          <div class="card vh-section-card">
+            <div class="vh-card-head">
+              <div>
+                <h3><i class="ph-bold ph-calendar-dots"></i> Cómo se reparte en la semana</h3>
+                <span>Día de la semana × hora. Cada celda se pinta contra tu promedio por hora con caja abierta</span>
+              </div>
+            </div>
+            <div class="vh-heat" id="vhHeat"></div>
+          </div>
+
+          <div class="card vh-section-card" id="vhBranchCard" hidden>
+            <div class="vh-card-head">
+              <div>
+                <h3><i class="ph-bold ph-storefront"></i> Productividad por sucursal</h3>
+                <span>De la apertura al cierre de caja. Haz clic en una sucursal para ver solo sus horas</span>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="vh-branch-table">
+                <thead>
+                  <tr>
+                    <th>Sucursal</th>
+                    <th>Horario típico de caja</th>
+                    <th class="num">Ventas</th>
+                    <th class="num" title="Ventas entre las horas que sus cajas estuvieron abiertas">Venta por hora de caja</th>
+                    <th>Hora fuerte</th>
+                    <th>Hora débil</th>
+                    <th>Semáforo por hora<span class="vh-mini" id="vhBranchAxis"></span></th>
+                  </tr>
+                </thead>
+                <tbody id="vhBranchBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card vh-section-card">
+            <div class="vh-card-head">
+              <div>
+                <h3><i class="ph-bold ph-table"></i> Detalle por hora</h3>
+                <span>Las horas con poca operación se muestran atenuadas y no entran al semáforo</span>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="vh-table">
+                <thead>
+                  <tr>
+                    <th>Hora</th>
+                    <th>Semáforo</th>
+                    <th class="num">Ventas</th>
+                    <th>% del total</th>
+                    <th class="num">Tickets</th>
+                    <th class="num">Ticket prom.</th>
+                    <th class="num" id="vhAvgHead">Prom. por día abierto</th>
+                    <th class="num" title="Días (o sucursal-días) en que hubo caja abierta o ventas en esa hora">Días abiertos</th>
+                    <th class="num">vs anterior</th>
+                  </tr>
+                </thead>
+                <tbody id="vhTbody"></tbody>
+                <tfoot id="vhTfoot"></tfoot>
+              </table>
+            </div>
           </div>
         </div>
       </section>
@@ -844,15 +1014,31 @@
 
       <section class="section" id="view-cortes">
         <div class="cuts-hero">
-          <div><span><i class="ph-bold ph-safe"></i> Control financiero</span><h2>Cortes de caja</h2><p>Consulta aperturas, ventas, efectivo contado y diferencias de cada turno.</p></div>
+          <div><span><i class="ph-bold ph-safe"></i> Control financiero</span><h2>Cortes de caja</h2><p>Kárdex de efectivo: cada apertura se compara con lo que se contó al cerrar el turno anterior, para ver si abren de menos o de más.</p></div>
           <div class="cuts-hero-mark"><i class="ph-duotone ph-receipt"></i></div>
         </div>
+        <div class="ck-kpis" id="cutsKpis" aria-live="polite"></div>
+        <div class="ck-alert" id="cutsAlert" role="status" hidden></div>
         <div class="card operations-report-card cuts-report-card">
           <div class="cuts-toolbar">
             <label class="cuts-search" for="cutsSearch"><i class="ph-bold ph-magnifying-glass"></i><input type="search" id="cutsSearch" aria-label="Buscar corte, usuario o sucursal" placeholder="Buscar corte, usuario o sucursal" autocomplete="off" /></label>
             <div class="field"><label for="cutsBranchFilter"><i class="ph-bold ph-storefront"></i> Sucursal</label><select id="cutsBranchFilter"><option value="all">Todas las sucursales</option><option value="general">General</option></select></div>
+            <div class="field"><label for="cutsPeriodFilter"><i class="ph-bold ph-calendar-blank"></i> Periodo</label><select id="cutsPeriodFilter"><option value="today">Hoy</option><option value="7d">Últimos 7 días</option><option value="30d">Últimos 30 días</option><option value="month">Este mes</option><option value="all" selected>Todo el historial</option><option value="custom">Rango de fechas</option></select></div>
             <div class="field cuts-page-size"><label for="cutsPageSize"><i class="ph-bold ph-list-numbers"></i> Mostrar</label><select id="cutsPageSize"><option value="10">10 por página</option><option value="20">20 por página</option><option value="40">40 por página</option><option value="60">60 por página</option></select></div>
             <button class="btn btn-ghost" type="button" id="cutsRefreshBtn" title="Actualizar cortes"><i class="ph-bold ph-arrows-clockwise"></i> Actualizar</button>
+          </div>
+          <div class="ck-range" id="cutsCustomRange" hidden>
+            <div class="field"><label for="cutsStartDate">Desde</label><input type="date" id="cutsStartDate" /></div>
+            <div class="field"><label for="cutsEndDate">Hasta</label><input type="date" id="cutsEndDate" /></div>
+            <button class="btn btn-primary" type="button" id="cutsApplyRange"><i class="ph-bold ph-check"></i> Aplicar</button>
+          </div>
+          <div class="ck-tabs" id="cutsTabs" role="tablist" aria-label="Filtrar cortes">
+            <button class="ck-tab on" type="button" role="tab" data-cuts-focus="all"><i class="ph-bold ph-list-bullets"></i> Todos <em>0</em></button>
+            <button class="ck-tab" type="button" role="tab" data-cuts-focus="mismatch"><i class="ph-bold ph-warning"></i> Apertura no coincide <em>0</em></button>
+            <button class="ck-tab" type="button" role="tab" data-cuts-focus="short"><i class="ph-bold ph-arrow-circle-down"></i> Abrió de menos <em>0</em></button>
+            <button class="ck-tab" type="button" role="tab" data-cuts-focus="over"><i class="ph-bold ph-arrow-circle-up"></i> Abrió de más <em>0</em></button>
+            <button class="ck-tab" type="button" role="tab" data-cuts-focus="difference"><i class="ph-bold ph-scales"></i> Cierre con diferencia <em>0</em></button>
+            <button class="ck-tab" type="button" role="tab" data-cuts-focus="open"><i class="ph-bold ph-door-open"></i> Abiertas <em>0</em></button>
           </div>
           <div class="cuts-results-summary" id="cutsResultSummary"></div>
           <div class="table-wrap" id="cutsHistoryTable"></div>
@@ -5667,13 +5853,15 @@
   <script src="/static/vendor/qz-tray.js?v=2.3.0"></script>
   <script src="/static/js/whatsapp.js?v=20261009-whatsapp-inbox-app"></script>
   <script src="/static/js/whatsapp-bot.js?v=20261101-activity-inbox-1"></script>
-  <script src="/static/js/app.js?v=20261218-cashier-no-preticket"></script>
+  <script src="/static/js/app.js?v=20261218-resale-livecost-cortes-kardex3"></script>
   <script src="/static/js/insumos.js?v=20261216-rb-ai"></script>
   <script src="/static/js/recipe-bulk.js?v=20261216-rb-resale2"></script>
-  <script src="/static/js/sales-products.js?v=20261214-ventas-productos"></script>
+  <script src="/static/js/sales-products.js?v=20261218-livecost"></script>
+  <script src="/static/js/cost-history.js?v=20261218-costhist1"></script>
   <script src="/static/js/platforms.js?v=20261215-platforms"></script>
   <script src="/static/js/sar.js?v=20260929-tabs-1"></script>
   <script src="/static/js/checador.js?v=20261217-punch-history"></script>
+  <script src="/static/js/hourly-sales.js?v=20261218-ventas-hora1"></script>
   <script src="/static/js/cash-semaphore.js?v=20261217-semaforo1"></script>
   <script src="/static/js/cashier-nudges.js?v=20261217-semaforo1"></script>
 </body>

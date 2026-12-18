@@ -99,6 +99,7 @@ app.use('/api/orders', require('./src/routes/orders'));
 app.use('/api/customers', require('./src/routes/customers'));
 app.use('/api/dashboard', require('./src/routes/dashboard'));
 app.use('/api/sales', require('./src/routes/sales'));
+app.use('/api/hourly-sales', require('./src/routes/hourlySales'));
 app.use('/api/costs', require('./src/routes/costs'));
 app.use('/api/purchases', require('./src/routes/purchases'));
 app.use('/api/branch-stock', require('./src/routes/branchStock'));

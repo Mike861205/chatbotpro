@@ -44,6 +44,7 @@ const TRACKABLE_MODULES = new Set([
   'cfdi',
   'kds',
   'ventas',
+  'ventas-hora',
   'productos',
   'promociones',
   'costos',
