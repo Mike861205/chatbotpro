@@ -15,6 +15,7 @@ const { ensurePurchasingSchema } = require('../utils/purchasing');
 const { isPayrollCategoryName, listAdvanceEmployees, resolveAdvanceEmployee, advanceConcept, recordAdvance, releaseAdvance } = require('../utils/payrollAdvances');
 const { ensureBranchStockSchema, initializeBranchStock, applyBranchSaleStock, restoreBranchSaleStock } = require('../utils/branchStock');
 const { attachStockDeductionsToItems } = require('../utils/recipes');
+const { DUPLICATE_WINDOW_SECONDS, cleanRequestId, lockSubmission, duplicateMessage } = require('../utils/submissionGuard');
 const { emitNewOrder, emitSelfServiceStatus } = require('../notifications');
 const {
   PLATFORM_PROVIDERS,
@@ -2152,10 +2153,28 @@ router.post('/movements', async (req, res, next) => {
       }
     }
     const movementNote = employee ? advanceConcept(employee, note, 240) : note;
-    await req.tdb.tx(async (tx) => {
+    const requestId = cleanRequestId(req.body?.requestId);
+    // Candado por huella + clave de idempotencia: un doble clic o un reintento por red lenta
+    // no puede registrar dos veces el mismo gasto, retiro o ingreso (ver utils/submissionGuard).
+    const outcome = await req.tdb.tx(async (tx) => {
+      await lockSubmission(tx, ['movement', tx.schema, session.id, req.user.username, kind, n(amount), movementNote.toLowerCase(), category?.id || 0]);
+      if (requestId) {
+        const same = await tx.get('SELECT id FROM {s}.pos_cash_movements WHERE request_id=$1', [requestId]);
+        if (same) return { duplicate: true };
+      }
+      const recent = await tx.get(
+        `SELECT id, EXTRACT(EPOCH FROM (now() - created_at)) AS age
+           FROM {s}.pos_cash_movements
+          WHERE session_id=$1 AND created_by=$2 AND kind=$3 AND amount=$4 AND lower(note)=lower($5)
+            AND COALESCE(category_id,0)=$6
+            AND created_at > now() - ($7 * interval '1 second')
+          ORDER BY id DESC LIMIT 1`,
+        [session.id, req.user.username, kind, amount, movementNote, category?.id || 0, DUPLICATE_WINDOW_SECONDS]
+      );
+      if (recent) return { blocked: true, age: Number(recent.age) };
       const movement = await tx.get(
-        'INSERT INTO {s}.pos_cash_movements (session_id, kind, amount, note, created_by, category_id, category_name) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id',
-        [session.id, kind, amount, movementNote, req.user.username, category?.id || null, category?.name || '']
+        'INSERT INTO {s}.pos_cash_movements (session_id, kind, amount, note, created_by, category_id, category_name, request_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id',
+        [session.id, kind, amount, movementNote, req.user.username, category?.id || null, category?.name || '', requestId]
       );
       if (employee) {
         await recordAdvance(tx, {
@@ -2163,9 +2182,14 @@ router.post('/movements', async (req, res, next) => {
           source: 'pos', sourceId: Number(movement.id), note, createdBy: req.user.username,
         });
       }
+      return { duplicate: false };
     });
+    if (outcome.blocked) {
+      const label = kind === 'expense' ? 'este gasto' : kind === 'withdrawal' ? 'este retiro' : 'este ingreso';
+      return res.status(409).json({ error: duplicateMessage(label, outcome.age), duplicate: true });
+    }
     const totals = await getSessionTotals(req.tdb, session.id);
-    res.json({ ok: true, totals, expectedCash: expectedCashForSession(session, totals), recentMovements: await listRecentMovements(req.tdb, session.id) });
+    res.json({ ok: true, duplicate: outcome.duplicate, totals, expectedCash: expectedCashForSession(session, totals), recentMovements: await listRecentMovements(req.tdb, session.id) });
   } catch (e) {
     next(e);
   }

@@ -85,6 +85,7 @@ let orderPage = 1;
 let orderBranchFilter = '';
 let ORDER_BRANCH_OPTIONS = null;
 let orderPaymentMethods = [];
+let orderDeliveryMode = '';
 let ORDER_PAYMENT_OPTIONS = null;
 const ORDER_PAGE_SIZE = 10;
 let orderTodayOnly = true;
@@ -770,6 +771,101 @@ async function api(path, opts = {}) {
   return data;
 }
 
+/* ===== Candado de envío + modal "Procesando…" para operaciones que mueven dinero =====
+   Un gasto, retiro o ingreso nunca debe registrarse dos veces porque la red tardó y el cajero
+   volvió a tocar el botón. Tres defensas en el panel (el servidor tiene las suyas, ver
+   utils/submissionGuard.js):
+   1. Mientras hay un envío en curso de ese tipo, cualquier otro intento se ignora.
+   2. Un modal bloqueante "Procesando…" cubre la pantalla y avisa que tarda (sin permitir clics).
+   3. Cada intento lleva una clave (`requestId`) atada al contenido enviado: si el envío falla por
+      red/timeout y el cajero reintenta con lo mismo, va la MISMA clave y el servidor no duplica. */
+const MONEY_SUBMIT_LOCKS = new Set();
+const MONEY_REQUEST_IDS = new Map();
+const MONEY_SUBMIT_TIMEOUT_MS = 60000;
+const MONEY_SUBMIT_SLOW_MS = 6000;
+let MONEY_SLOW_TIMER = null;
+
+function newRequestId() {
+  const cryptoApi = globalThis.crypto;
+  if (cryptoApi?.randomUUID) return cryptoApi.randomUUID();
+  const bytes = new Uint8Array(16);
+  if (cryptoApi?.getRandomValues) cryptoApi.getRandomValues(bytes);
+  else for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// La clave solo se reutiliza si el contenido es exactamente el mismo; si el cajero corrige algo, es otro intento.
+function moneyRequestId(slot, payload) {
+  const signature = JSON.stringify(payload);
+  const saved = MONEY_REQUEST_IDS.get(slot);
+  if (saved && saved.signature === signature) return saved.id;
+  const id = newRequestId();
+  MONEY_REQUEST_IDS.set(slot, { signature, id });
+  return id;
+}
+
+function showProcessingModal(title, text, slowText) {
+  const modal = $('#processingModal');
+  if (!modal) return;
+  $('#processingTitle').textContent = title;
+  $('#processingText').textContent = text;
+  const slow = $('#processingSlow');
+  if (slow) {
+    slow.hidden = true;
+    if (slowText) slow.lastChild.textContent = ` ${slowText}`;
+  }
+  modal.classList.add('show');
+  // Quita el foco del botón para que un Enter/Espacio no lo vuelva a activar detrás del modal.
+  if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+  clearTimeout(MONEY_SLOW_TIMER);
+  MONEY_SLOW_TIMER = setTimeout(() => { if (slow) slow.hidden = false; }, MONEY_SUBMIT_SLOW_MS);
+}
+
+function hideProcessingModal() {
+  clearTimeout(MONEY_SLOW_TIMER);
+  $('#processingModal')?.classList.remove('show');
+}
+
+/* Envía una operación de dinero una sola vez. Devuelve la respuesta del servidor, o `null` si ya
+   había un envío igual en curso (se ignora el clic repetido). Lanza el error original si falla.
+   `send({ requestId, signal })` hace la petición real. */
+async function submitMoneyOnce({ slot, payload, title, text, slowText, buttons = [], send }) {
+  if (MONEY_SUBMIT_LOCKS.has(slot)) return null;
+  MONEY_SUBMIT_LOCKS.add(slot);
+  const requestId = moneyRequestId(slot, payload);
+  const targets = buttons.filter(Boolean);
+  targets.forEach((button) => { button.disabled = true; });
+  showProcessingModal(title, text, slowText);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), MONEY_SUBMIT_TIMEOUT_MS);
+  try {
+    const data = await send({ requestId, signal: controller.signal });
+    MONEY_REQUEST_IDS.delete(slot);
+    return data;
+  } catch (error) {
+    // 4xx = el servidor lo rechazó: no se guardó nada, el siguiente intento es nuevo.
+    // Sin respuesta (red, timeout, 5xx) = no sabemos si se guardó: se conserva la clave para reintentar sin duplicar.
+    if (error?.status >= 400 && error.status < 500) MONEY_REQUEST_IDS.delete(slot);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    hideProcessingModal();
+    targets.forEach((button) => { button.disabled = false; });
+    MONEY_SUBMIT_LOCKS.delete(slot);
+  }
+}
+
+function moneySubmitErrorMessage(error, fallback, what = 'el gasto') {
+  if (error?.status) return error.message || fallback;
+  if (error?.name === 'AbortError') {
+    return `No pudimos confirmar si ${what} se guardó (la conexión tardó demasiado). Revisa la lista; si no aparece, vuelve a guardarlo: no se duplicará.`;
+  }
+  if (error instanceof TypeError) {
+    return `Sin conexión con el servidor. Revisa tu internet y vuelve a guardar; si ${what} ya se había registrado, no se duplicará.`;
+  }
+  return error?.message || fallback;
+}
+
 /* ===== Confirmación elegante (reemplaza confirm()) ===== */
 function askConfirm(title, msg, options = {}) {
   return new Promise((resolve) => {
@@ -1086,6 +1182,7 @@ const VIEW_META = {
   ventas: ['Ventas', 'Reportes diarios y mensuales por sucursal', 'ph-chart-line-up'],
   'ventas-productos': ['Ventas por producto', 'Productos vendidos por día, semana, mes o rango', 'ph-chart-bar'],
   'ventas-hora': ['Ventas por hora', 'Qué horas venden más y cuáles necesitan una promoción', 'ph-clock-countdown'],
+  'canales-venta': ['Canales de venta', 'Cuánto vendes en local, a domicilio y por plataformas, y dónde se concentra', 'ph-chart-donut'],
   plataformas: ['Plataformas', 'Ventas, comparativa y ranking de Uber Eats, Didi Food y Rappi', 'ph-moped'],
   sar: ['Facturación Honduras', 'CAI, ventas y compras ante el SAR', 'ph-receipt'],
   facturacion: ['Facturación MX', 'CFDI 4.0, timbrado y portal de autofacturación', 'ph-file-text'],
@@ -1120,6 +1217,7 @@ const VIEW_LOADERS = {
   ventas: loadSalesReport,
   'ventas-productos': () => window.loadSalesByProduct?.(),
   'ventas-hora': () => window.loadHourlySales?.(),
+  'canales-venta': () => window.loadChannelMix?.(),
   plataformas: () => window.loadPlatformsReport?.(),
   sar: () => window.loadSar?.(),
   facturacion: loadInvoicing,
@@ -3722,27 +3820,46 @@ $('#costingExportToggle')?.addEventListener('click', () => {
 $('#costingExportModal')?.addEventListener('click', (event) => { if (event.target === event.currentTarget) closeModal('costingExportModal'); });
 $('#costingExpenseForm')?.addEventListener('submit', async (event) => {
   event.preventDefault();
+  const payload = {
+    branchId: $('#costingExpenseBranch').value === 'general' ? null : Number($('#costingExpenseBranch').value),
+    expenseDate: $('#costingExpenseDate').value,
+    categoryId: Number($('#costingExpenseCategory').value),
+    employeeId: $('#costingExpenseEmployeeWrap').hidden ? null : Number($('#costingExpenseEmployee').value) || null,
+    concept: $('#costingExpenseConcept').value,
+    amount: Number($('#costingExpenseAmount').value),
+    notes: $('#costingExpenseNotes').value,
+  };
+  let result;
   try {
-    await api('/api/costs/expenses', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
-        branchId: $('#costingExpenseBranch').value === 'general' ? null : Number($('#costingExpenseBranch').value),
-        expenseDate: $('#costingExpenseDate').value,
-        categoryId: Number($('#costingExpenseCategory').value),
-        employeeId: $('#costingExpenseEmployeeWrap').hidden ? null : Number($('#costingExpenseEmployee').value) || null,
-        concept: $('#costingExpenseConcept').value,
-        amount: Number($('#costingExpenseAmount').value),
-        notes: $('#costingExpenseNotes').value,
+    result = await submitMoneyOnce({
+      slot: 'costing-expense',
+      payload,
+      title: 'Procesando gasto…',
+      text: 'Estamos guardando tu gasto. No cierres esta ventana ni vuelvas a presionar el botón.',
+      slowText: 'Está tardando más de lo normal. Espera un poco: aunque la conexión esté lenta, el gasto no se duplicará.',
+      buttons: [event.submitter, event.currentTarget.querySelector('[type="submit"]')],
+      send: ({ requestId, signal }) => api('/api/costs/expenses', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal, body: JSON.stringify({ ...payload, requestId }),
       }),
     });
-    $('#costingExpenseConcept').value = '';
-    $('#costingExpenseAmount').value = '';
-    $('#costingExpenseNotes').value = '';
-    $('#costingExpenseCategory').value = '';
-    syncCostingExpenseEmployee();
+  } catch (error) {
+    toast(moneySubmitErrorMessage(error, 'No se pudo registrar el gasto'), true);
+    return;
+  }
+  if (!result) return; // ya hay un gasto guardándose: se ignora el clic repetido
+  $('#costingExpenseConcept').value = '';
+  $('#costingExpenseAmount').value = '';
+  $('#costingExpenseNotes').value = '';
+  $('#costingExpenseCategory').value = '';
+  syncCostingExpenseEmployee();
+  toast(result.duplicate ? 'Este gasto ya estaba registrado; no se duplicó' : 'Gasto registrado');
+  // El gasto ya quedó guardado: si falla el refresco de la lista no se debe invitar a registrarlo otra vez.
+  try {
     await loadCostingExpenses();
     if (SALES_REPORT_DATA) refreshSalesReportSafely();
-    toast('Gasto registrado');
-  } catch (error) { toast(error.message || 'No se pudo registrar el gasto', true); }
+  } catch (error) {
+    toast('Gasto guardado, pero no se pudo actualizar la lista. Recarga la página para verlo.', true);
+  }
 });
 $('#costingExpenseMonth')?.addEventListener('change', (event) => {
   const match = String(event.target.value || '').match(/^(\d{4})-(\d{2})$/);
@@ -5516,6 +5633,87 @@ async function syncOrdersBranchFilter() {
   select.value = orderBranchFilter;
 }
 
+const ORDER_DELIVERY_MODES = [
+  { id: '', label: 'Todos', icon: 'ph-circles-four' },
+  { id: 'delivery', label: 'Domicilio', icon: 'ph-moped' },
+  { id: 'pickup', label: 'Recoger / en sucursal', icon: 'ph-storefront' },
+];
+// Tope que aplica el servidor a /api/orders: si la lista llega a este número, los totales pueden estar incompletos.
+const ORDERS_API_LIMIT = 500;
+
+function isDeliveryOrder(order) {
+  return order?.receiving_mode_behavior === 'delivery' || order?.delivery === 'domicilio';
+}
+
+function orderDeliveryModeLabel(mode = orderDeliveryMode) {
+  return (ORDER_DELIVERY_MODES.find((item) => item.id === mode) || ORDER_DELIVERY_MODES[0]).label;
+}
+
+function renderOrdersDeliveryChips() {
+  const container = $('#ordersDeliveryChips');
+  if (!container) return;
+  container.innerHTML = ORDER_DELIVERY_MODES.map((mode) => {
+    const isOn = orderDeliveryMode === mode.id;
+    return `<button type="button" class="orders-pay-chip${mode.id === '' ? ' is-all' : ''}${isOn ? ' on' : ''}" data-delivery-mode="${mode.id}" aria-pressed="${isOn ? 'true' : 'false'}">
+      <i class="ph-bold ${mode.icon}"></i>
+      <span>${esc(mode.label)}</span>
+    </button>`;
+  }).join('');
+}
+
+// Totales de la lista cargada (ya filtrada por el servidor). Los cancelados no suman, salvo que se esté viendo la pestaña Cancelados.
+function ordersDeliveryStats(orders = LAST_ORDERS) {
+  const list = Array.isArray(orders) ? orders : [];
+  const includeCancelled = orderStatusFilter === 'cancelado';
+  const countable = includeCancelled ? list : list.filter((o) => o.status !== 'cancelado');
+  const delivery = countable.filter(isDeliveryOrder);
+  const other = countable.filter((o) => !isDeliveryOrder(o));
+  const sum = (rows, key) => rows.reduce((acc, o) => acc + Number(o[key] || 0), 0);
+  return {
+    listed: list.length,
+    counted: countable.length,
+    deliveryCount: delivery.length,
+    deliverySales: sum(delivery, 'total'),
+    deliveryFees: sum(delivery, 'delivery_fee'),
+    otherCount: other.length,
+    otherSales: sum(other, 'total'),
+    cancelledDelivery: includeCancelled ? 0 : list.filter((o) => o.status === 'cancelado' && isDeliveryOrder(o)).length,
+    cancelledOther: includeCancelled ? 0 : list.filter((o) => o.status === 'cancelado' && !isDeliveryOrder(o)).length,
+    capped: list.length >= ORDERS_API_LIMIT,
+  };
+}
+
+function updateOrdersDeliverySummary(orders = LAST_ORDERS) {
+  const holder = $('#ordersDeliverySummary');
+  if (!holder) return;
+  const s = ordersDeliveryStats(orders);
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const pill = (icon, text, tone = '') => `<span class="orders-payment-summary${tone ? ` ${tone}` : ''}"><i class="ph-bold ${icon}"></i> ${text}</span>`;
+  const noSuma = (n) => `${plural(n, 'cancelado', 'cancelados')} ${n === 1 ? 'no suma' : 'no suman'}`;
+  const pills = [];
+
+  if (orderDeliveryMode === 'delivery') {
+    pills.push(pill('ph-moped', plural(s.deliveryCount, 'domicilio', 'domicilios'), 'is-active'));
+    pills.push(pill('ph-coins', `Ventas ${fmtMoney(s.deliverySales)}`, 'is-active'));
+    pills.push(pill('ph-path', `Envíos incluidos ${fmtMoney(s.deliveryFees)}`, 'is-active'));
+    if (s.cancelledDelivery) pills.push(pill('ph-prohibit', noSuma(s.cancelledDelivery)));
+  } else if (orderDeliveryMode === 'pickup') {
+    pills.push(pill('ph-storefront', plural(s.otherCount, 'pedido para recoger / en sucursal', 'pedidos para recoger / en sucursal'), 'is-active'));
+    pills.push(pill('ph-coins', `Ventas ${fmtMoney(s.otherSales)}`, 'is-active'));
+    if (s.cancelledOther) pills.push(pill('ph-prohibit', noSuma(s.cancelledOther)));
+  } else {
+    pills.push(pill('ph-moped', `${s.deliveryCount} de ${plural(s.counted, 'pedido', 'pedidos')} ${s.counted === 1 ? 'es' : 'son'} a domicilio`));
+    if (s.deliveryCount) {
+      pills.push(pill('ph-coins', `Ventas a domicilio ${fmtMoney(s.deliverySales)}`));
+      pills.push(pill('ph-path', `Envíos incluidos ${fmtMoney(s.deliveryFees)}`));
+    }
+    const cancelledAll = s.cancelledDelivery + s.cancelledOther;
+    if (cancelledAll) pills.push(pill('ph-prohibit', noSuma(cancelledAll)));
+  }
+  if (s.capped) pills.push(pill('ph-warning', `Se muestran los ${ORDERS_API_LIMIT} más recientes: acota las fechas para ver el total completo`, 'is-warn'));
+  holder.innerHTML = pills.join('');
+}
+
 function fallbackOrderPaymentOptions() {
   const core = [
     { id: 'cash', label: 'Efectivo', icon: 'ph-money', type: 'core', active: true },
@@ -5607,11 +5805,13 @@ async function syncOrdersPaymentFilter(forceRefresh = false) {
 
 async function loadOrders() {
   syncOrdersFiltersUI();
+  renderOrdersDeliveryChips();
   await Promise.all([syncOrdersBranchFilter(), syncOrdersPaymentFilter()]);
   const params = new URLSearchParams();
   if (orderStatusFilter) params.set('status', orderStatusFilter);
   if (orderBranchFilter) params.set('branchId', orderBranchFilter);
   if (orderPaymentMethods.length) params.set('paymentMethods', orderPaymentMethods.join(','));
+  if (orderDeliveryMode) params.set('deliveryMode', orderDeliveryMode);
   if (orderScheduledOnly) params.set('scheduled', 'upcoming');
   if (!orderScheduledOnly && orderTodayOnly) params.set('todayOnly', '1');
   if (!orderScheduledOnly && !orderTodayOnly && orderDateStart) params.set('startDate', orderDateStart);
@@ -5620,6 +5820,7 @@ async function loadOrders() {
   const orders = await api(`/api/orders${params.toString() ? `?${params.toString()}` : ''}`);
   LAST_ORDERS = orders;
   updateOrdersPaymentSummary(orders);
+  updateOrdersDeliverySummary(orders);
 
   const totalPages = Math.max(1, Math.ceil(orders.length / ORDER_PAGE_SIZE));
   if (orderPage > totalPages) orderPage = totalPages;
@@ -5829,6 +6030,7 @@ function formatExportRows(orders) {
       ubicacion: o.customer_location_text || '',
       motivo_cancelacion: o.cancel_note || '',
       metodo_pago: orderPaymentLabel(o.payment_method, o.payment_breakdown),
+      envio: isDeliveryOrder(o) ? Number(o.delivery_fee || 0) : 0,
       total: Number(o.total || 0),
       estatus: o.status,
       fecha: o.scheduled_for_label ? `Programado: ${o.scheduled_for_label} (capturado: ${o.created_at || ''})` : (o.created_at || ''),
@@ -5849,6 +6051,7 @@ function exportOrdersExcel() {
     Ubicacion: r.ubicacion,
     MotivoCancelacion: r.motivo_cancelacion,
     MetodoPago: r.metodo_pago,
+    Envio: r.envio,
     Total: r.total,
     Estatus: r.estatus,
     Fecha: r.fecha,
@@ -5873,9 +6076,14 @@ function exportOrdersPdf() {
   const metaParts = [
     `Generado: ${fmtBusinessDateTime()}`,
     `Medios de pago: ${activePayLabels.length ? activePayLabels.join(', ') : 'Todos'}`,
+    `Entrega: ${orderDeliveryModeLabel()}`,
     `Pedidos: ${LAST_ORDERS.length}`,
     `Total: ${fmtMoney(totalSum)}`,
   ];
+  if (orderDeliveryMode === 'delivery') {
+    const stats = ordersDeliveryStats(LAST_ORDERS);
+    metaParts.push(`Envíos incluidos: ${fmtMoney(stats.deliveryFees)}`);
+  }
   doc.setFontSize(14);
   doc.text(`Pedidos - ${ME?.tenant?.businessName || 'Negocio'}`, 14, 14);
   doc.setFontSize(9.5);
@@ -5989,6 +6197,17 @@ $('#ordersPaymentChips')?.addEventListener('click', (event) => {
   loadOrders();
 });
 
+$('#ordersDeliveryChips')?.addEventListener('click', (event) => {
+  const btn = event.target.closest('button[data-delivery-mode]');
+  if (!btn) return;
+  const mode = String(btn.dataset.deliveryMode || '');
+  if (mode === orderDeliveryMode) return;
+  orderDeliveryMode = mode;
+  orderPage = 1;
+  renderOrdersDeliveryChips();
+  loadOrders();
+});
+
 $('#ordersPaymentClear')?.addEventListener('click', () => {
   if (!orderPaymentMethods.length) return;
   orderPaymentMethods = [];
@@ -6000,6 +6219,7 @@ $('#ordersPaymentClear')?.addEventListener('click', () => {
 $('#ordersClearDate')?.addEventListener('click', () => {
   orderBranchFilter = '';
   orderPaymentMethods = [];
+  orderDeliveryMode = '';
   orderTodayOnly = false;
   orderDateStart = '';
   orderDateEnd = '';
@@ -10360,26 +10580,45 @@ $('#posCancelSaleCancel')?.addEventListener('click', () => {
   $('#posCancelSaleModal').classList.remove('show');
 });
 
+const POS_MOVEMENT_PROCESSING = {
+  expense: { title: 'Procesando gasto…', text: 'Estamos guardando tu gasto. No cierres esta ventana ni vuelvas a presionar el botón.', what: 'el gasto', done: 'Gasto registrado' },
+  withdrawal: { title: 'Procesando retiro…', text: 'Estamos guardando tu retiro. No cierres esta ventana ni vuelvas a presionar el botón.', what: 'el retiro', done: 'Retiro registrado' },
+  income: { title: 'Procesando ingreso…', text: 'Estamos guardando tu ingreso. No cierres esta ventana ni vuelvas a presionar el botón.', what: 'el ingreso', done: 'Ingreso registrado' },
+};
+
 $('#posMovementFormModal')?.addEventListener('submit', async (e) => {
   e.preventDefault();
+  const kind = $('#posMovementKindModal').value;
+  const copy = POS_MOVEMENT_PROCESSING[kind] || POS_MOVEMENT_PROCESSING.expense;
+  const payload = {
+    kind,
+    amount: Number($('#posMovementAmountModal').value || 0),
+    note: $('#posMovementNoteModal').value,
+    categoryId: kind === 'expense' ? Number($('#posMovementCategoryModal').value) : null,
+    employeeId: $('#posMovementEmployeeWrap').hidden ? null : Number($('#posMovementEmployeeModal').value) || null,
+  };
+  let result;
   try {
-    await api('/api/pos/movements', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        kind: $('#posMovementKindModal').value,
-        amount: Number($('#posMovementAmountModal').value || 0),
-        note: $('#posMovementNoteModal').value,
-        categoryId: $('#posMovementKindModal').value === 'expense' ? Number($('#posMovementCategoryModal').value) : null,
-        employeeId: $('#posMovementEmployeeWrap').hidden ? null : Number($('#posMovementEmployeeModal').value) || null,
+    result = await submitMoneyOnce({
+      slot: 'pos-movement',
+      payload,
+      title: copy.title,
+      text: copy.text,
+      slowText: `Está tardando más de lo normal. Espera un poco: aunque la conexión esté lenta, ${copy.what} no se duplicará.`,
+      buttons: [e.submitter, e.currentTarget.querySelector('[type="submit"]')],
+      send: ({ requestId, signal }) => api('/api/pos/movements', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal, body: JSON.stringify({ ...payload, requestId }),
       }),
     });
-    toast('Movimiento registrado');
-    $('#posMovementModal').classList.remove('show');
-    await loadPos();
   } catch (err) {
-    toast(err.message, true);
+    toast(moneySubmitErrorMessage(err, 'No se pudo registrar el movimiento', copy.what), true);
+    return;
   }
+  if (!result) return; // ya hay un movimiento guardándose: se ignora el clic repetido
+  toast(result.duplicate ? 'Este movimiento ya estaba registrado; no se duplicó' : copy.done);
+  $('#posMovementModal').classList.remove('show');
+  // El movimiento ya quedó guardado: si falla el refresco no se debe invitar a registrarlo otra vez.
+  try { await loadPos(); } catch { toast('Movimiento guardado, pero no se pudo actualizar la caja. Recarga la página.', true); }
 });
 
 /* Cierre de caja en dos pasos: el formulario valida y abre una confirmación con

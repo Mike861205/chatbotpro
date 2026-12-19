@@ -24,6 +24,8 @@ function posMock({ employees, category = { id: 5, name: 'NOMINA' } }) {
       if (sql.includes('FROM {s}.pos_sessions')) return { id: 11, opening_amount: 100, branch_id: 7, branch_name: 'Centro' };
       if (sql.includes('FROM {s}.expense_categories')) return category;
       if (sql.includes('INSERT INTO {s}.pos_cash_movements')) { inserted.push(params); return { id: 99 }; }
+      // Búsquedas anti-duplicado (por clave y por ventana de segundos): no hay un movimiento previo.
+      if (sql.includes('FROM {s}.pos_cash_movements')) return undefined;
       return {};
     },
     async all(sql) { return sql.includes('FROM {s}.employees') ? employees : []; },

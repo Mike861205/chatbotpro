@@ -290,30 +290,67 @@ test('borrar un gasto POS conserva auditoría y ajusta la caja cerrada vinculada
   assert.deepEqual(Array.from(statements.at(-1).params), [3, 100]);
 });
 
-test('el cajero registra gastos en su sucursal con categoría activa', async () => {
-  let inserted = false;
-  const req = {
-    user: cashier,
-    body: { branchId: 7, expenseDate: '2026-10-07', categoryId: 3, concept: 'Renta', amount: 100, notes: 'Caja' },
-    tdb: { async get(sql, params) {
+// tdb simulado del alta de gastos: lecturas previas + transacción con candado, búsqueda de duplicado e INSERT.
+function expenseCreateDb({ sameKey = null, recent = null } = {}) {
+  const log = { locks: [], inserts: [], lookups: [] };
+  return { log, tdb: {
+    async get(sql, params) {
       if (sql.includes('FROM {s}.expense_categories')) {
         assert.deepEqual(Array.from(params), [3]);
         return { id: 3, name: 'Renta fija' };
       }
-      if (sql.includes('FROM {s}.branches')) {
-        assert.deepEqual(Array.from(params), [7]);
-        return { id: 7, name: 'Auroras' };
-      }
-      inserted = true;
-      assert.match(sql, /INSERT INTO \{s\}\.business_expenses/);
-      assert.deepEqual(Array.from(params), [7, 'Auroras', '2026-10-07', 'Renta', 100, 'Caja', 'caja7', 3, 'Renta fija']);
-      return { id: 21 };
-    } },
-  };
+      assert.match(sql, /FROM \{s\}\.branches/);
+      assert.deepEqual(Array.from(params), [7]);
+      return { id: 7, name: 'Auroras' };
+    },
+    async tx(callback) {
+      return callback({
+        schema: 't_demo',
+        async run(sql, params) { log.locks.push({ sql, params: Array.from(params) }); return { rowCount: 1 }; },
+        async get(sql, params) {
+          if (sql.includes('request_id=$1')) { log.lookups.push('key'); return sameKey; }
+          if (sql.includes('created_at >')) { log.lookups.push('window'); return recent; }
+          assert.match(sql, /INSERT INTO \{s\}\.business_expenses/);
+          log.inserts.push(Array.from(params));
+          return { id: 21 };
+        },
+      });
+    },
+  } };
+}
+
+test('el cajero registra gastos en su sucursal con categoría activa', async () => {
+  const { tdb, log } = expenseCreateDb();
+  const req = { user: cashier, body: { branchId: 7, expenseDate: '2026-10-07', categoryId: 3, concept: 'Renta', amount: 100, notes: 'Caja' }, tdb };
   const res = response();
   await handle('POST', '/expenses', req, res);
-  assert.equal(inserted, true);
+  assert.equal(log.inserts.length, 1);
+  assert.deepEqual(log.inserts[0], [7, 'Auroras', '2026-10-07', 'Renta', 100, 'Caja', 'caja7', 3, 'Renta fija', null]);
   assert.equal(res.body.id, 21);
+  assert.equal(res.body.duplicate, false);
+  assert.match(log.locks[0].sql, /pg_advisory_xact_lock/);
+  assert.equal(log.locks[0].params[0], 'expense|t_demo|caja7|7|2026-10-07|3|100|renta');
+});
+
+test('un gasto reenviado con la misma clave devuelve el original y no inserta otro', async () => {
+  const { tdb, log } = expenseCreateDb({ sameKey: { id: 21 } });
+  const req = { user: cashier, body: { branchId: 7, expenseDate: '2026-10-07', categoryId: 3, concept: 'Renta', amount: 100, requestId: '0f8fad5b-d9cb-469f-a165-70867728950e' }, tdb };
+  const res = response();
+  await handle('POST', '/expenses', req, res);
+  assert.equal(res.code, 200);
+  assert.deepEqual({ ...res.body }, { ok: true, id: 21, duplicate: true });
+  assert.equal(log.inserts.length, 0);
+});
+
+test('un gasto idéntico hecho segundos antes se rechaza con 409 y un mensaje claro', async () => {
+  const { tdb, log } = expenseCreateDb({ recent: { id: 20, age: '4.2' } });
+  const req = { user: cashier, body: { branchId: 7, expenseDate: '2026-10-07', categoryId: 3, concept: 'Renta', amount: 100 }, tdb };
+  const res = response();
+  await handle('POST', '/expenses', req, res);
+  assert.equal(res.code, 409);
+  assert.match(res.body.error, /Ya registraste este gasto idéntico hace 4 segundos/);
+  assert.equal(res.body.duplicate, true);
+  assert.equal(log.inserts.length, 0);
 });
 
 test('no se puede registrar un gasto sin categoría activa', async () => {

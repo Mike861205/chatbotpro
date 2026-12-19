@@ -2360,6 +2360,7 @@ body.cashier-mode #view-clientes,
 body.cashier-mode #view-kds,
 body.cashier-mode #view-ventas:not([data-cashier-granted]),
 body.cashier-mode #view-ventas-hora,
+body.cashier-mode #view-canales-venta,
 body.cashier-mode #view-productos,
 body.cashier-mode #view-costos,
 body.cashier-mode #view-inventarios,
@@ -2937,6 +2938,11 @@ select.status-sel {
   background: var(--primary-soft);
   color: var(--primary-600);
   border-color: var(--primary-glow);
+}
+.orders-payment-summary.is-warn {
+  background: #fff7ed;
+  color: #9a3412;
+  border-color: #fed7aa;
 }
 .orders-payment-chips {
   display: flex;
@@ -8110,6 +8116,17 @@ select.status-sel {
   backdrop-filter: blur(7px); z-index: 1400; align-items: center; justify-content: center; padding: 20px;
 }
 .modal-bg.show { display: flex; animation: fadeIn 0.2s; }
+
+/* Procesando: cubre toda la pantalla (incluye modales abiertos) y no se puede cerrar a mano. */
+.processing-bg { z-index: 2400; background: rgba(15,18,32,0.62); }
+.modal.processing-modal { max-width: 400px; text-align: center; padding: 30px 28px 26px; }
+.modal.processing-modal h3 { margin: 18px 0 6px; font-size: 20px; color: var(--ink); justify-content: center; text-align: center; }
+.modal.processing-modal p { margin: 0; color: var(--ink-2, #64748b); font-size: 14px; font-weight: 600; line-height: 1.5; }
+.processing-spinner { width: 54px; height: 54px; margin: 0 auto; border-radius: 50%; border: 5px solid var(--line); border-top-color: var(--primary); animation: spin 0.8s linear infinite; }
+.modal.processing-modal .processing-slow { margin-top: 14px; padding: 10px 12px; border-radius: 12px; background: #fff7ed; color: #9a3412; font-size: 13px; }
+.modal.processing-modal .processing-slow[hidden] { display: none; }
+.processing-slow i { margin-right: 4px; vertical-align: -2px; }
+@media (prefers-reduced-motion: reduce) { .processing-spinner { animation-duration: 2.4s; } }
 
 /* Recorrido comercial: demo -> prueba real -> suscripción */
 .journey-modal-bg { z-index: 1950; padding: 22px; background: rgba(10,18,38,.72); backdrop-filter: blur(8px); }

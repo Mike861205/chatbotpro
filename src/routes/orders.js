@@ -49,6 +49,16 @@ function parsePaymentMethodsFilter(rawQuery = {}) {
   return out;
 }
 
+// Un pedido es "a domicilio" si el modo de recepción configurado es de reparto o si el pedido
+// se capturó con delivery = 'domicilio' (pedidos viejos y de caja). Misma regla que usa la tabla.
+const DELIVERY_ORDER_SQL = "(COALESCE(receiving_mode_behavior, '') = 'delivery' OR COALESCE(delivery, '') = 'domicilio')";
+
+// '' = todos · 'delivery' = sólo domicilio · 'pickup' = todo lo que NO es domicilio (recoger / comer en sucursal).
+function parseDeliveryModeFilter(rawQuery = {}) {
+  const clean = String(rawQuery.deliveryMode ?? '').trim().toLowerCase();
+  return clean === 'delivery' || clean === 'pickup' ? clean : '';
+}
+
 function expandPaymentMethodsForSql(methods) {
   const expanded = new Set(methods);
   if (expanded.has('mixed')) expanded.add('multiple');
@@ -251,6 +261,10 @@ router.get('/', async (req, res, next) => {
       }
     }
 
+    const deliveryMode = parseDeliveryModeFilter(req.query);
+    if (deliveryMode === 'delivery') where.push(DELIVERY_ORDER_SQL);
+    else if (deliveryMode === 'pickup') where.push(`NOT ${DELIVERY_ORDER_SQL}`);
+
     if (req.user?.role !== 'cashier') {
       const branchFilter = String(branchId || '').trim();
       if (branchFilter === 'none') {
@@ -451,6 +465,8 @@ router.get('/:id/comanda-areas', async (req, res, next) => {
 });
 
 router.parsePaymentMethodsFilter = parsePaymentMethodsFilter;
+router.parseDeliveryModeFilter = parseDeliveryModeFilter;
+router.DELIVERY_ORDER_SQL = DELIVERY_ORDER_SQL;
 router.expandPaymentMethodsForSql = expandPaymentMethodsForSql;
 router.buildOrderPaymentMethodOptions = buildOrderPaymentMethodOptions;
 

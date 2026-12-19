@@ -12,6 +12,7 @@ const {
 const { getSetting } = require('../db');
 const { isPayrollCategoryName, listAdvanceEmployees, resolveAdvanceEmployee, advanceConcept, recordAdvance, releaseAdvance } = require('../utils/payrollAdvances');
 const { createRateLimiter } = require('../middleware/security');
+const { DUPLICATE_WINDOW_SECONDS, cleanRequestId, lockSubmission, duplicateMessage } = require('../utils/submissionGuard');
 
 const router = express.Router();
 const expenseDeleteLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 12, message: 'Demasiados intentos. Espera unos minutos.' });
@@ -677,25 +678,44 @@ router.post('/expenses', requireModules('gastos'), async (req, res, next) => {
       employee = resolved.employee;
     }
     const expenseConcept = employee ? advanceConcept(employee, concept, 120) : concept;
+    const requestId = cleanRequestId(req.body?.requestId);
     const insertExpense = (t) => t.get(
       `INSERT INTO {s}.business_expenses
-       (branch_id, branch_name, expense_date, concept, amount, notes, created_by, category_id, category_name)
-       VALUES ($1, $2, $3::date, $4, $5, $6, $7, $8, $9)
+       (branch_id, branch_name, expense_date, concept, amount, notes, created_by, category_id, category_name, request_id)
+       VALUES ($1, $2, $3::date, $4, $5, $6, $7, $8, $9, $10)
        RETURNING id`,
-      [branchId, branchName, expenseDate, expenseConcept, money(amount), notes, req.user.username, categoryId, categoryRow.name]
+      [branchId, branchName, expenseDate, expenseConcept, money(amount), notes, req.user.username, categoryId, categoryRow.name, requestId]
     );
+    // Todo el alta ocurre en una transacción con candado por huella: dos envíos idénticos
+    // simultáneos (doble clic, red lenta) se serializan y el segundo no inserta.
     // Con empleado, el gasto y su adelanto de nómina se guardan juntos.
-    const row = employee
-      ? await req.tdb.tx(async (tx) => {
-        const created = await insertExpense(tx);
+    const outcome = await req.tdb.tx(async (tx) => {
+      await lockSubmission(tx, ['expense', tx.schema, req.user.username, branchId || 0, expenseDate, categoryId, money(amount), expenseConcept.toLowerCase()]);
+      if (requestId) {
+        const same = await tx.get('SELECT id FROM {s}.business_expenses WHERE request_id=$1', [requestId]);
+        if (same) return { id: Number(same.id), duplicate: true };
+      }
+      const recent = await tx.get(
+        `SELECT id, EXTRACT(EPOCH FROM (now() - created_at)) AS age
+           FROM {s}.business_expenses
+          WHERE created_by=$1 AND COALESCE(branch_id,0)=$2 AND expense_date=$3::date AND category_id=$4
+            AND amount=$5 AND lower(concept)=lower($6)
+            AND created_at > now() - ($7 * interval '1 second')
+          ORDER BY id DESC LIMIT 1`,
+        [req.user.username, branchId || 0, expenseDate, categoryId, money(amount), expenseConcept, DUPLICATE_WINDOW_SECONDS]
+      );
+      if (recent) return { blocked: true, age: Number(recent.age) };
+      const created = await insertExpense(tx);
+      if (employee) {
         await recordAdvance(tx, {
           employee, amount, date: expenseDate, timezone: req.timezone, branchId, branchName,
           source: 'manual', sourceId: Number(created.id), note: notes, createdBy: req.user.username,
         });
-        return created;
-      })
-      : await insertExpense(req.tdb);
-    res.json({ ok: true, id: Number(row.id) });
+      }
+      return { id: Number(created.id), duplicate: false };
+    });
+    if (outcome.blocked) return res.status(409).json({ error: duplicateMessage('este gasto', outcome.age), duplicate: true });
+    res.json({ ok: true, id: outcome.id, duplicate: outcome.duplicate });
   } catch (error) {
     next(error);
   }

@@ -35,6 +35,12 @@ async function ensureCostingSchema(t) {
     ALTER TABLE {s}.business_expenses ADD COLUMN IF NOT EXISTS category_name TEXT NOT NULL DEFAULT '';
     ALTER TABLE {s}.pos_cash_movements ADD COLUMN IF NOT EXISTS category_id INTEGER;
     ALTER TABLE {s}.pos_cash_movements ADD COLUMN IF NOT EXISTS category_name TEXT NOT NULL DEFAULT '';
+    ALTER TABLE {s}.business_expenses ADD COLUMN IF NOT EXISTS request_id TEXT;
+    ALTER TABLE {s}.pos_cash_movements ADD COLUMN IF NOT EXISTS request_id TEXT;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_business_expenses_request_id ON {s}.business_expenses(request_id) WHERE request_id IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_pos_cash_movements_request_id ON {s}.pos_cash_movements(request_id) WHERE request_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_business_expenses_created ON {s}.business_expenses(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_pos_cash_movements_session ON {s}.pos_cash_movements(session_id, id DESC);
     CREATE TABLE IF NOT EXISTS {s}.deleted_expenses (
       id BIGSERIAL PRIMARY KEY,
       source TEXT NOT NULL,

@@ -11,11 +11,12 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/fill/style.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/duotone/style.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="/static/css/styles.css?v=20261218-purchase-orders1-pos-exit1" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261218-purchase-orders1-pos-exit1-deliv1-proc2" />
   <link rel="stylesheet" href="/static/css/sar.css?v=20260929-tabs-1" />
   <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261217-employee-attendance" />
   <link rel="stylesheet" href="/static/css/cash-semaphore.css?v=20261217-semaforo1" />
   <link rel="stylesheet" href="/static/css/hourly-sales.css?v=20261218-ventas-hora1" />
+  <link rel="stylesheet" href="/static/css/channel-mix.css?v=20261218-canales1" />
   <link rel="stylesheet" href="/static/css/cost-history.css?v=20261218-costhist1" />
   <link rel="stylesheet" href="/static/css/cuts-kardex.css?v=20261218-cortes-kardex2" />
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
@@ -57,6 +58,7 @@
         <a href="#ventas" data-view="ventas" data-color="blue"><span class="nav-ic"><i class="ph-duotone ph-chart-line-up"></i></span><span>Ventas</span></a>
         <a href="#ventas-productos" data-view="ventas-productos" data-color="violet"><span class="nav-ic"><i class="ph-duotone ph-chart-bar"></i></span><span>Ventas por producto</span></a>
         <a href="#ventas-hora" data-view="ventas-hora" data-color="amber"><span class="nav-ic"><i class="ph-duotone ph-clock-countdown"></i></span><span>Ventas por hora</span></a>
+        <a href="#canales-venta" data-view="canales-venta" data-color="blue"><span class="nav-ic"><i class="ph-duotone ph-chart-donut"></i></span><span>Canales de venta</span></a>
         <a href="#plataformas" data-view="plataformas" data-color="emerald"><span class="nav-ic"><i class="ph-duotone ph-moped"></i></span><span>Plataformas</span></a>
         <a href="#sar" data-view="sar" data-honduras-only="true" data-owner-only data-color="emerald" hidden><span class="nav-ic"><i class="ph-duotone ph-receipt"></i></span><span>Facturación Honduras</span></a>
         <a href="#facturacion" data-view="facturacion" data-mexico-only="true" data-color="emerald"><span class="nav-ic"><i class="ph-duotone ph-file-text"></i></span><span>Facturación MX</span></a>
@@ -321,6 +323,17 @@
               </div>
               <button class="btn btn-ghost" id="ordersApplyDate"><i class="ph-bold ph-funnel"></i> Aplicar fechas</button>
               <button class="btn btn-ghost" id="ordersClearDate"><i class="ph-bold ph-x-circle"></i> Limpiar</button>
+            </div>
+            <div class="orders-payment-filter orders-delivery-filter" id="ordersDeliveryFilterBar">
+              <div class="orders-payment-head">
+                <div class="orders-payment-title">
+                  <i class="ph-bold ph-moped"></i>
+                  <span>Tipo de entrega</span>
+                  <small>Elige Domicilio para ver cuántos son y cuánto suman</small>
+                </div>
+                <div class="orders-payment-meta" id="ordersDeliverySummary"></div>
+              </div>
+              <div class="orders-payment-chips" id="ordersDeliveryChips" role="group" aria-label="Filtrar pedidos por tipo de entrega"></div>
             </div>
             <div class="orders-payment-filter" id="ordersPaymentFilterBar">
               <div class="orders-payment-head">
@@ -801,6 +814,181 @@
                 <tbody id="vhTbody"></tbody>
                 <tfoot id="vhTfoot"></tfoot>
               </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ──────── Canales de venta ──────── -->
+      <section class="section" id="view-canales-venta">
+        <div class="cv-hero">
+          <div>
+            <span class="cv-kicker"><i class="ph-bold ph-chart-donut"></i> Dónde se concentra tu venta</span>
+            <h2>Canales de venta</h2>
+            <p>Compara lo que vendes en <b>local</b> (efectivo, terminal y transferencia sin entrega), por <b>domicilio</b> y por <b>plataformas</b>. Mide porcentajes, tickets, margen y qué canal domina en cada sucursal. Las cifras cuadran con el reporte de Ventas.</p>
+          </div>
+          <div class="cv-hero-actions">
+            <button type="button" class="btn btn-primary" id="cvRefreshBtn"><i class="ph-bold ph-arrows-clockwise"></i> Actualizar</button>
+            <button type="button" class="btn cv-btn-light" id="cvExcelBtn" disabled><i class="ph-bold ph-file-xls"></i> Excel</button>
+            <button type="button" class="btn cv-btn-light" id="cvPrintBtn" disabled><i class="ph-bold ph-printer"></i> Imprimir</button>
+          </div>
+        </div>
+
+        <div class="card cv-toolbar">
+          <div class="cv-toolbar-row">
+            <div class="cv-group">
+              <small>Periodo</small>
+              <div class="segmented" id="cvPeriodFilter" aria-label="Periodo de canales de venta">
+                <button type="button" data-cv-period="today">Hoy</button>
+                <button type="button" data-cv-period="yesterday">Ayer</button>
+                <button type="button" data-cv-period="7d">7 días</button>
+                <button type="button" class="on" data-cv-period="30d">30 días</button>
+                <button type="button" data-cv-period="month">Mes</button>
+                <button type="button" data-cv-period="custom">Rango</button>
+              </div>
+            </div>
+            <div class="cv-custom-dates" id="cvCustomDates" hidden>
+              <div class="field"><label for="cvStartDate">Desde</label><input type="date" id="cvStartDate" /></div>
+              <div class="field"><label for="cvEndDate">Hasta</label><input type="date" id="cvEndDate" /></div>
+              <button type="button" class="btn btn-primary" id="cvApplyRangeBtn"><i class="ph-bold ph-funnel"></i> Aplicar</button>
+            </div>
+            <div class="field cv-filter-field">
+              <label for="cvBranchFilter">Sucursal</label>
+              <select id="cvBranchFilter"><option value="all">Todas las sucursales (General)</option></select>
+            </div>
+            <label class="cv-switch" title="Compara con el mismo día de la semana pasada (un solo día) o con el tramo anterior de igual duración">
+              <input type="checkbox" id="cvCompareToggle" checked /> Comparar con el periodo anterior
+            </label>
+          </div>
+          <div class="cv-toolbar-foot">
+            <span class="cv-scope-chip" id="cvScopeChip"><i class="ph-bold ph-storefront"></i> Cargando…</span>
+            <div class="cv-legend" id="cvLegend"></div>
+          </div>
+        </div>
+
+        <div class="card cv-empty" id="cvEmpty" hidden>
+          <i class="ph-duotone ph-chart-donut"></i>
+          <b>Sin ventas en este periodo</b>
+          <span id="cvEmptyText"></span>
+        </div>
+
+        <div id="cvContent">
+          <div class="cv-kpis" id="cvKpis"></div>
+
+          <div class="cv-main">
+            <div class="card cv-section-card">
+              <div class="cv-card-head">
+                <div>
+                  <h3><i class="ph-bold ph-chart-pie-slice"></i> Mezcla de ventas</h3>
+                  <span>Cuánto aporta cada canal al total vendido</span>
+                </div>
+              </div>
+              <div class="cv-donut-wrap"><canvas id="cvDonut" aria-label="Mezcla de ventas por canal"></canvas></div>
+              <div class="cv-mix-list" id="cvMixList"></div>
+            </div>
+            <div class="card cv-section-card">
+              <div class="cv-card-head">
+                <div>
+                  <h3><i class="ph-bold ph-chart-bar"></i> Evolución por día</h3>
+                  <span id="cvDailySub">Ventas diarias apiladas por canal</span>
+                </div>
+                <div class="segmented" id="cvDailyMode" aria-label="Escala de la gráfica diaria">
+                  <button type="button" class="on" data-cv-daily="amount">Monto</button>
+                  <button type="button" data-cv-daily="percent">% de mezcla</button>
+                </div>
+              </div>
+              <div class="cv-chart-wrap"><canvas id="cvDaily" aria-label="Ventas diarias por canal"></canvas></div>
+            </div>
+          </div>
+
+          <div class="card cv-section-card" id="cvBranchCard" hidden>
+            <div class="cv-card-head">
+              <div>
+                <h3><i class="ph-bold ph-buildings"></i> Dónde se concentra por sucursal</h3>
+                <span>Cuánto vende cada sucursal en local, a domicilio y por plataformas</span>
+              </div>
+              <div class="segmented" id="cvBranchMode" aria-label="Escala de la gráfica por sucursal">
+                <button type="button" class="on" data-cv-branch-mode="amount">Monto</button>
+                <button type="button" data-cv-branch-mode="percent">% de la sucursal</button>
+              </div>
+            </div>
+            <div class="cv-branch-chart" id="cvBranchChartWrap"><canvas id="cvBranchChart" aria-label="Ventas por sucursal y canal"></canvas></div>
+            <div class="table-wrap">
+              <table class="cv-table cv-branch-table">
+                <thead>
+                  <tr>
+                    <th>Sucursal</th>
+                    <th class="num">Ventas</th>
+                    <th class="num"><i class="cv-dot local"></i> Local</th>
+                    <th class="num"><i class="cv-dot delivery"></i> Domicilio</th>
+                    <th class="num"><i class="cv-dot platform"></i> Plataformas</th>
+                    <th>Mezcla</th>
+                    <th>Canal fuerte</th>
+                    <th class="num">Ticket prom.</th>
+                    <th class="num">Margen</th>
+                  </tr>
+                </thead>
+                <tbody id="cvBranchBody"></tbody>
+                <tfoot id="cvBranchFoot"></tfoot>
+              </table>
+            </div>
+          </div>
+
+          <div class="card cv-section-card">
+            <div class="cv-card-head">
+              <div>
+                <h3><i class="ph-bold ph-scales"></i> Estado de resultados por canal</h3>
+                <span>Ventas, costo de ventas con receta vigente y utilidad bruta. No incluye comisiones de plataforma ni gastos de reparto</span>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="cv-table">
+                <thead>
+                  <tr>
+                    <th>Canal</th>
+                    <th class="num">Tickets</th>
+                    <th class="num">Ventas</th>
+                    <th class="num">% de ventas</th>
+                    <th class="num">Ticket prom.</th>
+                    <th class="num">Costo de ventas</th>
+                    <th class="num">Utilidad bruta</th>
+                    <th class="num">Margen</th>
+                    <th class="num cv-prev-col">Periodo anterior</th>
+                    <th class="num cv-prev-col">Variación</th>
+                  </tr>
+                </thead>
+                <tbody id="cvDetailBody"></tbody>
+                <tfoot id="cvDetailFoot"></tfoot>
+              </table>
+            </div>
+            <div class="cv-recon" id="cvRecon"></div>
+          </div>
+
+          <div class="cv-pay" id="cvPay"></div>
+
+          <div class="cv-bottom">
+            <div class="card cv-section-card">
+              <div class="cv-card-head">
+                <div>
+                  <h3><i class="ph-bold ph-lightbulb"></i> Lectura automática</h3>
+                  <span>Hallazgos según tus ventas del periodo</span>
+                </div>
+              </div>
+              <div class="cv-insights" id="cvInsights"></div>
+            </div>
+            <div class="card cv-section-card">
+              <div class="cv-card-head">
+                <div>
+                  <h3><i class="ph-bold ph-list-checks"></i> Cómo se clasifica cada venta</h3>
+                  <span>Cada ticket cuenta en un solo canal, por eso la suma cuadra con el total</span>
+                </div>
+              </div>
+              <ol class="cv-rules">
+                <li><span class="cv-rule-n platform">1</span><div><b>Plataformas</b> — el cliente pagó por Uber Eats, Didi Food, Rappi u otra plataforma (incluye pagos mixtos con una parte de plataforma). El ticket completo cuenta aquí.</div></li>
+                <li><span class="cv-rule-n delivery">2</span><div><b>Domicilio</b> — el pedido lleva entrega a domicilio, sin importar si se paga en efectivo, terminal o transferencia.</div></li>
+                <li><span class="cv-rule-n local">3</span><div><b>Local</b> — todo lo demás: mostrador, comer en sucursal o recoger, pagado en efectivo, terminal, transferencia u otro método.</div></li>
+              </ol>
+              <p class="cv-note">Se consideran ventas cobradas, sin cancelados, por fecha de cobro y en la zona horaria del negocio, igual que el reporte de Ventas. Las ventas a crédito entran cuando se cobran.</p>
             </div>
           </div>
         </div>
@@ -4766,6 +4954,16 @@
     </div>
   </div>
 
+  <!-- ════════ Procesando (bloquea la pantalla mientras se guarda un gasto, retiro o ingreso) ════════ -->
+  <div class="modal-bg processing-bg" id="processingModal" role="alertdialog" aria-modal="true" aria-live="assertive" aria-labelledby="processingTitle" aria-describedby="processingText">
+    <div class="modal processing-modal">
+      <div class="processing-spinner" aria-hidden="true"></div>
+      <h3 id="processingTitle">Procesando gasto…</h3>
+      <p id="processingText">Estamos guardando tu gasto. No cierres esta ventana ni vuelvas a presionar el botón.</p>
+      <p class="processing-slow" id="processingSlow" hidden><i class="ph-bold ph-hourglass-medium"></i> Está tardando más de lo normal. Espera un poco: aunque la conexión esté lenta, el gasto no se duplicará.</p>
+    </div>
+  </div>
+
   <!-- ════════ Modal historial de ventas POS ════════ -->
   <div class="modal-bg" id="posSalesHistoryModal">
     <div class="modal pos-sales-history-modal" style="max-width:1180px">
@@ -5861,7 +6059,7 @@
   <script src="/static/vendor/qz-tray.js?v=2.3.0"></script>
   <script src="/static/js/whatsapp.js?v=20261009-whatsapp-inbox-app"></script>
   <script src="/static/js/whatsapp-bot.js?v=20261101-activity-inbox-1"></script>
-  <script src="/static/js/app.js?v=20261218-purchase-orders1-pos-exit1-adv1"></script>
+  <script src="/static/js/app.js?v=20261218-purchase-orders1-pos-exit1-adv1-deliv1-proc1"></script>
   <script src="/static/js/insumos.js?v=20261216-rb-ai"></script>
   <script src="/static/js/recipe-bulk.js?v=20261216-rb-resale2"></script>
   <script src="/static/js/sales-products.js?v=20261218-livecost"></script>
@@ -5870,6 +6068,7 @@
   <script src="/static/js/sar.js?v=20260929-tabs-1"></script>
   <script src="/static/js/checador.js?v=20261217-punch-history"></script>
   <script src="/static/js/hourly-sales.js?v=20261218-ventas-hora1"></script>
+  <script src="/static/js/channel-mix.js?v=20261218-canales1"></script>
   <script src="/static/js/cash-semaphore.js?v=20261217-semaforo1"></script>
   <script src="/static/js/cashier-nudges.js?v=20261217-semaforo1"></script>
 </body>
