@@ -2007,15 +2007,26 @@ router.post('/tenants/:id/stamps', requireSuperAdmin, async (req, res, next) => 
     const tenant = await getTenantById(Number(req.params.id));
     if (!tenant) return res.status(404).json({ error: 'Tenant no encontrado' });
     if (!isMexicoIdentity(tenant) && tenant.slug !== config.DEMO_TENANT_SLUG) return res.status(403).json({ error: 'Los timbres sólo aplican a tenants de México' });
-    if (!Number(tenant.invoicing_enabled)) return res.status(409).json({ error: 'Activa primero la facturación del tenant' });
     const quantity = Number(req.body?.quantity || 0);
     if (!Number.isInteger(quantity) || quantity === 0 || Math.abs(quantity) > 1000000) {
       return res.status(400).json({ error: 'Indica una cantidad entera distinta de cero' });
     }
+    // Agregar exige la facturación activa; quitar (corregir una recarga por error) se permite siempre
+    // y deja el motivo en la bitácora.
+    if (quantity > 0 && !Number(tenant.invoicing_enabled)) return res.status(409).json({ error: 'Activa primero la facturación del tenant' });
+    if (quantity < 0 && String(req.body?.note || '').trim().length < 3) return res.status(400).json({ error: 'Indica el motivo para quitar timbres' });
     const tenantDb = tdb(tenant.slug);
     const result = await tenantDb.tx(async (tx) => {
       const wallet = await tx.get('SELECT * FROM {s}.stamp_wallet WHERE id=1 FOR UPDATE');
       const nextBalance = Number(wallet.balance || 0) + quantity;
+      if (quantity < 0) {
+        if (Number(wallet.unlimited)) throw Object.assign(new Error('Este tenant tiene timbres ilimitados; no hay saldo que quitar'), { status: 409 });
+        const reserved = Number(wallet.reserved || 0);
+        const available = Math.max(0, Number(wallet.balance || 0) - reserved);
+        if (-quantity > available) {
+          throw Object.assign(new Error(`Sólo hay ${available} timbres disponibles para quitar${reserved ? ` (${reserved} están reservados por CFDI en proceso)` : ''}`), { status: 409 });
+        }
+      }
       if (nextBalance < Number(wallet.reserved || 0)) throw Object.assign(new Error('El saldo no puede quedar por debajo de los timbres reservados'), { status: 409 });
       const updated = await tx.get(
         'UPDATE {s}.stamp_wallet SET unlimited=0,balance=$1,updated_at=now() WHERE id=1 RETURNING *',

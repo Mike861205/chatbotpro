@@ -20,6 +20,7 @@ let SA_ACTIVATE_TENANT_ID = null;
 let SA_ACTIVATE_MODE = 'account';
 let SA_STAMP_TENANT_ID = null;
 let SA_STAMP_DATA = null;
+let SA_STAMP_MODE = 'add'; // 'add' suma timbres; 'remove' los quita (corrección de una recarga por error)
 let SA_DEPLOY_POLL_TIMER = null;
 let SA_DELETE_TARGET = null;
 let SA_OPERATION_RESET = null;
@@ -585,12 +586,13 @@ function renderTenantTable() {
 async function manageTenantStamps(tenantId) {
   SA_STAMP_TENANT_ID = tenantId;
   SA_STAMP_DATA = await api(`/api/superadmin/tenants/${tenantId}/stamps`);
+  setStampMode('add');
   renderStampControl();
   $('#saStampModal')?.classList.add('show');
 }
 
 const SA_STAMP_MOVEMENT_LABELS = {
-  courtesy_grant: 'Cortesía inicial', trial_grant: 'Bono inicial', courtesy_policy_adjustment: 'Ajuste de cortesía', credit: 'Recarga', adjustment: 'Ajuste', consumed: 'CFDI timbrado',
+  courtesy_grant: 'Cortesía inicial', trial_grant: 'Bono inicial', subscription_bonus: 'Bono de plan', courtesy_policy_adjustment: 'Ajuste de cortesía', credit: 'Recarga', adjustment: 'Ajuste', consumed: 'CFDI timbrado',
   reserved: 'Reserva', released: 'Reserva liberada', invoicing_enabled: 'Activación', invoicing_disabled: 'Desactivación', environment_changed: 'Cambio de ambiente',
 };
 
@@ -629,17 +631,78 @@ function renderStampControl() {
       ? '<i class="ph-bold ph-pause-circle"></i> Desactivar facturación'
       : `<i class="ph-bold ph-power"></i> ${active ? 'Aplicar cortesía de 2' : 'Activar facturación'}`;
   }
-  const submit = $('#saStampSubmit');
-  if (submit) submit.disabled = !active || pendingTrial;
+  syncStampForm();
   $('#saStampEmitters').innerHTML = (data.emitters || []).length
     ? data.emitters.map((emitter) => `<div class="sa-stamp-emitter"><div><b>${esc(emitter.label || 'Emisor')}</b><span>${esc(emitter.legalName || '')}</span></div><em>${emitter.enabled ? 'ACTIVO' : 'INACTIVO'}</em><span>RFC ${esc(emitter.rfc)} · Serie ${esc(emitter.series || '—')}</span><span>${emitter.csdUploaded || emitter.sandboxShared ? 'CSD listo' : 'CSD pendiente'} · ${esc(emitter.environment)}</span></div>`).join('')
     : '<div class="empty-mini">Este tenant todavía no ha registrado emisores fiscales.</div>';
   $('#saStampHistory').innerHTML = (data.movements || []).length
     ? data.movements.map((movement) => {
       const quantity = Number(movement.quantity || 0);
-      return `<div class="sa-stamp-history-row"><small>${esc(fmtDateTime(movement.created_at))}</small><div><b>${esc(SA_STAMP_MOVEMENT_LABELS[movement.movement_type] || movement.movement_type)}</b><small>${esc(movement.detail || '')}${movement.actor ? ` · ${esc(movement.actor)}` : ''}</small></div><strong class="${quantity > 0 ? 'positive' : quantity < 0 ? 'negative' : ''}">${quantity > 0 ? '+' : ''}${quantity}</strong><small>Saldo ${Number(movement.balance_after ?? wallet.balance ?? 0)}</small></div>`;
+      return `<div class="sa-stamp-history-row"><small>${esc(fmtDateTime(movement.created_at))}</small><div><b>${esc(SA_STAMP_MOVEMENT_LABELS[movement.movement_type] || movement.movement_type)}</b><small>${esc(movement.detail || '')}${movement.actor ? ` · ${esc(movement.actor)}` : ''}</small>${movement.movement_type === 'credit' && quantity > 0 ? `<button type="button" class="sa-stamp-reverse" data-sa-stamp-reverse="${Number(movement.id)}"><i class="ph-bold ph-arrow-u-up-left"></i> Revertir esta recarga</button>` : ''}</div><strong class="${quantity > 0 ? 'positive' : quantity < 0 ? 'negative' : ''}">${quantity > 0 ? '+' : ''}${quantity}</strong><small>Saldo ${Number(movement.balance_after ?? wallet.balance ?? 0)}</small></div>`;
     }).join('')
     : '<div class="empty-mini">Aún no hay movimientos de timbres.</div>';
+  document.querySelectorAll('#saStampHistory [data-sa-stamp-reverse]').forEach((button) => {
+    button.onclick = () => reverseStampCredit(Number(button.dataset.saStampReverse));
+  });
+}
+
+const SA_STAMP_DEFAULT_NOTES = { add: 'Recarga manual de timbres', remove: 'Corrección: timbres ingresados por error' };
+
+function stampAvailable() {
+  const wallet = SA_STAMP_DATA?.wallet || {};
+  return wallet.unlimited ? 0 : Math.max(0, Number(wallet.available ?? wallet.balance ?? 0));
+}
+
+// Estado del formulario según el modo: agregar exige facturación activa; quitar sólo necesita saldo disponible.
+function syncStampForm() {
+  const remove = SA_STAMP_MODE === 'remove';
+  const tenant = SA_STAMP_DATA?.tenant || {};
+  const wallet = SA_STAMP_DATA?.wallet || {};
+  const blockedAdd = !tenant.enabled || !tenant.trialGrantedAt;
+  document.querySelectorAll('#saStampMode [data-sa-stamp-mode]').forEach((button) => button.classList.toggle('on', button.dataset.saStampMode === SA_STAMP_MODE));
+  const title = $('#saStampPanelTitle'); if (title) title.textContent = remove ? 'Quitar timbres' : 'Asignar timbres';
+  const icon = $('#saStampPanelIcon'); if (icon) icon.className = `ph-bold ${remove ? 'ph-minus-circle' : 'ph-plus-circle'}`;
+  const label = $('#saStampQuantityLabel'); if (label) label.textContent = remove ? 'Cantidad a quitar' : 'Cantidad';
+  const quantity = $('#saStampQuantity');
+  if (quantity) quantity.max = String(remove ? Math.max(1, stampAvailable()) : 1000000);
+  const submit = $('#saStampSubmit');
+  if (submit) {
+    submit.className = `btn ${remove ? 'btn-danger' : 'btn-primary'}`;
+    submit.innerHTML = remove ? '<i class="ph-bold ph-minus"></i> Quitar del saldo' : '<i class="ph-bold ph-plus"></i> Agregar al saldo';
+    submit.disabled = remove ? stampAvailable() < 1 : blockedAdd;
+  }
+  const hint = $('#saStampModeHint');
+  if (hint) {
+    hint.textContent = remove
+      ? (wallet.unlimited
+        ? 'Este tenant tiene timbres ilimitados: no hay saldo que quitar.'
+        : `Sólo puedes quitar timbres disponibles (${stampAvailable()}); los reservados por CFDI en proceso no se tocan. Queda como "Ajuste" en el historial con tu motivo.`)
+      : 'Cada CFDI timbrado correctamente descuenta un timbre. Los intentos fallidos liberan la reserva sin consumir saldo.';
+  }
+}
+
+function setStampMode(mode, { quantity, note } = {}) {
+  SA_STAMP_MODE = mode === 'remove' ? 'remove' : 'add';
+  const quantityInput = $('#saStampQuantity');
+  const noteInput = $('#saStampNote');
+  if (quantityInput) quantityInput.value = String(quantity ?? (SA_STAMP_MODE === 'remove' ? 1 : 100));
+  if (noteInput) noteInput.value = note ?? SA_STAMP_DEFAULT_NOTES[SA_STAMP_MODE];
+  syncStampForm();
+}
+
+// "Revertir esta recarga": prepara el formulario para quitar lo que se agregó por error.
+function reverseStampCredit(movementId) {
+  const movement = (SA_STAMP_DATA?.movements || []).find((row) => Number(row.id) === movementId);
+  if (!movement) return;
+  const available = stampAvailable();
+  const credited = Math.abs(Number(movement.quantity || 0));
+  if (available < 1) return toast('No hay timbres disponibles para quitar', true);
+  const quantity = Math.min(credited, available);
+  setStampMode('remove', { quantity, note: `Reversa de recarga del ${fmtDateTime(movement.created_at)}`.slice(0, 300) });
+  if (quantity < credited) toast(`Sólo hay ${available} timbres disponibles; se ajustó la cantidad a quitar`, true);
+  const input = $('#saStampQuantity');
+  input?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  input?.focus();
 }
 
 function closeStampModal() {
@@ -663,14 +726,24 @@ async function toggleTenantInvoicing() {
 async function submitStampRecharge(event) {
   event.preventDefault();
   if (!SA_STAMP_TENANT_ID) return;
+  const remove = SA_STAMP_MODE === 'remove';
   const quantity = Number($('#saStampQuantity')?.value || 0);
   const note = String($('#saStampNote')?.value || '').trim();
   if (!Number.isInteger(quantity) || quantity <= 0) throw new Error('Captura una cantidad entera mayor a cero');
+  if (remove) {
+    const wallet = SA_STAMP_DATA?.wallet || {};
+    const available = stampAvailable();
+    if (quantity > available) throw new Error(`Sólo hay ${available} timbres disponibles para quitar`);
+    if (note.length < 3) throw new Error('Indica el motivo para quitar timbres');
+    const business = SA_STAMP_DATA?.tenant?.businessName || 'este tenant';
+    if (!window.confirm(`¿Quitar ${quantity} timbres a ${business}?\n\nSaldo actual: ${Number(wallet.balance || 0)} → quedará en ${Number(wallet.balance || 0) - quantity}\nMotivo: ${note}\n\nQuedará registrado como "Ajuste" en el historial.`)) return;
+  }
   await api(`/api/superadmin/tenants/${SA_STAMP_TENANT_ID}/stamps`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ quantity, note }),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ quantity: remove ? -quantity : quantity, note }),
   });
-  toast(`Se agregaron ${quantity} timbres al tenant`);
+  toast(remove ? `Se quitaron ${quantity} timbres al tenant` : `Se agregaron ${quantity} timbres al tenant`);
   SA_STAMP_DATA = await api(`/api/superadmin/tenants/${SA_STAMP_TENANT_ID}/stamps`);
+  setStampMode('add');
   renderStampControl();
 }
 
@@ -2702,6 +2775,7 @@ $('#saStampModal')?.addEventListener('click', (e) => { if (e.target?.id === 'saS
 $('#saStampActivationBtn')?.addEventListener('click', () => toggleTenantInvoicing().catch((err) => toast(err.message, true)));
 $('#saStampEnvironmentBtn')?.addEventListener('click', () => saveTenantInvoicingEnvironment().catch((err) => toast(err.message, true)));
 $('#saStampForm')?.addEventListener('submit', (e) => submitStampRecharge(e).catch((err) => toast(err.message, true)));
+document.querySelectorAll('#saStampMode [data-sa-stamp-mode]').forEach((button) => button.addEventListener('click', () => setStampMode(button.dataset.saStampMode)));
 $('#saBranchLimitCancel')?.addEventListener('click', closeBranchLimitModal);
 $('#saBranchLimitModal')?.addEventListener('click', (e) => {
   if (e.target?.id === 'saBranchLimitModal') closeBranchLimitModal();
