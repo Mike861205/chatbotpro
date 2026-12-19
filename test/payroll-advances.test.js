@@ -99,3 +99,33 @@ test('los adelantos pendientes se agrupan por empleado y restan del neto', async
   assert.equal(withAdvances.other_deductions, 800);
   assert.equal(without.net_pay - withAdvances.net_pay, 800);
 });
+
+test('en una caja el adelanto lista a quien tiene esa sucursal como principal o adicional', async () => {
+  const { listAdvanceEmployees } = require('../src/utils/payrollAdvances');
+  const calls = [];
+  const db = { async all(sql, params) {
+    calls.push({ sql, params });
+    return [{ id: 4, name: 'Angelica', emp_code: '0010', branch_id: 1, branch_name: 'Auroras', branch_ids: [1, 2], branch_names: ['Auroras', 'Lomas'] }, { id: 5, name: 'Sin sucursal', emp_code: null, branch_id: null, branch_name: null }];
+  } };
+  const caja = await listAdvanceEmployees(db, { branchId: 2 });
+  assert.deepEqual(calls[0].params, [2]);
+  assert.match(calls[0].sql, /e\.branch_id = \$1/);
+  assert.match(calls[0].sql, /FROM \{s\}\.employee_branches eb[\s\S]*eb\.branch_id = \$1/, 'incluye las sucursales adicionales');
+  assert.match(calls[0].sql, /e\.branch_id IS NULL/, 'sin sucursal sigue apareciendo en todas');
+  assert.deepEqual(caja[0].branch_names, ['Auroras', 'Lomas']);
+  assert.deepEqual(caja[0].branch_ids, [1, 2]);
+  assert.equal(caja[0].branch_name, 'Auroras');
+  assert.deepEqual([caja[1].branch_ids, caja[1].branch_names, caja[1].branch_id], [[], [], null]);
+  // Sin sucursal de caja (dueño o personal) no filtra por sucursal.
+  await listAdvanceEmployees(db, { branchId: 0 });
+  assert.deepEqual(calls[1].params, []);
+  assert.doesNotMatch(calls[1].sql, /employee_branches eb[\s\S]*eb\.branch_id = \$1/);
+});
+
+test('el selector de empleado del POS y de Gastos muestra todas las sucursales del empleado', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const appJs = fs.readFileSync(path.join(__dirname, '..', 'public/js/app.js'), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(appJs, /function advanceEmployeeOptionHTML\(row\)/);
+  assert.equal(appJs.split('data.employees.map(advanceEmployeeOptionHTML)').length - 1, 2, 'POS y Gastos usan el mismo selector');
+});

@@ -46,6 +46,9 @@ let COSTING_SAVE_QUEUE = Promise.resolve(true);
 const COSTING_AUTOSAVE_TIMERS = new Map();
 let PURCHASE_DATA = { suppliers: [], branches: [], products: [], branchStock: [] };
 let PURCHASE_ORDERS = [];
+const PURCHASE_ORDERS_PAGE_SIZE = 10;
+let PURCHASE_ORDERS_PAGE = 1;
+let PURCHASE_ORDERS_META = { page: 1, pages: 1, total: 0, limit: PURCHASE_ORDERS_PAGE_SIZE };
 let PURCHASE_TRANSFERS = [];
 let PURCHASE_REPORT = null;
 let PURCHASE_CHART = null;
@@ -3380,6 +3383,13 @@ async function loadExpenseCategories() {
   syncCostingExpenseEmployee();
 }
 
+// Opción del selector de empleado para un adelanto de nómina: nombre y todas sus sucursales
+// (quien rota entre varias aparece en la caja de cualquiera de ellas).
+function advanceEmployeeOptionHTML(row) {
+  const branches = Array.isArray(row.branch_names) && row.branch_names.length ? row.branch_names : (row.branch_name ? [row.branch_name] : []);
+  return `<option value="${row.id}">${esc(row.name)}${branches.length ? ` · ${esc(branches.join(', '))}` : ''}</option>`;
+}
+
 // Categoría de nómina en el gasto manual: pide el empleado del reloj checador.
 async function syncCostingExpenseEmployee() {
   const wrap = $('#costingExpenseEmployeeWrap');
@@ -3394,7 +3404,7 @@ async function syncCostingExpenseEmployee() {
     const data = await api('/api/costs/payroll-employees');
     if (wrap.hidden) return;
     const previous = select.value;
-    select.innerHTML = '<option value="">Selecciona al empleado</option>' + data.employees.map((row) => `<option value="${row.id}">${esc(row.name)}${row.branch_name ? ` · ${esc(row.branch_name)}` : ''}</option>`).join('');
+    select.innerHTML = '<option value="">Selecciona al empleado</option>' + data.employees.map(advanceEmployeeOptionHTML).join('');
     select.value = data.employees.some((row) => String(row.id) === previous) ? previous : '';
     select.required = data.employees.length > 0;
     $('#costingExpenseEmployeeHint').textContent = data.employees.length
@@ -4251,6 +4261,7 @@ function setPurchaseTab(tab) {
 async function loadPurchases() {
   PURCHASE_DATA = await api('/api/purchases/bootstrap');
   $('#purchaseReportBranch').innerHTML = purchaseBranchOptions(true);
+  populatePurchaseOrderBranchFilter();
   $('#purchaseOrderSupplier').innerHTML = purchaseSupplierOptions();
   $('#purchaseOrderBranch').innerHTML = purchaseBranchOptions();
   $('#purchaseTransferFrom').innerHTML = purchaseBranchOptions();
@@ -4272,8 +4283,68 @@ async function loadPurchaseReport() {
   } catch (error) { toast(error.message || 'No se pudo cargar el reporte de compras', true); }
 }
 
-async function loadPurchaseOrders() {
-  try { const status=$('#purchaseOrderStatus').value; PURCHASE_ORDERS=await api(`/api/purchases/orders${status?`?status=${encodeURIComponent(status)}`:''}`); renderPurchaseOrders(); } catch(error){toast(error.message||'No se pudieron cargar las órdenes',true);}
+// Órdenes: más recientes primero, de 10 en 10, con filtros de estado, sucursal y fechas.
+function purchaseOrderFilters() {
+  let from = $('#purchaseOrderFrom')?.value || '';
+  let to = $('#purchaseOrderTo')?.value || '';
+  if (from && to && from > to) { [from, to] = [to, from]; $('#purchaseOrderFrom').value = from; $('#purchaseOrderTo').value = to; }
+  return { status: $('#purchaseOrderStatus')?.value || '', branch: isCashierUser() ? '' : ($('#purchaseOrderBranchFilter')?.value || ''), from, to };
+}
+function purchaseOrderFiltersActive() { const f = purchaseOrderFilters(); return !!(f.status || f.branch || f.from || f.to); }
+function resetPurchaseOrderFilters() {
+  ['#purchaseOrderStatus', '#purchaseOrderBranchFilter', '#purchaseOrderFrom', '#purchaseOrderTo'].forEach((selector) => { const input = $(selector); if (input) input.value = ''; });
+  PURCHASE_ORDERS_PAGE = 1;
+}
+function populatePurchaseOrderBranchFilter() {
+  const select = $('#purchaseOrderBranchFilter');
+  if (!select) return;
+  const keep = select.value;
+  select.innerHTML = `<option value="">Todas las sucursales</option>${PURCHASE_DATA.branches.map((row) => `<option value="${row.id}">${esc(row.name)}${row.active ? '' : ' · Inactiva'}</option>`).join('')}`;
+  select.value = keep;
+  const field = $('#purchaseOrderBranchField');
+  if (field) field.hidden = isCashierUser(); // la sucursal de una caja la fija el servidor
+}
+async function loadPurchaseOrders(page = PURCHASE_ORDERS_PAGE) {
+  if (!Number.isInteger(page)) page = PURCHASE_ORDERS_PAGE; // también se usa como manejador de eventos
+  try {
+    const f = purchaseOrderFilters();
+    const query = new URLSearchParams({ page: String(Math.max(1, page)), limit: String(PURCHASE_ORDERS_PAGE_SIZE) });
+    if (f.status) query.set('status', f.status);
+    if (f.branch) query.set('branch', f.branch);
+    if (f.from) query.set('startDate', f.from);
+    if (f.to) query.set('endDate', f.to);
+    const data = await api(`/api/purchases/orders?${query}`);
+    PURCHASE_ORDERS = Array.isArray(data?.rows) ? data.rows : [];
+    PURCHASE_ORDERS_PAGE = Number(data?.page) || 1;
+    PURCHASE_ORDERS_META = { page: PURCHASE_ORDERS_PAGE, pages: Number(data?.pages) || 1, total: Number(data?.total) || 0, limit: Number(data?.limit) || PURCHASE_ORDERS_PAGE_SIZE };
+    const clear = $('#purchaseOrderClearFilters'); if (clear) clear.hidden = !purchaseOrderFiltersActive();
+    renderPurchaseOrders();
+    renderPurchaseOrdersPager();
+  } catch (error) { toast(error.message || 'No se pudieron cargar las órdenes', true); }
+}
+function renderPurchaseOrdersPager() {
+  const host = $('#purchaseOrdersPagination');
+  if (!host) return;
+  const { page, pages, total, limit } = PURCHASE_ORDERS_META;
+  if (!total) { host.innerHTML = ''; return; }
+  const info = `<span class="orders-page-info">Mostrando ${(page - 1) * limit + 1}–${Math.min(total, page * limit)} de ${total} ${total === 1 ? 'orden' : 'órdenes'}</span>`;
+  if (pages <= 1) { host.innerHTML = `<div class="orders-pagination-inner">${info}</div>`; return; }
+  const numbers = [...new Set([1, page - 1, page, page + 1, pages].filter((n) => n >= 1 && n <= pages))].sort((a, b) => a - b);
+  let buttons = ''; let last = 0;
+  for (const n of numbers) {
+    if (last && n - last > 1) buttons += '<span class="orders-page-gap">…</span>';
+    buttons += `<button class="btn btn-sm ${n === page ? 'btn-primary' : 'btn-ghost'}" type="button" data-purchase-page="${n}" ${n === page ? 'aria-current="page"' : ''}>${n}</button>`;
+    last = n;
+  }
+  host.innerHTML = `<div class="orders-pagination-inner">${info}<div class="orders-page-actions"><button class="btn btn-ghost btn-sm" type="button" data-purchase-page="${page - 1}" ${page <= 1 ? 'disabled' : ''} aria-label="Página anterior"><i class="ph-bold ph-caret-left"></i></button>${buttons}<button class="btn btn-ghost btn-sm" type="button" data-purchase-page="${page + 1}" ${page >= pages ? 'disabled' : ''} aria-label="Página siguiente"><i class="ph-bold ph-caret-right"></i></button></div></div>`;
+  host.querySelectorAll('[data-purchase-page]').forEach((button) => button.addEventListener('click', async () => {
+    await loadPurchaseOrders(Number(button.dataset.purchasePage));
+    $('#purchaseOrdersPanel .purchase-list-toolbar')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }));
+}
+function purchaseDateLabel(iso) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(iso || ''))) return iso || '—';
+  return new Date(`${iso}T12:00:00`).toLocaleDateString('es-MX', { day: '2-digit', month: 'short', year: 'numeric' });
 }
 function purchaseStatusLabel(status){return({ordered:'Pendiente',received:'Recibida',cancelled:'Cancelada'})[status]||String(status||'—');}
 function purchaseStatusBadge(status){return `<span class="purchase-status ${status}">${esc(purchaseStatusLabel(status))}</span>`;}
@@ -4291,7 +4362,7 @@ function openPurchasePrintDocument(title, subtitle, content) {
 function printPurchaseOrder(order) {
   if (!order) return;
   const rows = order.items.map((item) => `<tr><td>${esc(item.productName)}</td><td class="num">${esc(invFmt(item.quantity))}</td><td class="num">${esc(fmtMoney(item.unitCost))}</td><td class="num">${esc(fmtMoney(item.lineTotal))}</td></tr>`).join('');
-  openPurchasePrintDocument(order.orderNumber, `Orden de compra ${order.orderNumber}`, `<div class="meta"><div><small>Proveedor</small><b>${esc(order.supplierName)}</b></div><div><small>Sucursal receptora</small><b>${esc(order.branchName)}</b></div><div><small>Fecha de orden</small><b>${esc(order.orderDate)}</b></div><div><small>Entrega esperada</small><b>${esc(order.expectedDate || 'Sin fecha')}</b></div><div><small>Estatus</small><b>${esc(purchaseStatusLabel(order.status))}</b></div><div><small>Creada por</small><b>${esc(order.createdBy || '—')}</b></div></div><table><thead><tr><th>Producto</th><th class="num">Cantidad</th><th class="num">Costo unitario</th><th class="num">Importe</th></tr></thead><tbody>${rows}</tbody></table><div class="total"><b>Total: ${esc(fmtMoney(order.total))}</b></div>${order.notes ? `<div class="notes"><b>Notas:</b> ${esc(order.notes)}</div>` : ''}`);
+  openPurchasePrintDocument(order.orderNumber, `Orden de compra ${order.orderNumber}`, `<div class="meta"><div><small>Proveedor</small><b>${esc(order.supplierName)}</b></div><div><small>Sucursal receptora</small><b>${esc(order.branchName)}</b></div><div><small>Fecha de orden</small><b>${esc(purchaseDateLabel(order.orderDate))}</b></div><div><small>Entrega esperada</small><b>${esc(order.expectedDate ? purchaseDateLabel(order.expectedDate) : 'Sin fecha')}</b></div><div><small>Estatus</small><b>${esc(purchaseStatusLabel(order.status))}</b></div><div><small>Creada por</small><b>${esc(order.createdBy || '—')}</b></div></div><table><thead><tr><th>Producto</th><th class="num">Cantidad</th><th class="num">Costo unitario</th><th class="num">Importe</th></tr></thead><tbody>${rows}</tbody></table><div class="total"><b>Total: ${esc(fmtMoney(order.total))}</b></div>${order.notes ? `<div class="notes"><b>Notas:</b> ${esc(order.notes)}</div>` : ''}`);
 }
 
 function printPurchaseTransfer(transfer) {
@@ -4300,7 +4371,7 @@ function printPurchaseTransfer(transfer) {
   openPurchasePrintDocument(transfer.transfer_number, `Comprobante de traslado ${transfer.transfer_number}`, `<div class="meta"><div><small>Sucursal origen</small><b>${esc(transfer.from_branch_name)}</b></div><div><small>Sucursal destino</small><b>${esc(transfer.to_branch_name)}</b></div><div><small>Fecha</small><b>${esc(transfer.created_at)}</b></div><div><small>Realizado por</small><b>${esc(transfer.created_by || '—')}</b></div></div><table><thead><tr><th>Producto</th><th class="num">Cantidad trasladada</th></tr></thead><tbody>${rows}</tbody></table>${transfer.notes ? `<div class="notes"><b>Notas:</b> ${esc(transfer.notes)}</div>` : ''}`);
 }
 
-function renderPurchaseOrders(){const host=$('#purchaseOrdersTable');if(!PURCHASE_ORDERS.length){host.innerHTML=emptyHTML('ph-shopping-cart-simple','Sin órdenes de compra','Crea tu primera orden para comenzar.');return;}host.innerHTML=`<table><thead><tr><th>Orden</th><th>Proveedor</th><th>Sucursal</th><th>Productos</th><th>Total</th><th>Fecha</th><th>Estatus</th><th>Acciones</th></tr></thead><tbody>${PURCHASE_ORDERS.map(order=>`<tr><td><b>${esc(order.orderNumber)}</b><small>${esc(order.createdBy)}</small></td><td>${esc(order.supplierName)}</td><td>${esc(order.branchName)}</td><td>${order.items.map(item=>`${item.quantity} ${esc(item.productName)}`).join('<br>')}</td><td><b>${fmtMoney(order.total)}</b></td><td>${esc(order.orderDate)}${order.receivedAt?`<small>Recibida ${esc(order.receivedAt)}</small>`:''}</td><td>${purchaseStatusBadge(order.status)}</td><td><div class="purchase-row-actions"><button class="btn btn-ghost btn-sm purchase-print-order" data-id="${order.id}"><i class="ph-bold ph-printer"></i> Imprimir</button>${isCashierUser()?(order.status==='ordered'&&cashierCanReceivePurchases()?`<button class="btn btn-primary btn-sm purchase-receive" data-id="${order.id}"><i class="ph-bold ph-package"></i> Recibir</button>`:''):order.status==='ordered'?`<button class="btn btn-ghost btn-sm purchase-edit-order" data-id="${order.id}"><i class="ph-bold ph-pencil-simple"></i> Editar</button><button class="btn btn-primary btn-sm purchase-receive" data-id="${order.id}"><i class="ph-bold ph-package"></i> Recibir</button><button class="btn btn-ghost btn-sm purchase-cancel" data-id="${order.id}"><i class="ph-bold ph-x-circle"></i> Cancelar</button>`:''}${!isCashierUser()&&order.status!=='received'?`<button class="btn btn-danger btn-sm purchase-delete-order" data-id="${order.id}"><i class="ph-bold ph-trash"></i> Borrar</button>`:''}</div></td></tr>`).join('')}</tbody></table>`;
+function renderPurchaseOrders(){const host=$('#purchaseOrdersTable');if(!PURCHASE_ORDERS.length){host.innerHTML=purchaseOrderFiltersActive()?emptyHTML('ph-funnel','Sin órdenes con estos filtros','Prueba con otras fechas, otra sucursal u otro estado, o limpia los filtros.'):emptyHTML('ph-shopping-cart-simple','Sin órdenes de compra','Crea tu primera orden para comenzar.');return;}host.innerHTML=`<table><thead><tr><th>Orden</th><th>Proveedor</th><th>Sucursal</th><th>Productos</th><th>Total</th><th>Fecha</th><th>Estatus</th><th>Acciones</th></tr></thead><tbody>${PURCHASE_ORDERS.map(order=>`<tr><td><b>${esc(order.orderNumber)}</b><small>${esc(order.createdBy)}</small></td><td>${esc(order.supplierName)}</td><td>${esc(order.branchName)}</td><td>${order.items.map(item=>`${item.quantity} ${esc(item.productName)}`).join('<br>')}</td><td><b>${fmtMoney(order.total)}</b></td><td class="purchase-date-cell">${esc(purchaseDateLabel(order.orderDate))}${order.createdAt?`<small>Creada ${esc(order.createdAt)}</small>`:''}${order.receivedAt?`<small>Recibida ${esc(order.receivedAt)}</small>`:''}</td><td>${purchaseStatusBadge(order.status)}</td><td><div class="purchase-row-actions"><button class="btn btn-ghost btn-sm purchase-print-order" data-id="${order.id}"><i class="ph-bold ph-printer"></i> Imprimir</button>${isCashierUser()?(order.status==='ordered'&&cashierCanReceivePurchases()?`<button class="btn btn-primary btn-sm purchase-receive" data-id="${order.id}"><i class="ph-bold ph-package"></i> Recibir</button>`:''):order.status==='ordered'?`<button class="btn btn-ghost btn-sm purchase-edit-order" data-id="${order.id}"><i class="ph-bold ph-pencil-simple"></i> Editar</button><button class="btn btn-primary btn-sm purchase-receive" data-id="${order.id}"><i class="ph-bold ph-package"></i> Recibir</button><button class="btn btn-ghost btn-sm purchase-cancel" data-id="${order.id}"><i class="ph-bold ph-x-circle"></i> Cancelar</button>`:''}${!isCashierUser()&&order.status!=='received'?`<button class="btn btn-danger btn-sm purchase-delete-order" data-id="${order.id}"><i class="ph-bold ph-trash"></i> Borrar</button>`:''}</div></td></tr>`).join('')}</tbody></table>`;
   host.querySelectorAll('.purchase-print-order').forEach(button=>button.addEventListener('click',()=>printPurchaseOrder(PURCHASE_ORDERS.find(row=>row.id===Number(button.dataset.id)))));
   host.querySelectorAll('.purchase-edit-order').forEach(button=>button.addEventListener('click',()=>openPurchaseOrder(Number(button.dataset.id))));
   host.querySelectorAll('.purchase-receive').forEach(button=>button.addEventListener('click',async()=>{const order=PURCHASE_ORDERS.find(row=>row.id===Number(button.dataset.id));if(!await askConfirm('Recibir orden',`Se agregarán ${order.items.length} artículos al inventario de ${order.branchName} y se actualizarán sus costos promedio y recetas vinculadas.`,{yesLabel:'<i class="ph-bold ph-package"></i> Sí, recibir',tone:'primary',icon:'ph-package'}))return;try{const res=await api(`/api/purchases/orders/${order.id}/receive`,{method:'POST'});const recCount=Array.isArray(res?.recipeCostUpdates)?res.recipeCostUpdates.length:0;toast(`Orden recibida e inventario actualizado${recCount?` · ${recCount} receta${recCount===1?'':'s'} recalculada${recCount===1?'':'s'}`:''}`);PURCHASE_DATA=await api('/api/purchases/bootstrap');await loadPurchaseOrders();if(!isCashierUser())await loadPurchaseReport();}catch(error){toast(error.message||'No se pudo recibir',true);}}));
@@ -4606,14 +4677,14 @@ function openPurchaseTransfer(source = null) {
 document.querySelectorAll('#purchaseTabs [data-purchase-tab]').forEach(button=>button.addEventListener('click',()=>setPurchaseTab(button.dataset.purchaseTab)));
 document.querySelectorAll('#purchasePeriodTabs [data-purchase-period]').forEach(button=>button.addEventListener('click',()=>purchaseSetPeriod(button.dataset.purchasePeriod)));
 $('#purchaseStartDate')?.addEventListener('change',()=>purchaseSetPeriod('custom'));$('#purchaseEndDate')?.addEventListener('change',()=>purchaseSetPeriod('custom'));$('#purchaseApplyReport')?.addEventListener('click',loadPurchaseReport);$('#purchaseReportBranch')?.addEventListener('change',loadPurchaseReport);
-$('#purchaseOrderStatus')?.addEventListener('change',loadPurchaseOrders);$('#purchaseRefreshOrders')?.addEventListener('click',loadPurchaseOrders);$('#purchaseNewOrder')?.addEventListener('click',()=>openPurchaseOrder());$('#purchaseNewSupplier')?.addEventListener('click',()=>openPurchaseSupplier());$('#purchaseNewTransfer')?.addEventListener('click',()=>openPurchaseTransfer());
+['#purchaseOrderStatus','#purchaseOrderBranchFilter','#purchaseOrderFrom','#purchaseOrderTo'].forEach(selector=>$(selector)?.addEventListener('change',()=>loadPurchaseOrders(1)));$('#purchaseOrderClearFilters')?.addEventListener('click',()=>{resetPurchaseOrderFilters();loadPurchaseOrders(1);});$('#purchaseRefreshOrders')?.addEventListener('click',()=>loadPurchaseOrders());$('#purchaseNewOrder')?.addEventListener('click',()=>openPurchaseOrder());$('#purchaseNewSupplier')?.addEventListener('click',()=>openPurchaseSupplier());$('#purchaseNewTransfer')?.addEventListener('click',()=>openPurchaseTransfer());
 $('#purchaseAddOrderItem')?.addEventListener('click',()=>{PURCHASE_ORDER_ITEMS.push(newPurchaseOrderItem());renderPurchaseOrderItems();});
 $('#purchaseAddTransferItem')?.addEventListener('click',()=>{PURCHASE_TRANSFER_ITEMS.push(newPurchaseTransferItem());renderPurchaseTransferItems();});
 $('#purchaseTransferFrom')?.addEventListener('change',()=>{normalizePurchaseTransferBranches('from');loadPurchaseTransferStock();});
 $('#purchaseTransferTo')?.addEventListener('change',()=>{normalizePurchaseTransferBranches('to');loadPurchaseTransferStock();});
 $('#purchaseTransferRefresh')?.addEventListener('click',()=>loadPurchaseTransferStock());
 $('#purchaseSupplierForm')?.addEventListener('submit',async event=>{event.preventDefault();const id=Number($('#purchaseSupplierId').value);const body={name:$('#purchaseSupplierName').value,taxId:$('#purchaseSupplierTaxId').value,contactName:$('#purchaseSupplierContact').value,phone:$('#purchaseSupplierPhone').value,email:$('#purchaseSupplierEmail').value,address:$('#purchaseSupplierAddress').value,notes:$('#purchaseSupplierNotes').value,active:$('#purchaseSupplierActive').checked};try{await api(id?`/api/purchases/suppliers/${id}`:'/api/purchases/suppliers',{method:id?'PUT':'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});closeModal('purchaseSupplierModal');PURCHASE_DATA=await api('/api/purchases/bootstrap');renderPurchaseSuppliers();toast('Proveedor guardado');}catch(error){toast(error.message,true);}});
-$('#purchaseOrderForm')?.addEventListener('submit',async event=>{event.preventDefault();const editId=PURCHASE_ORDER_EDIT_ID;const fromPos=PURCHASE_QUICK_FROM_POS;try{const saved=await api(editId?`/api/purchases/orders/${editId}`:'/api/purchases/orders',{method:editId?'PUT':'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({supplierId:Number($('#purchaseOrderSupplier').value),branchId:Number($('#purchaseOrderBranch').value),orderDate:$('#purchaseOrderDate').value,expectedDate:$('#purchaseExpectedDate').value,notes:$('#purchaseOrderNotes').value,items:PURCHASE_ORDER_ITEMS.map(item=>({productId:Number(item.productId),quantity:Number(item.quantity),unitCost:Number(item.unitCost)}))})});closeModal('purchaseOrderModal');PURCHASE_ORDER_EDIT_ID=null;PURCHASE_QUICK_FROM_POS=false;if(!fromPos)setPurchaseTab('orders');toast(editId?'Orden actualizada':(isCashierUser()&&!cashierCanReceivePurchases()?'Orden de compra creada. El administrador la recibirá en inventario':'Orden de compra creada'));if(fromPos&&!editId&&saved?.id)await offerReceiveQuickPurchase(saved);}catch(error){toast(error.message,true);}});
+$('#purchaseOrderForm')?.addEventListener('submit',async event=>{event.preventDefault();const editId=PURCHASE_ORDER_EDIT_ID;const fromPos=PURCHASE_QUICK_FROM_POS;try{const saved=await api(editId?`/api/purchases/orders/${editId}`:'/api/purchases/orders',{method:editId?'PUT':'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({supplierId:Number($('#purchaseOrderSupplier').value),branchId:Number($('#purchaseOrderBranch').value),orderDate:$('#purchaseOrderDate').value,expectedDate:$('#purchaseExpectedDate').value,notes:$('#purchaseOrderNotes').value,items:PURCHASE_ORDER_ITEMS.map(item=>({productId:Number(item.productId),quantity:Number(item.quantity),unitCost:Number(item.unitCost)}))})});closeModal('purchaseOrderModal');PURCHASE_ORDER_EDIT_ID=null;PURCHASE_QUICK_FROM_POS=false;if(!editId&&!fromPos)resetPurchaseOrderFilters();/* la orden nueva queda arriba, sin filtros que la oculten */if(!fromPos)setPurchaseTab('orders');toast(editId?'Orden actualizada':(isCashierUser()&&!cashierCanReceivePurchases()?'Orden de compra creada. El administrador la recibirá en inventario':'Orden de compra creada'));if(fromPos&&!editId&&saved?.id)await offerReceiveQuickPurchase(saved);}catch(error){toast(error.message,true);}});
 // Desde el punto de venta la mercancía suele estar llegando: ofrece recibirla en el acto.
 async function offerReceiveQuickPurchase(saved){
   if(isCashierUser()&&!cashierCanReceivePurchases())return;
@@ -6269,7 +6340,7 @@ async function syncPosMovementEmployee() {
     const data = await api('/api/pos/payroll-employees');
     if ($('#posMovementEmployeeWrap').hidden) return;
     const previous = select.value;
-    select.innerHTML = '<option value="">Selecciona al empleado</option>' + data.employees.map((row) => `<option value="${row.id}">${esc(row.name)}${row.branch_name ? ` · ${esc(row.branch_name)}` : ''}</option>`).join('');
+    select.innerHTML = '<option value="">Selecciona al empleado</option>' + data.employees.map(advanceEmployeeOptionHTML).join('');
     select.value = data.employees.some((row) => String(row.id) === previous) ? previous : '';
     select.required = data.employees.length > 0;
     $('#posMovementEmployeeHint').textContent = data.employees.length
@@ -8288,17 +8359,30 @@ function renderPosSession() {
           ${esc(openSession.branch_name || 'Sucursal')} · ${esc(openSession.opened_by || 'sin usuario')}
         </option>`).join('')
     : '';
+  // El administrador entra a la caja de una sucursal con "Administrar caja"; esta barra le permite salir.
+  const managingOtherSession = !isCashierUser() && Boolean(getManagedPosBranchId());
   el.style.display = 'block';
   el.innerHTML = `
     <div class="pos-session-active">
       <h3><i class="ph-bold ph-storefront"></i> Caja activa</h3>
       <div class="hint">${session.branch_name ? `Sucursal: ${esc(session.branch_name)}` : 'Sucursal general'} · Abierta por ${esc(session.opened_by || '—')}</div>
+      ${managingOtherSession ? `
+        <div class="pos-managed-bar">
+          <div><b><i class="ph-bold ph-user-switch"></i> Estás administrando esta caja</b><small>Las ventas y los movimientos se registran en la caja de ${esc(session.branch_name || 'la sucursal')}, abierta por ${esc(session.opened_by || '—')}.</small></div>
+          <button type="button" class="btn btn-ghost" id="posExitManagedBtn"><i class="ph-bold ph-sign-out"></i> Salir de la administración</button>
+        </div>` : ''}
       ${branchSessionOptions ? `
         <div class="field" style="max-width:460px;margin-top:12px">
           <label><i class="ph-bold ph-arrows-left-right"></i> Administrar otra caja abierta</label>
           <select id="posManagedBranchSelect">${branchSessionOptions}</select>
         </div>` : ''}
     </div>`;
+  $('#posExitManagedBtn')?.addEventListener('click', async () => {
+    setManagedPosBranchId(null);
+    POS_TABLE_ACCOUNT = null; // una cuenta de mesa de la otra caja no debe cobrarse desde mi contexto
+    await loadPos();
+    toast('Saliste de la administración de la caja');
+  });
   $('#posManagedBranchSelect')?.addEventListener('change', async (event) => {
     setManagedPosBranchId(Number(event.target.value));
     await loadPos();

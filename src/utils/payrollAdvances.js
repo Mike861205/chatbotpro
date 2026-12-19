@@ -6,6 +6,7 @@
  * periodo de nómina que lo abarque lo descuenta como deducción.
  */
 const { money } = require('./costing');
+const { employeeBranchCondition, employeeBranchesSelect } = require('./employeeBranches');
 
 function normalizeText(value) {
   return String(value || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
@@ -15,18 +16,23 @@ function isPayrollCategoryName(name) {
   return /\bnominas?\b/.test(normalizeText(name));
 }
 
-/** Empleados activos del checador; con `branchId` incluye también a los que no tienen sucursal. */
+/**
+ * Empleados activos del checador. Con `branchId` incluye a los que tienen esa sucursal como
+ * principal o como adicional (personal que rota entre sucursales) y a los que no tienen sucursal.
+ * `branch_id`/`branch_name` son la sucursal principal; `branch_ids`/`branch_names` son todas
+ * las asignadas, con la principal primero.
+ */
 async function listAdvanceEmployees(t, { branchId = 0 } = {}) {
   const params = [];
   let branchClause = '';
   if (Number(branchId) > 0) {
     params.push(Number(branchId));
-    branchClause = 'AND (e.branch_id = $1 OR e.branch_id IS NULL)';
+    branchClause = `AND (${employeeBranchCondition('$1')} OR e.branch_id IS NULL)`;
   }
   const rows = await t.all(
-    `SELECT e.id, e.name, e.emp_code, e.branch_id, b.name AS branch_name
+    `SELECT e.id, e.name, e.emp_code, e.branch_id, pb.name AS branch_name, ${employeeBranchesSelect}
      FROM {s}.employees e
-     LEFT JOIN {s}.branches b ON b.id = e.branch_id
+     LEFT JOIN {s}.branches pb ON pb.id = e.branch_id
      WHERE e.active = 1 AND e.clock_enabled = 1 ${branchClause}
      ORDER BY e.name ASC`,
     params
@@ -34,6 +40,7 @@ async function listAdvanceEmployees(t, { branchId = 0 } = {}) {
   return rows.map((row) => ({
     id: Number(row.id), name: row.name, emp_code: row.emp_code || '',
     branch_id: row.branch_id ? Number(row.branch_id) : null, branch_name: row.branch_name || '',
+    branch_ids: (row.branch_ids || []).map(Number), branch_names: row.branch_names || [],
   }));
 }
 

@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/fill/style.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/duotone/style.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="/static/css/styles.css?v=20261218-resale-livecost-cortes1" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261218-purchase-orders1-pos-exit1" />
   <link rel="stylesheet" href="/static/css/sar.css?v=20260929-tabs-1" />
   <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261217-employee-attendance" />
   <link rel="stylesheet" href="/static/css/cash-semaphore.css?v=20261217-semaforo1" />
@@ -1412,8 +1412,16 @@
         </div>
 
         <div id="purchaseOrdersPanel" hidden>
-          <div class="card purchase-list-toolbar"><div><h3>Órdenes de compra</h3><p>Solo al recibir una orden se agregan sus unidades al inventario.</p></div><div class="purchase-list-actions"><select id="purchaseOrderStatus"><option value="">Todos los estados</option><option value="ordered">Pendientes</option><option value="received">Recibidas</option><option value="cancelled">Canceladas</option></select><button class="btn btn-ghost" id="purchaseRefreshOrders" type="button"><i class="ph-bold ph-arrows-clockwise"></i> Actualizar</button><button class="btn btn-primary" id="purchaseNewOrder" type="button"><i class="ph-bold ph-plus-circle"></i> Nueva orden</button></div></div>
-          <div class="card"><div class="table-wrap" id="purchaseOrdersTable"></div></div>
+          <div class="card purchase-list-toolbar"><div><h3>Órdenes de compra</h3><p>Solo al recibir una orden se agregan sus unidades al inventario.</p></div><div class="purchase-list-actions"><button class="btn btn-ghost" id="purchaseRefreshOrders" type="button"><i class="ph-bold ph-arrows-clockwise"></i> Actualizar</button><button class="btn btn-primary" id="purchaseNewOrder" type="button"><i class="ph-bold ph-plus-circle"></i> Nueva orden</button></div>
+            <div class="purchase-list-filters" id="purchaseOrderFilters">
+              <div class="field"><label for="purchaseOrderStatus">Estado</label><select id="purchaseOrderStatus"><option value="">Todos los estados</option><option value="ordered">Pendientes</option><option value="received">Recibidas</option><option value="cancelled">Canceladas</option></select></div>
+              <div class="field" id="purchaseOrderBranchField"><label for="purchaseOrderBranchFilter">Sucursal</label><select id="purchaseOrderBranchFilter"><option value="">Todas las sucursales</option></select></div>
+              <div class="field"><label for="purchaseOrderFrom">Desde</label><input type="date" id="purchaseOrderFrom" /></div>
+              <div class="field"><label for="purchaseOrderTo">Hasta</label><input type="date" id="purchaseOrderTo" /></div>
+              <button class="btn btn-ghost" id="purchaseOrderClearFilters" type="button" hidden><i class="ph-bold ph-x-circle"></i> Limpiar filtros</button>
+            </div>
+          </div>
+          <div class="card"><div class="table-wrap" id="purchaseOrdersTable"></div><div class="orders-pagination" id="purchaseOrdersPagination"></div></div>
         </div>
         <div id="purchaseSuppliersPanel" hidden>
           <div class="card purchase-list-toolbar"><div><h3>Proveedores</h3><p>Directorio de contactos y datos fiscales.</p></div><button class="btn btn-primary" id="purchaseNewSupplier" type="button"><i class="ph-bold ph-plus-circle"></i> Nuevo proveedor</button></div>
@@ -5853,7 +5861,7 @@
   <script src="/static/vendor/qz-tray.js?v=2.3.0"></script>
   <script src="/static/js/whatsapp.js?v=20261009-whatsapp-inbox-app"></script>
   <script src="/static/js/whatsapp-bot.js?v=20261101-activity-inbox-1"></script>
-  <script src="/static/js/app.js?v=20261218-resale-livecost-cortes-kardex3"></script>
+  <script src="/static/js/app.js?v=20261218-purchase-orders1-pos-exit1-adv1"></script>
   <script src="/static/js/insumos.js?v=20261216-rb-ai"></script>
   <script src="/static/js/recipe-bulk.js?v=20261216-rb-resale2"></script>
   <script src="/static/js/sales-products.js?v=20261218-livecost"></script>

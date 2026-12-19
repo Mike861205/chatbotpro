@@ -230,9 +230,24 @@ router.get('/orders', async (req, res, next) => {
     const orderBranch=cashierBranchId(req)||Number(req.query.branch);
     if(orderBranch>0){params.push(orderBranch);where.push(`po.branch_id=$${params.length}`);} if(Number(req.query.supplier)>0){params.push(Number(req.query.supplier));where.push(`po.supplier_id=$${params.length}`);}
     if(['ordered','received','cancelled'].includes(req.query.status)){params.push(req.query.status);where.push(`po.status=$${params.length}`);}
-    const rows=await req.tdb.all(`SELECT po.*,to_char(po.created_at AT TIME ZONE '${TZ}','DD/MM/YYYY HH24:MI') AS created_at,to_char(po.received_at AT TIME ZONE '${TZ}','DD/MM/YYYY HH24:MI') AS received_at FROM {s}.purchase_orders po ${where.length?`WHERE ${where.join(' AND ')}`:''} ORDER BY po.order_date DESC,po.id DESC LIMIT 500`,params);
+    const whereSql=where.length?`WHERE ${where.join(' AND ')}`:'';
+    // Con ?page= responde paginado ({ rows, page, pages, total, limit }; 10 por página por defecto);
+    // sin él, el arreglo de siempre (hasta 500).
+    const paged=req.query.page!==undefined;
+    let limit=500; let page=1; let pages=1; let total=0;
+    if(paged){
+      const asked=Math.floor(Number(req.query.limit));
+      limit=asked>0?Math.min(100,asked):10;
+      total=Number((await req.tdb.get(`SELECT COUNT(*)::int AS total FROM {s}.purchase_orders po ${whereSql}`,params))?.total||0);
+      pages=Math.max(1,Math.ceil(total/limit));
+      page=Math.min(pages,Math.max(1,Math.floor(Number(req.query.page))||1));
+    }
+    // Más recientes primero, por hora de captura (no por la fecha que se le puso a la orden).
+    // order_date/expected_date salen como texto AAAA-MM-DD: como Date se mostraban "Fri Dec 18".
+    const rows=await req.tdb.all(`SELECT po.*,to_char(po.order_date,'YYYY-MM-DD') AS order_date,to_char(po.expected_date,'YYYY-MM-DD') AS expected_date,to_char(po.created_at AT TIME ZONE '${TZ}','DD/MM/YYYY HH24:MI') AS created_at,to_char(po.received_at AT TIME ZONE '${TZ}','DD/MM/YYYY HH24:MI') AS received_at FROM {s}.purchase_orders po ${whereSql} ORDER BY po.created_at DESC NULLS LAST,po.id DESC LIMIT ${limit} OFFSET ${(page-1)*limit}`,params);
     const itemMap=await loadOrderItems(req.tdb,rows.map(row=>Number(row.id)));
-    res.json(rows.map(row=>serializeOrder(row,itemMap.get(Number(row.id))||[])));
+    const list=rows.map(row=>serializeOrder(row,itemMap.get(Number(row.id))||[]));
+    res.json(paged?{rows:list,page,pages,total,limit}:list);
   } catch(error){next(error);}
 });
 
