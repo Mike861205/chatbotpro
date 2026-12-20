@@ -7460,7 +7460,8 @@ function exportPosClosePdf(closeResult) {
     headStyles: { fillColor: [14, 165, 233] },
   });
 
-  doc.autoTable({
+  // El bloque de mesas sólo se imprime si hubo mesas en el turno: un negocio sin mesas no lo necesita.
+  if (tables.closedCount || tables.openCount) doc.autoTable({
     startY: doc.lastAutoTable.finalY + 6,
     head: [['Mesas', 'Cantidad / total']],
     body: [
@@ -7574,13 +7575,13 @@ function printPosCloseReport(closeResult) {
     <tr><td>Domicilios total</td><td>${esc(fmtMoney(delivery.total || 0))}</td></tr>
     <tr><td>Costo envíos</td><td>${esc(fmtMoney(delivery.fees || 0))}</td></tr>
   </table>
-  <table>
+  ${(tables.closedCount || tables.openCount) ? `<table>
     <tr><th>Mesas</th><th>Detalle</th></tr>
     <tr><td>Mesas cerradas</td><td>${esc(String(tables.closedCount || 0))} · ${esc(fmtMoney(tables.closedTotal || 0))}</td></tr>
     <tr><td>Mesas abiertas al cierre</td><td>${esc(String(tables.openCount || 0))} · ${esc(fmtMoney(tables.openTotal || 0))}</td></tr>
     ${(tables.closed || []).map((row) => `<tr><td>Cerrada · Mesa ${esc(String(row.table_number))}</td><td>${esc(row.waiter_name || 'Sin mesero')} · ${esc(fmtMoney(row.total || 0))}</td></tr>`).join('')}
     ${(tables.open || []).map((row) => `<tr><td>Abierta · Mesa ${esc(String(row.table_number))}</td><td>${esc(row.waiter_name || 'Sin mesero')} · ${esc(fmtMoney(row.total || 0))}</td></tr>`).join('')}
-  </table>
+  </table>` : ''}
   <script>
     window.onload = () => {
       window.print();
@@ -8305,8 +8306,11 @@ function renderPosActions() {
   const chatbotEnabled = Boolean(POS_OVERVIEW?.chatbotIntegrationEnabled);
   const tables = Array.isArray(POS_OVERVIEW?.tables) ? POS_OVERVIEW.tables : [];
   const openTables = tables.filter((table) => table.account).length;
+  // El botón de Mesas sólo existe si el negocio es de restaurante Y tiene al menos una mesa habilitada
+  // para esta sucursal; si no, la caja no debe verlo (el servidor ya manda sólo las mesas habilitadas).
+  const showTables = businessUi().supportsRestaurantOperations && tables.length > 0;
   el.innerHTML = `
-    ${businessUi().supportsRestaurantOperations ? `<button type="button" class="pos-action-btn" id="posOpenTables" ${hasSession ? '' : 'disabled'}>
+    ${showTables ? `<button type="button" class="pos-action-btn" id="posOpenTables" ${hasSession ? '' : 'disabled'}>
       <i class="ph-bold ph-fork-knife"></i> Mesas${openTables ? ` (${openTables})` : ''}
     </button>` : ''}
     ${chatbotEnabled ? `<button type="button" class="pos-action-btn" id="posOpenChatbotQueue" ${hasSession ? '' : 'disabled'}>

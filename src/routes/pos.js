@@ -277,12 +277,17 @@ async function getSessionTableSummary(t, sessionId) {
      ORDER BY ta.closed_at, table_number`,
     [sessionId]
   );
+  // Sólo cuentan las cuentas abiertas de mesas habilitadas: una mesa deshabilitada ya no se ve ni se
+  // opera en el punto de venta, así que su cuenta vieja no debe aparecer como "mesa abierta" en el corte.
+  // Si la mesa se vuelve a habilitar, la cuenta reaparece (no se borra ni se pierde nada).
   const openRows = await t.all(
-    `SELECT id, table_number, table_label, waiter_name, customer_name, customer_phone, source_channel, items, subtotal::float AS subtotal, total::float AS total,
-            to_char(opened_at AT TIME ZONE '${tenantTimeZone(t)}', 'DD Mon YYYY, HH24:MI') AS opened_at
-     FROM {s}.table_accounts
-     WHERE status = 'open' AND branch_id = $1
-     ORDER BY table_number`,
+    `SELECT ta.id, ta.table_number, ta.table_label, ta.waiter_name, ta.customer_name, ta.customer_phone, ta.source_channel, ta.items,
+            ta.subtotal::float AS subtotal, ta.total::float AS total,
+            to_char(ta.opened_at AT TIME ZONE '${tenantTimeZone(t)}', 'DD Mon YYYY, HH24:MI') AS opened_at
+     FROM {s}.table_accounts ta
+     JOIN {s}.restaurant_tables rt ON rt.id = ta.table_id AND rt.enabled = 1
+     WHERE ta.status = 'open' AND ta.branch_id = $1
+     ORDER BY ta.table_number`,
     [branchId]
   );
   return {
