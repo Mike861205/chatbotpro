@@ -124,6 +124,7 @@ app.use('/api/kds', require('./src/routes/kds'));
 app.use('/api/invoicing', require('./src/routes/invoicing'));
 app.use('/api/sar', require('./src/routes/sar'));
 app.use('/api/self-service', require('./src/routes/selfService'));
+app.use('/api/integrations', require('./src/routes/integrations'));
 
 // Páginas
 const page = (name) => (req, res) => res.sendFile(path.join(__dirname, 'public', name));

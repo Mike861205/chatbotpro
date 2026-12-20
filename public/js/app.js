@@ -15615,7 +15615,79 @@ function showConfigTab(tab) {
   document.querySelectorAll('#view-config [data-cfg-panel]').forEach((panel) => {
     panel.hidden = !panel.dataset.cfgPanel.split(' ').includes(tab);
   });
+  if (tab === 'integraciones') loadBancosIntegration().catch((error) => toast(error.message, true));
 }
+
+/* ===== Integración con Bancos (FinControl): sólo lectura de cortes cerrados ===== */
+function renderBancosIntegration(state = {}) {
+  const configured = Boolean(state.configured);
+  const status = $('#bancosIntegrationStatus');
+  if (!status) return;
+  status.textContent = configured ? 'Clave activa' : 'Sin conectar';
+  status.classList.toggle('ok', configured);
+  $('#bancosIntegrationUrl').value = location.origin;
+  $('#bancosIntegrationSlug').value = state.slug || '';
+  const when = (value) => (value ? new Date(value).toLocaleString('es-MX', { dateStyle: 'medium', timeStyle: 'short' }) : '');
+  $('#bancosIntegrationMeta').textContent = configured
+    ? `Clave terminada en ${state.hint || '····'} · creada ${when(state.createdAt)}${state.lastUsedAt ? ` · última consulta de Bancos ${when(state.lastUsedAt)}` : ' · Bancos aún no la usa'}`
+    : 'Genera una clave y pégala en Bancos junto con la dirección y el identificador del negocio.';
+  $('#bancosIntegrationGenerate').innerHTML = configured
+    ? '<i class="ph-bold ph-arrows-clockwise"></i> Generar clave nueva'
+    : '<i class="ph-bold ph-key"></i> Generar clave';
+  $('#bancosIntegrationRevoke').hidden = !configured;
+  const keyBox = $('#bancosIntegrationKeyBox');
+  keyBox.hidden = !state.key;
+  $('#bancosIntegrationKey').value = state.key || '';
+}
+
+async function loadBancosIntegration() {
+  if (!$('#bancosIntegrationStatus') || ME?.role !== 'owner') return;
+  renderBancosIntegration(await api('/api/integrations/bancos'));
+}
+
+$('#bancosIntegrationGenerate')?.addEventListener('click', async (event) => {
+  const button = event.currentTarget;
+  const replacing = $('#bancosIntegrationRevoke') && !$('#bancosIntegrationRevoke').hidden;
+  if (replacing && !(await askConfirm(
+    'Generar clave nueva',
+    'La clave anterior deja de funcionar de inmediato. Tendrás que pegar la nueva en Bancos.',
+    { yesLabel: '<i class="ph-bold ph-key"></i> Generar nueva', noLabel: 'Cancelar' },
+  ))) return;
+  button.disabled = true;
+  try {
+    renderBancosIntegration(await api('/api/integrations/bancos/key', { method: 'POST' }));
+    toast('Clave generada. Cópiala y pégala en Bancos.');
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$('#bancosIntegrationRevoke')?.addEventListener('click', async () => {
+  if (!(await askConfirm(
+    'Desconectar Bancos',
+    'Bancos dejará de recibir tus cortes. Lo que ya importó se queda allá.',
+    { yesLabel: '<i class="ph-bold ph-plugs"></i> Desconectar', noLabel: 'Cancelar' },
+  ))) return;
+  try {
+    renderBancosIntegration({ ...(await api('/api/integrations/bancos/key', { method: 'DELETE' })), slug: $('#bancosIntegrationSlug').value });
+    toast('Bancos quedó desconectado.');
+  } catch (error) {
+    toast(error.message, true);
+  }
+});
+
+$('#bancosIntegrationCopy')?.addEventListener('click', async () => {
+  const value = $('#bancosIntegrationKey').value;
+  try {
+    await navigator.clipboard.writeText(value);
+    toast('Clave copiada');
+  } catch {
+    $('#bancosIntegrationKey').select();
+    toast('Selecciona la clave y cópiala con Ctrl+C', true);
+  }
+});
 
 async function discardConfigChanges() {
   if ($('#cfgLogo')) $('#cfgLogo').value = '';

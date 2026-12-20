@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/fill/style.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/duotone/style.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="/static/css/styles.css?v=20261218-purchase-orders1-pos-exit1-deliv1-proc2" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261220-bancos1" />
   <link rel="stylesheet" href="/static/css/sar.css?v=20260929-tabs-1" />
   <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261217-employee-attendance" />
   <link rel="stylesheet" href="/static/css/cash-semaphore.css?v=20261217-semaforo1" />
@@ -2690,6 +2690,7 @@
             <button type="button" class="cfg-tab" data-cfg-tab="tickets"><i class="ph-bold ph-printer"></i><span><b>Tickets e impresoras</b><small>Formato y dónde se imprime</small></span></button>
             <button type="button" class="cfg-tab" data-cfg-tab="seguridad"><i class="ph-bold ph-shield-check"></i><span><b>Autorizaciones</b><small>Cancelar, reimprimir y NIP</small></span></button>
             <button type="button" class="cfg-tab" data-cfg-tab="autoservicio"><i class="ph-bold ph-device-tablet-camera"></i><span><b>Autoservicio</b><small>Tabletas para que el cliente pida</small></span></button>
+            <button type="button" class="cfg-tab" data-cfg-tab="integraciones" data-owner-only><i class="ph-bold ph-plugs-connected"></i><span><b>Integraciones</b><small>Conexión con Bancos (FinControl)</small></span></button>
           </nav>
           <p class="cfg-tab-hint" id="cfgTabHint"></p>
 
@@ -3259,6 +3260,33 @@
                 <button class="btn btn-primary" type="button" id="selfServiceAddDevice"><i class="ph-bold ph-plus-circle"></i> Crear acceso</button>
               </div>
               <div id="selfServiceDevices" class="table-wrap"></div>
+            </div>
+          </div>
+
+          <!-- Integraciones -->
+          <div class="cfg-panel" data-cfg-panel="integraciones" data-owner-only>
+            <div class="card bancos-integration-card">
+              <div class="cfg-card-head">
+                <div>
+                  <h3><i class="ph-bold ph-bank"></i> Conexión con Bancos (FinControl)</h3>
+                  <p>Bancos lee tus cortes cerrados (ventas por forma de pago, gastos por categoría, retiros y diferencias) para registrarlos en tus cuentas. Es sólo lectura: tu punto de venta sigue funcionando igual.</p>
+                </div>
+                <span class="status" id="bancosIntegrationStatus">Sin conectar</span>
+              </div>
+              <div class="bancos-integration-grid">
+                <div class="field"><label>Dirección de ChatbotPro</label><input id="bancosIntegrationUrl" readonly data-cfg-skip /></div>
+                <div class="field"><label>Identificador del negocio</label><input id="bancosIntegrationSlug" readonly data-cfg-skip /></div>
+              </div>
+              <p class="hint" id="bancosIntegrationMeta"></p>
+              <div class="bancos-integration-key" id="bancosIntegrationKeyBox" hidden>
+                <b><i class="ph-bold ph-key"></i> Clave de integración</b>
+                <span>Cópiala ahora y pégala en Bancos → Configuración → Integración ChatbotPro. Por seguridad no se vuelve a mostrar.</span>
+                <div class="bancos-integration-key-row"><input id="bancosIntegrationKey" readonly data-cfg-skip /><button class="btn btn-ghost" type="button" id="bancosIntegrationCopy"><i class="ph-bold ph-copy"></i> Copiar</button></div>
+              </div>
+              <div class="bancos-integration-actions">
+                <button class="btn btn-primary" type="button" id="bancosIntegrationGenerate"><i class="ph-bold ph-key"></i> Generar clave</button>
+                <button class="btn btn-ghost" type="button" id="bancosIntegrationRevoke" hidden><i class="ph-bold ph-plugs"></i> Desconectar</button>
+              </div>
             </div>
           </div>
         </div>
@@ -6059,7 +6087,7 @@
   <script src="/static/vendor/qz-tray.js?v=2.3.0"></script>
   <script src="/static/js/whatsapp.js?v=20261009-whatsapp-inbox-app"></script>
   <script src="/static/js/whatsapp-bot.js?v=20261101-activity-inbox-1"></script>
-  <script src="/static/js/app.js?v=20261218-purchase-orders1-pos-exit1-adv1-deliv1-proc1"></script>
+  <script src="/static/js/app.js?v=20261220-bancos1"></script>
   <script src="/static/js/insumos.js?v=20261216-rb-ai"></script>
   <script src="/static/js/recipe-bulk.js?v=20261216-rb-resale2"></script>
   <script src="/static/js/sales-products.js?v=20261218-livecost"></script>

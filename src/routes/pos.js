@@ -2974,4 +2974,7 @@ router.get('/cuts', async (req, res, next) => {
   }
 });
 
+// La integración con Bancos lee los cortes con el mismo cálculo que ve el cajero.
+router.getSessionTotals = getSessionTotals;
+
 module.exports = router;

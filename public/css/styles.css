@@ -14267,3 +14267,14 @@ body.cashier-mode #view-checador .chk-panel:not(#chkPanelAttendance) { display: 
 #cashierModulesGrid .module-permission-item b { display: block; font-weight: 800; }
 #cashierModulesGrid .module-permission-item small { display: block; margin-top: 3px; color: var(--muted); font-size: 11.5px; font-weight: 600; line-height: 1.35; }
 #cashierModulesGrid:empty { display: none; }
+
+/* Integración con Bancos (Mi negocio → Integraciones) */
+.bancos-integration-grid{display:grid;grid-template-columns:minmax(220px,1.4fr) minmax(180px,1fr);gap:12px;margin-top:6px}
+.bancos-integration-grid .field{margin:0}
+.bancos-integration-key{display:grid;gap:6px;margin:14px 0;padding:14px;border:1px dashed var(--primary);border-radius:12px;background:color-mix(in srgb,var(--primary) 7%,transparent)}
+.bancos-integration-key span{font-size:13px;color:var(--muted)}
+.bancos-integration-key-row{display:flex;gap:8px}
+.bancos-integration-key-row input{flex:1;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px}
+.bancos-integration-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+#bancosIntegrationStatus.ok{background:color-mix(in srgb,#16a34a 15%,transparent);color:#15803d}
+@media(max-width:760px){.bancos-integration-grid{grid-template-columns:1fr}.bancos-integration-key-row{flex-direction:column}}
