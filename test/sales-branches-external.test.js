@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const {
-  normalizeBancosSnapshot, snapshotHash, parseManualExternalExpense, MAX_BANCOS_ROWS,
+  normalizeBancosSnapshot, snapshotHash, parseManualExternalExpense, splitEqually, MAX_BANCOS_ROWS,
 } = require('../src/utils/externalExpenses');
 
 const root = path.join(__dirname, '..');
@@ -103,7 +103,7 @@ test('el periodo del reporte general arranca en Mes y mueve el estado de resulta
 });
 
 test('la captura manual usa el candado anti doble clic y el modal tiene sus campos', () => {
-  for (const id of ['externalExpenseDate', 'externalExpenseBranch', 'externalExpenseConcept', 'externalExpenseCategory', 'externalExpensePayment', 'externalExpenseAmount', 'externalExpenseNotes']) {
+  for (const id of ['externalExpenseDate', 'externalExpenseBranches', 'externalExpenseConcept', 'externalExpenseCategory', 'externalExpensePayment', 'externalExpenseAmount', 'externalExpenseNotes']) {
     assert.match(appHtml, new RegExp(`id="${id}"`), id);
   }
   assert.match(appJs, /slot: 'external-expense',/);
@@ -130,4 +130,47 @@ test('Bancos sólo puede reemplazar sus propios gastos externos', () => {
   const util = read('src/utils/externalExpenses.js');
   assert.match(util, /DELETE FROM \{s\}\.external_expenses WHERE source = 'bancos'/);
   assert.doesNotMatch(util, /DELETE FROM \{s\}\.external_expenses(?! WHERE source = 'bancos')/);
+});
+
+test('un gasto externo se reparte entre varias sucursales y cuadra al centavo', () => {
+  const base = { date: '2026-12-21', concept: 'Contador', amount: 1000 };
+  const equal = parseManualExternalExpense({ ...base, branches: ['1', '2', '3'], split: 'equal' });
+  assert.equal(equal.error, undefined);
+  assert.equal(equal.splitMode, 'equal');
+  assert.deepEqual(equal.allocations, [{ branchId: 1, amount: 333.34 }, { branchId: 2, amount: 333.33 }, { branchId: 3, amount: 333.33 }]);
+  assert.deepEqual(splitEqually(0.05, 3), [0.02, 0.02, 0.01]);
+  const custom = parseManualExternalExpense({ ...base, branches: ['1', '2'], split: 'custom', allocations: [{ branch: '1', amount: 700 }, { branch: '2', amount: 300 }] });
+  assert.deepEqual(custom.allocations, [{ branchId: 1, amount: 700 }, { branchId: 2, amount: 300 }]);
+  assert.match(parseManualExternalExpense({ ...base, branches: ['1', '2'], split: 'custom', allocations: [{ branch: '1', amount: 700 }, { branch: '2', amount: 200 }] }).error, /deben coincidir/);
+  assert.match(parseManualExternalExpense({ ...base, branches: ['1', '2'], split: 'custom', allocations: [{ branch: '1', amount: 1000 }] }).error, /mayor a cero/);
+  assert.match(parseManualExternalExpense({ ...base, branches: ['general', '2'] }).error, /no se reparte/);
+  assert.match(parseManualExternalExpense({ ...base, branches: ['1', '2'], amount: 0.01 }).error, /muy chico/);
+  // Repetidas cuentan una vez; una sola sucursal no es reparto.
+  const single = parseManualExternalExpense({ ...base, branches: ['2', '2'] });
+  assert.equal(single.splitMode, '');
+  assert.deepEqual(single.allocations, [{ branchId: 2, amount: 1000 }]);
+});
+
+test('servidor: el reparto es un renglón por sucursal con split_group; editar y borrar mueven el gasto completo', () => {
+  const util = read('src/utils/externalExpenses.js');
+  assert.match(util, /ADD COLUMN IF NOT EXISTS split_group TEXT/);
+  assert.match(salesJs, /const group = input\.allocations\.length > 1 \? \(splitGroup \|\| crypto\.randomUUID\(\)\) : null;/);
+  assert.match(salesJs, /DELETE FROM \{s\}\.external_expenses WHERE split_group = \$1 AND source = 'manual'/);
+  assert.match(salesJs, /router\.get\('\/external-expenses\/:id', requireModules\('ventas'\)/);
+  // Las rutas de categorías van antes de '/:id' para que "categories" no se tome como id.
+  assert.ok(salesJs.indexOf("router.get('/external-expenses/categories'") < salesJs.indexOf("router.get('/external-expenses/:id'"));
+  assert.match(salesJs, /INSERT INTO \{s\}\.expense_categories \(name\)/);
+  assert.match(salesJs, /COALESCE\(split_total, amount\) = \$3/);
+});
+
+test('el formulario elige varias sucursales, reparte, y usa las categorías de Gastos con alta rápida', () => {
+  for (const id of ['externalExpenseBranches', 'externalExpenseSplit', 'externalExpenseSplitMode', 'externalExpenseSplitRows', 'externalExpenseNewCategory', 'externalExpensePaymentPicker', 'externalExpenseSummary']) {
+    assert.match(appHtml, new RegExp(`id="${id}"`), id);
+  }
+  assert.match(appJs, /'<option value="__new">＋ Crear categoría nueva…<\/option>'/);
+  assert.match(appJs, /api\('\/api\/sales\/external-expenses\/categories'\)/);
+  assert.match(appJs, /function xeEqualParts\(total, count\)/);
+  assert.match(appJs, /branches: \[\.\.\.XE\.branches\],/);
+  // La lista junta las partes de un gasto repartido.
+  assert.match(appJs, /function sbrExternalDisplayRows\(rows\)/);
 });

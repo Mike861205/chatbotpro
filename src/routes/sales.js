@@ -10,7 +10,9 @@ const { loadResaleMarks } = require('../utils/recipeResale');
 const { getSetting } = require('../db');
 const {
   PAYMENT_METHODS: EXTERNAL_PAYMENT_METHODS, SETTINGS: EXTERNAL_SETTINGS, ensureExternalExpensesSchema, parseManualExternalExpense,
+  cleanText: cleanExternalText,
 } = require('../utils/externalExpenses');
+const crypto = require('crypto');
 const { DUPLICATE_WINDOW_SECONDS, cleanRequestId, lockSubmission, duplicateMessage } = require('../utils/submissionGuard');
 const { SETTINGS: BANCOS_KEY_SETTINGS } = require('../utils/bancosExport');
 const {
@@ -805,6 +807,10 @@ function externalRowView(row) {
     createdBy: row.created_by || '',
     createdAt: row.created_at_label || '',
     editable: row.source === 'manual',
+    splitGroup: row.split_group || '',
+    splitMode: row.split_mode || '',
+    splitTotal: row.split_total == null ? null : money(row.split_total),
+    splitCount: Number(row.split_count || 1),
   };
 }
 
@@ -899,7 +905,9 @@ router.get('/range', async (req, res, next) => {
              COALESCE(b.name, NULLIF(e.branch_name, ''), '') AS branch_name,
              to_char(e.expense_date, 'YYYY-MM-DD') AS expense_date, e.concept, e.category_name,
              e.payment_method, e.account_name, e.amount::float AS amount, e.notes, e.created_by,
-             to_char(e.created_at AT TIME ZONE '${TZ}', 'DD/MM/YYYY HH24:MI') AS created_at_label
+             to_char(e.created_at AT TIME ZONE '${TZ}', 'DD/MM/YYYY HH24:MI') AS created_at_label,
+             e.split_group, e.split_mode, e.split_total::float AS split_total,
+             CASE WHEN e.split_group IS NULL THEN 1 ELSE (SELECT COUNT(*)::int FROM {s}.external_expenses g WHERE g.split_group = e.split_group) END AS split_count
       FROM {s}.external_expenses e
       LEFT JOIN {s}.branches b ON b.id = e.branch_id
       WHERE e.expense_date BETWEEN $1::date AND $2::date
@@ -1036,63 +1044,149 @@ router.get('/range', async (req, res, next) => {
 
 // ───────────── Gastos externos capturados a mano en ChatbotPro ─────────────
 
-async function manualExternalBranch(t, branchId) {
-  if (!branchId) return { name: '' };
-  const branch = await t.get('SELECT id, name FROM {s}.branches WHERE id = $1', [branchId]);
-  return branch ? { name: branch.name } : null;
+// Sucursales del reparto: todas deben existir. Devuelve Map(id → nombre) o null si alguna no existe.
+async function manualExternalBranches(t, allocations) {
+  const ids = allocations.map((item) => item.branchId).filter(Boolean);
+  const names = new Map([[null, '']]);
+  if (!ids.length) return names;
+  const rows = await t.all('SELECT id, name FROM {s}.branches WHERE id = ANY($1::int[])', [ids]);
+  for (const row of rows) names.set(Number(row.id), row.name);
+  return ids.every((id) => names.has(id)) ? names : null;
+}
+
+// Un renglón por sucursal; si son varias comparten split_group (se editan y borran juntas).
+async function insertManualExternal(tx, input, names, { createdBy, requestId = null, splitGroup = null, createdAt = null }) {
+  const group = input.allocations.length > 1 ? (splitGroup || crypto.randomUUID()) : null;
+  const ids = [];
+  for (const [index, item] of input.allocations.entries()) {
+    const row = await tx.get(
+      `INSERT INTO {s}.external_expenses
+         (source, kind, origin, branch_id, branch_name, expense_date, concept, category_name, payment_method, amount, notes,
+          created_by, request_id, split_group, split_mode, split_total, created_at)
+       VALUES ('manual', 'expense', 'manual', $1, $2, $3::date, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, COALESCE($14::timestamptz, now()))
+       RETURNING id`,
+      [item.branchId, names.get(item.branchId) || '', input.date, input.concept, input.category, input.paymentMethod, item.amount, input.notes,
+        createdBy, index === 0 ? requestId : null, group, group ? input.splitMode : '', group ? input.amount : null, createdAt]
+    );
+    ids.push(Number(row.id));
+  }
+  return ids;
 }
 
 // Sólo el dueño o quien lo capturó puede corregirlo o borrarlo; los de Bancos se corrigen en Bancos.
 async function editableExternal(req, res) {
   const id = Number(req.params.id);
   if (!Number.isSafeInteger(id) || id <= 0) { res.status(400).json({ error: 'Gasto inválido' }); return null; }
-  const row = await req.tdb.get('SELECT id, source, created_by FROM {s}.external_expenses WHERE id = $1', [id]);
+  const row = await req.tdb.get('SELECT id, source, created_by, split_group FROM {s}.external_expenses WHERE id = $1', [id]);
   if (!row) { res.status(404).json({ error: 'El gasto ya no existe' }); return null; }
   if (row.source !== 'manual') { res.status(409).json({ error: 'Este gasto viene de Bancos: corrígelo o bórralo allá y se actualizará aquí en la siguiente sincronización.' }); return null; }
   if (req.user.role !== 'owner' && row.created_by !== req.user.username) { res.status(403).json({ error: 'Sólo el dueño o quien lo capturó puede modificar este gasto' }); return null; }
   return row;
 }
 
+// Renglones del gasto (todas sus sucursales si se repartió).
+function externalGroupRows(t, row) {
+  return row.split_group
+    ? t.all("SELECT * FROM {s}.external_expenses WHERE split_group = $1 AND source = 'manual' ORDER BY id", [row.split_group])
+    : t.all("SELECT * FROM {s}.external_expenses WHERE id = $1 AND source = 'manual'", [row.id]);
+}
+
+// Categorías para el formulario: las del módulo Gastos (las mismas en todo el sistema) y las que ya
+// se usaron en gastos externos aunque no estén dadas de alta (p. ej. las que manda Bancos).
+router.get('/external-expenses/categories', requireModules('ventas'), async (req, res, next) => {
+  try {
+    await ensureExternalExpensesSchema(req.tdb);
+    const [catalog, used] = await Promise.all([
+      req.tdb.all('SELECT id, name FROM {s}.expense_categories WHERE active = TRUE ORDER BY lower(name)'),
+      req.tdb.all(`SELECT category_name AS name, COUNT(*)::int AS uses FROM {s}.external_expenses
+                    WHERE category_name <> '' GROUP BY category_name ORDER BY COUNT(*) DESC, category_name LIMIT 200`),
+    ]);
+    const known = new Set(catalog.map((row) => row.name.toLowerCase()));
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      categories: [
+        ...catalog.map((row) => ({ name: row.name, source: 'catalog' })),
+        ...used.filter((row) => !known.has(String(row.name).toLowerCase())).map((row) => ({ name: row.name, source: 'used' })),
+      ],
+    });
+  } catch (error) { next(error); }
+});
+
+// Crea la categoría en el catálogo de Gastos (queda disponible también en el módulo Gastos).
+router.post('/external-expenses/categories', requireModules('ventas'), async (req, res, next) => {
+  try {
+    const name = cleanExternalText(req.body?.name, 80);
+    if (name.length < 2) return res.status(400).json({ error: 'Escribe un nombre de categoría de al menos dos caracteres' });
+    const existing = await req.tdb.get('SELECT id, name, active FROM {s}.expense_categories WHERE lower(name) = lower($1)', [name]);
+    if (existing) {
+      if (!existing.active) await req.tdb.run('UPDATE {s}.expense_categories SET active = TRUE WHERE id = $1', [existing.id]);
+      return res.json({ ok: true, name: existing.name, existed: true });
+    }
+    await req.tdb.run('INSERT INTO {s}.expense_categories (name) VALUES ($1) ON CONFLICT DO NOTHING', [name]);
+    res.json({ ok: true, name, existed: false });
+  } catch (error) { next(error); }
+});
+
+router.get('/external-expenses/:id', requireModules('ventas'), async (req, res, next) => {
+  try {
+    await ensureExternalExpensesSchema(req.tdb);
+    const row = await editableExternal(req, res);
+    if (!row) return;
+    const rows = await externalGroupRows(req.tdb, row);
+    if (!rows.length) return res.status(404).json({ error: 'El gasto ya no existe' });
+    const first = rows[0];
+    const total = money(rows.reduce((sum, item) => sum + Number(item.amount || 0), 0));
+    res.json({
+      id: Number(row.id),
+      date: first.expense_date instanceof Date ? first.expense_date.toISOString().slice(0, 10) : String(first.expense_date).slice(0, 10),
+      concept: first.concept,
+      category: first.category_name || '',
+      paymentMethod: first.payment_method || 'transfer',
+      notes: first.notes || '',
+      amount: total,
+      split: rows.length > 1 ? (first.split_mode || 'custom') : '',
+      allocations: rows.map((item) => ({ branch: Number(item.branch_id) > 0 ? String(Number(item.branch_id)) : 'general', amount: money(item.amount) })),
+    });
+  } catch (error) { next(error); }
+});
+
 router.post('/external-expenses', requireModules('ventas'), async (req, res, next) => {
   try {
     await ensureExternalExpensesSchema(req.tdb);
     const input = parseManualExternalExpense(req.body);
     if (input.error) return res.status(400).json({ error: input.error });
-    const branch = await manualExternalBranch(req.tdb, input.branchId);
-    if (!branch) return res.status(400).json({ error: 'La sucursal no es válida' });
+    const names = await manualExternalBranches(req.tdb, input.allocations);
+    if (!names) return res.status(400).json({ error: 'Una de las sucursales no es válida' });
     const requestId = cleanRequestId(req.body?.requestId);
+    const branchKey = input.allocations.map((item) => item.branchId || 0).join(',');
     const outcome = await req.tdb.tx(async (tx) => {
-      await lockSubmission(tx, ['external-expense', tx.schema, req.user.username, input.branchId || 0, input.date, input.amount, input.concept.toLowerCase()]);
+      await lockSubmission(tx, ['external-expense', tx.schema, req.user.username, branchKey, input.date, input.amount, input.concept.toLowerCase()]);
       if (requestId) {
         const same = await tx.get('SELECT id FROM {s}.external_expenses WHERE request_id = $1', [requestId]);
         if (same) return { id: Number(same.id), duplicate: true };
       }
+      // Mismo concepto, fecha y total en los últimos segundos = doble clic (repartido o no).
       const recent = await tx.get(
         `SELECT id, EXTRACT(EPOCH FROM (now() - created_at)) AS age
            FROM {s}.external_expenses
-          WHERE source = 'manual' AND created_by = $1 AND COALESCE(branch_id, 0) = $2 AND expense_date = $3::date
-            AND amount = $4 AND lower(concept) = lower($5)
-            AND created_at > now() - ($6 * interval '1 second')
+          WHERE source = 'manual' AND created_by = $1 AND expense_date = $2::date
+            AND COALESCE(split_total, amount) = $3 AND lower(concept) = lower($4)
+            AND created_at > now() - ($5 * interval '1 second')
           ORDER BY id DESC LIMIT 1`,
-        [req.user.username, input.branchId || 0, input.date, input.amount, input.concept, DUPLICATE_WINDOW_SECONDS]
+        [req.user.username, input.date, input.amount, input.concept, DUPLICATE_WINDOW_SECONDS]
       );
       if (recent) return { blocked: true, age: Number(recent.age) };
-      const created = await tx.get(
-        `INSERT INTO {s}.external_expenses
-           (source, kind, origin, branch_id, branch_name, expense_date, concept, category_name, payment_method, amount, notes, created_by, request_id)
-         VALUES ('manual', 'expense', 'manual', $1, $2, $3::date, $4, $5, $6, $7, $8, $9, $10)
-         RETURNING id`,
-        [input.branchId, branch.name, input.date, input.concept, input.category, input.paymentMethod, input.amount, input.notes, req.user.username, requestId]
-      );
-      return { id: Number(created.id), duplicate: false };
+      const ids = await insertManualExternal(tx, input, names, { createdBy: req.user.username, requestId });
+      return { id: ids[0], ids, duplicate: false };
     });
     if (outcome.blocked) return res.status(409).json({ error: duplicateMessage('este gasto externo', outcome.age), duplicate: true });
-    res.json({ ok: true, id: outcome.id, duplicate: outcome.duplicate });
+    res.json({ ok: true, id: outcome.id, branches: outcome.ids?.length || 1, duplicate: outcome.duplicate });
   } catch (error) {
     next(error);
   }
 });
 
+// Editar reescribe el gasto completo (todas sus sucursales) conservando quién y cuándo lo capturó.
 router.put('/external-expenses/:id', requireModules('ventas'), async (req, res, next) => {
   try {
     await ensureExternalExpensesSchema(req.tdb);
@@ -1100,16 +1194,23 @@ router.put('/external-expenses/:id', requireModules('ventas'), async (req, res, 
     if (!row) return;
     const input = parseManualExternalExpense(req.body);
     if (input.error) return res.status(400).json({ error: input.error });
-    const branch = await manualExternalBranch(req.tdb, input.branchId);
-    if (!branch) return res.status(400).json({ error: 'La sucursal no es válida' });
-    await req.tdb.run(
-      `UPDATE {s}.external_expenses
-          SET branch_id = $2, branch_name = $3, expense_date = $4::date, concept = $5, category_name = $6,
-              payment_method = $7, amount = $8, notes = $9, updated_at = now()
-        WHERE id = $1 AND source = 'manual'`,
-      [row.id, input.branchId, branch.name, input.date, input.concept, input.category, input.paymentMethod, input.amount, input.notes]
-    );
-    res.json({ ok: true, id: Number(row.id) });
+    const names = await manualExternalBranches(req.tdb, input.allocations);
+    if (!names) return res.status(400).json({ error: 'Una de las sucursales no es válida' });
+    const result = await req.tdb.tx(async (tx) => {
+      await lockSubmission(tx, ['external-expense-edit', tx.schema, row.split_group || String(row.id)]);
+      const current = await externalGroupRows(tx, row);
+      if (!current.length) return null;
+      const first = current[0];
+      await tx.run('DELETE FROM {s}.external_expenses WHERE id = ANY($1::int[])', [current.map((item) => Number(item.id))]);
+      return insertManualExternal(tx, input, names, {
+        createdBy: first.created_by,
+        requestId: first.request_id,
+        splitGroup: row.split_group,
+        createdAt: first.created_at,
+      });
+    });
+    if (!result) return res.status(404).json({ error: 'El gasto ya no existe' });
+    res.json({ ok: true, id: result[0], branches: result.length });
   } catch (error) {
     next(error);
   }
@@ -1120,8 +1221,10 @@ router.delete('/external-expenses/:id', requireModules('ventas'), async (req, re
     await ensureExternalExpensesSchema(req.tdb);
     const row = await editableExternal(req, res);
     if (!row) return;
-    await req.tdb.run("DELETE FROM {s}.external_expenses WHERE id = $1 AND source = 'manual'", [row.id]);
-    res.json({ ok: true });
+    const result = row.split_group
+      ? await req.tdb.run("DELETE FROM {s}.external_expenses WHERE split_group = $1 AND source = 'manual'", [row.split_group])
+      : await req.tdb.run("DELETE FROM {s}.external_expenses WHERE id = $1 AND source = 'manual'", [row.id]);
+    res.json({ ok: true, deleted: Number(result?.rowCount ?? result?.changes ?? 1) });
   } catch (error) {
     next(error);
   }

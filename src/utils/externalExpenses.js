@@ -58,6 +58,12 @@ async function ensureExternalExpensesSchema(t) {
     CREATE INDEX IF NOT EXISTS idx_external_expenses_date ON {s}.external_expenses(expense_date);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_external_expenses_ref ON {s}.external_expenses(source, source_ref) WHERE source_ref IS NOT NULL;
     CREATE UNIQUE INDEX IF NOT EXISTS idx_external_expenses_request ON {s}.external_expenses(request_id) WHERE request_id IS NOT NULL;
+    -- Un gasto manual repartido entre varias sucursales es un renglón por sucursal con el mismo
+    -- split_group: así cada sucursal suma su parte sin cambiar los reportes.
+    ALTER TABLE {s}.external_expenses ADD COLUMN IF NOT EXISTS split_group TEXT;
+    ALTER TABLE {s}.external_expenses ADD COLUMN IF NOT EXISTS split_mode TEXT NOT NULL DEFAULT '';
+    ALTER TABLE {s}.external_expenses ADD COLUMN IF NOT EXISTS split_total NUMERIC(14,2);
+    CREATE INDEX IF NOT EXISTS idx_external_expenses_split ON {s}.external_expenses(split_group) WHERE split_group IS NOT NULL;
   `);
   ensuredSchemas.add(t.schema);
 }
@@ -140,7 +146,31 @@ async function replaceBancosExpenses(tx, rows) {
   }
 }
 
-/** Datos del formulario manual. Devuelve `{ error }` o el gasto limpio. */
+const MAX_SPLIT_BRANCHES = 50;
+const SPLIT_MODES = new Set(['equal', 'custom']);
+
+/** Reparte `total` en `count` partes iguales al centavo; los centavos sobrantes van a las primeras. */
+function splitEqually(total, count) {
+  const cents = Math.round(Number(total) * 100);
+  const base = Math.floor(cents / count);
+  const extra = cents - base * count;
+  return Array.from({ length: count }, (_, i) => (base + (i < extra ? 1 : 0)) / 100);
+}
+
+function parseBranchKey(raw) {
+  const key = String(raw ?? '').trim().toLowerCase();
+  if (!key || key === 'general') return { id: null };
+  const id = Number.parseInt(key, 10);
+  if (!Number.isSafeInteger(id) || id <= 0 || String(id) !== key) return { error: true };
+  return { id };
+}
+
+/**
+ * Datos del formulario manual. Devuelve `{ error }` o el gasto limpio con su reparto:
+ * `allocations` = [{ branchId (null = sin sucursal), amount }], que suman exactamente `amount`.
+ * `branches` (lista) reparte el gasto entre varias sucursales; `branch` (uno) se sigue aceptando.
+ * "Sin sucursal" es un gasto general: no se combina con sucursales.
+ */
 function parseManualExternalExpense(body = {}) {
   const date = String(body.date || '');
   if (!isIsoDate(date)) return { error: 'Selecciona una fecha válida' };
@@ -148,18 +178,53 @@ function parseManualExternalExpense(body = {}) {
   if (concept.length < 2) return { error: 'Escribe el concepto del gasto' };
   const amount = money(Number(body.amount));
   if (!(amount > 0) || amount > 1e10) return { error: 'El gasto debe ser mayor a cero' };
-  const branchRaw = String(body.branch ?? 'general').trim().toLowerCase();
-  let branchId = null;
-  if (branchRaw && branchRaw !== 'general') {
-    branchId = Number.parseInt(branchRaw, 10);
-    if (!Number.isSafeInteger(branchId) || branchId <= 0) return { error: 'La sucursal no es válida' };
+
+  const rawBranches = Array.isArray(body.branches) && body.branches.length ? body.branches : [body.branch ?? 'general'];
+  if (rawBranches.length > MAX_SPLIT_BRANCHES) return { error: `Máximo ${MAX_SPLIT_BRANCHES} sucursales por gasto` };
+  const branchIds = [];
+  for (const raw of rawBranches) {
+    const parsed = parseBranchKey(raw);
+    if (parsed.error) return { error: 'La sucursal no es válida' };
+    if (!branchIds.includes(parsed.id)) branchIds.push(parsed.id);
   }
+  if (branchIds.length > 1 && branchIds.includes(null)) {
+    return { error: 'Un gasto general (sin sucursal) no se reparte: elige sólo sucursales o sólo "Sin sucursal"' };
+  }
+
+  let splitMode = '';
+  let allocations;
+  if (branchIds.length === 1) {
+    allocations = [{ branchId: branchIds[0], amount }];
+  } else {
+    splitMode = SPLIT_MODES.has(body.split) ? body.split : 'equal';
+    if (splitMode === 'equal') {
+      if (Math.round(amount * 100) < branchIds.length) return { error: 'El monto es muy chico para repartirlo entre esas sucursales' };
+      const parts = splitEqually(amount, branchIds.length);
+      allocations = branchIds.map((branchId, i) => ({ branchId, amount: parts[i] }));
+    } else {
+      const given = new Map();
+      for (const item of Array.isArray(body.allocations) ? body.allocations : []) {
+        const parsed = parseBranchKey(item?.branch);
+        if (parsed.error || parsed.id === null) return { error: 'La sucursal de un monto repartido no es válida' };
+        given.set(parsed.id, money(Number(item?.amount)));
+      }
+      allocations = branchIds.map((branchId) => ({ branchId, amount: given.get(branchId) ?? 0 }));
+      if (allocations.some((item) => !(item.amount > 0))) return { error: 'Cada sucursal del reparto debe llevar un monto mayor a cero' };
+      const sum = money(allocations.reduce((acc, item) => acc + item.amount, 0));
+      if (Math.round(sum * 100) !== Math.round(amount * 100)) {
+        return { error: `Los montos por sucursal suman ${sum.toFixed(2)} y el gasto es de ${amount.toFixed(2)}: deben coincidir` };
+      }
+    }
+  }
+
   const paymentMethod = Object.hasOwn(PAYMENT_METHODS, body.paymentMethod) ? body.paymentMethod : 'transfer';
   return {
     date,
     concept,
     amount,
-    branchId,
+    branchId: allocations[0].branchId,
+    allocations,
+    splitMode,
     category: cleanText(body.category, 80),
     paymentMethod,
     notes: cleanText(body.notes, 240),
@@ -175,5 +240,7 @@ module.exports = {
   snapshotHash,
   replaceBancosExpenses,
   parseManualExternalExpense,
+  splitEqually,
+  cleanText,
   isIsoDate,
 };

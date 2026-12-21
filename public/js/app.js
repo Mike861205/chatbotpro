@@ -2970,16 +2970,7 @@ function populateSbrBranches() {
     select.value = SBR.branch;
     if (select.value !== SBR.branch) { SBR.branch = 'all'; select.value = 'all'; }
   }
-  const modalSelect = $('#externalExpenseBranch');
-  if (modalSelect) {
-    const current = modalSelect.value;
-    modalSelect.innerHTML = [
-      '<option value="general">Sin sucursal (gasto general)</option>',
-      ...branches.map((branch) => `<option value="${branch.id}">${esc(branch.name)}${branch.active ? '' : ' (inactiva)'}</option>`),
-    ].join('');
-    modalSelect.value = current || 'general';
-    if (!modalSelect.value) modalSelect.value = 'general';
-  }
+  if ($('#externalExpenseModal')?.classList.contains('show')) renderXeBranches();
 }
 
 async function loadSalesBranches() {
@@ -3127,12 +3118,41 @@ function sbrBancosStatusText(bancos = {}) {
   return `Bancos actualizó sus gastos externos el ${sbrDateTimeLabel(bancos.syncedAt)}${since}. Lo que corrijas o borres en Bancos se refleja aquí en la siguiente sincronización.`;
 }
 
+// Un gasto repartido llega como un renglón por sucursal: en la lista se ve como uno solo.
+function sbrExternalDisplayRows(rows) {
+  const out = [];
+  const groups = new Map();
+  for (const row of rows) {
+    if (!row.splitGroup) { out.push({ ...row, parts: null }); continue; }
+    let item = groups.get(row.splitGroup);
+    if (!item) {
+      item = { ...row, amount: 0, parts: [] };
+      groups.set(row.splitGroup, item);
+      out.push(item);
+    }
+    item.parts.push({ name: row.branchName, amount: Number(row.amount) || 0 });
+    item.amount = moneyNum(item.amount + (Number(row.amount) || 0));
+  }
+  out.forEach((item) => item.parts?.sort((x, y) => String(x.name).localeCompare(String(y.name), 'es', { numeric: true })));
+  return out;
+}
+
+function sbrExternalBranchCell(row) {
+  if (!row.parts) return esc(row.branchName);
+  const complete = row.parts.length >= row.splitCount;
+  if (!complete) {
+    return `${esc(row.parts.map((part) => part.name).join(' · '))}<small class="sbr-split-note"><i class="ph-bold ph-chart-pie-slice"></i> Su parte de ${fmtMoney(row.splitTotal ?? row.amount)} repartido en ${row.splitCount} sucursales</small>`;
+  }
+  return `<span class="sbr-split-badge"><i class="ph-bold ph-chart-pie-slice"></i> ${row.splitCount} sucursales</span><small>${row.parts.map((part) => `${esc(part.name)} ${fmtMoney(part.amount)}`).join(' · ')}</small>`;
+}
+
 function renderSbrExternal() {
   const card = $('.sbr-external-card');
   const external = SBR.data?.external;
   if (card) card.hidden = !external;
   if (!external) return;
-  const rows = external.rows || [];
+  const rows = sbrExternalDisplayRows(external.rows || []);
+  SBR.displayRows = rows;
   const s = SBR.data.summary || {};
   const summaryParts = [`${rows.length} gasto${rows.length === 1 ? '' : 's'} externo${rows.length === 1 ? '' : 's'}`, `Total ${fmtMoney(s.external)}`];
   if (Number(s.externalCommissions) > 0) summaryParts.push(`de ellos comisiones ${fmtMoney(s.externalCommissions)}`);
@@ -3156,8 +3176,8 @@ function renderSbrExternal() {
   }
   host.innerHTML = `<table class="sbr-external-table"><thead><tr><th>Fecha</th><th>Sucursal</th><th>Concepto</th><th>Origen</th><th>Monto</th><th></th></tr></thead><tbody>${pageRows.map((row) => `<tr>
       <td><b>${esc(sbrDateLabel(row.date))}</b>${row.source === 'manual' && row.createdAt ? `<small>Capturado ${esc(row.createdAt)}${row.createdBy ? ` · ${esc(row.createdBy)}` : ''}</small>` : ''}</td>
-      <td>${esc(row.branchName)}</td>
-      <td><b>${esc(row.concept)}</b>${row.categoryName ? `<small>${esc(row.categoryName)}</small>` : ''}${row.notes ? `<small>${esc(row.notes)}</small>` : ''}</td>
+      <td>${sbrExternalBranchCell(row)}</td>
+      <td><b>${esc(row.concept)}</b>${row.categoryName ? `<small><span class="sbr-category-tag">${esc(row.categoryName)}</span></small>` : ''}${row.notes ? `<small>${esc(row.notes)}</small>` : ''}</td>
       <td><span class="sbr-origin sbr-origin-${row.source === 'manual' ? 'manual' : 'bancos'}">${esc(sbrOriginLabel(row))}</span>${row.accountName || row.paymentLabel ? `<small>${esc(row.accountName || row.paymentLabel)}</small>` : ''}</td>
       <td><b class="sales-value-loss">${fmtMoney(row.amount)}</b></td>
       <td class="sbr-external-actions">${row.editable
@@ -3183,32 +3203,318 @@ function loadSalesView() {
   return loadSalesReport();
 }
 
-function openExternalExpenseModal(row = null) {
-  $('#externalExpenseModalTitle').textContent = row ? 'Editar gasto externo' : 'Agregar gasto externo';
-  $('#externalExpenseId').value = row ? String(row.id) : '';
-  $('#externalExpenseDate').value = row?.date || businessIsoDate();
-  const branchSelect = $('#externalExpenseBranch');
-  branchSelect.value = row ? row.branchKey : (!['all', 'general'].includes(SBR.branch) ? SBR.branch : 'general');
-  if (!branchSelect.value) branchSelect.value = 'general';
-  $('#externalExpenseConcept').value = row?.concept || '';
-  $('#externalExpenseCategory').value = row?.categoryName || '';
-  $('#externalExpensePayment').value = row?.paymentMethod || 'transfer';
-  $('#externalExpenseAmount').value = row ? String(row.amount) : '';
-  $('#externalExpenseNotes').value = row?.notes || '';
+/* Formulario de gasto externo: una o varias sucursales (el gasto se reparte), categorías del módulo
+   Gastos con alta rápida, y forma de pago. Un gasto repartido se guarda como un renglón por sucursal. */
+const XE = { branches: ['general'], split: 'equal', custom: new Map(), categories: [], categoryRequest: 0 };
+
+function xeBranchOptions() {
+  return (SBR.data?.branches || []).map((branch) => ({ key: String(branch.id), name: branch.name, active: branch.active !== false }));
+}
+
+function xeBranchName(key) {
+  if (key === 'general') return 'Sin sucursal';
+  return xeBranchOptions().find((branch) => branch.key === String(key))?.name || 'Sucursal';
+}
+
+function xeTotal() {
+  return moneyNum($('#externalExpenseAmount')?.value || 0);
+}
+
+// Mismo reparto que el servidor: partes iguales al centavo, los centavos sobrantes a las primeras.
+function xeEqualParts(total, count) {
+  const cents = Math.round(Number(total || 0) * 100);
+  const base = Math.floor(cents / count);
+  const extra = cents - base * count;
+  return Array.from({ length: count }, (_, i) => (base + (i < extra ? 1 : 0)) / 100);
+}
+
+function xeAllocations() {
+  const keys = XE.branches;
+  if (keys.length <= 1) return keys.map((key) => ({ key, amount: xeTotal() }));
+  if (XE.split === 'equal') {
+    const parts = xeEqualParts(xeTotal(), keys.length);
+    return keys.map((key, i) => ({ key, amount: parts[i] }));
+  }
+  return keys.map((key) => ({ key, amount: moneyNum(XE.custom.get(key) || 0) }));
+}
+
+function renderXeBranches() {
+  const host = $('#externalExpenseBranches');
+  if (!host) return;
+  const options = xeBranchOptions();
+  const shown = options.filter((branch) => branch.active || XE.branches.includes(branch.key));
+  const activeKeys = options.filter((branch) => branch.active).map((branch) => branch.key);
+  const allOn = activeKeys.length > 1 && activeKeys.every((key) => XE.branches.includes(key));
+  const chip = (key, label, icon, extraClass = '') => {
+    const on = XE.branches.includes(key);
+    return `<button type="button" class="xe-chip ${extraClass} ${on ? 'on' : ''}" data-xe-branch="${esc(key)}" aria-pressed="${on}"><i class="ph-bold ${on ? 'ph-check-circle' : icon}"></i> ${esc(label)}</button>`;
+  };
+  host.innerHTML = [
+    chip('general', 'Sin sucursal (gasto general)', 'ph-buildings', 'xe-chip-general'),
+    ...shown.map((branch) => chip(branch.key, branch.active ? branch.name : `${branch.name} (inactiva)`, 'ph-storefront')),
+    activeKeys.length > 1 ? `<button type="button" class="xe-chip xe-chip-all ${allOn ? 'on' : ''}" data-xe-branch="__all" aria-pressed="${allOn}"><i class="ph-bold ph-stack"></i> ${allOn ? 'Quitar todas' : 'Todas las sucursales'}</button>` : '',
+  ].join('');
+  renderXeSplit();
+}
+
+function renderXeSplit() {
+  const panel = $('#externalExpenseSplit');
+  if (!panel) return;
+  const splitting = XE.branches.length > 1;
+  panel.hidden = !splitting;
+  document.querySelectorAll('#externalExpenseSplitMode [data-xe-split]').forEach((button) => button.classList.toggle('on', button.dataset.xeSplit === XE.split));
+  if (splitting) {
+    const total = xeTotal();
+    const custom = XE.split === 'custom';
+    $('#externalExpenseSplitRows').innerHTML = xeAllocations().map((item) => {
+      const pct = total > 0 ? (item.amount / total) * 100 : 0;
+      return `<div class="xe-split-row">
+        <span class="xe-split-name"><i class="ph-bold ph-storefront"></i> ${esc(xeBranchName(item.key))}</span>
+        <span class="xe-split-bar"><i style="width:${Math.min(100, pct).toFixed(1)}%"></i></span>
+        <span class="xe-split-pct">${pct.toFixed(pct > 0 && pct < 10 ? 1 : 0)}%</span>
+        ${custom
+          ? `<span class="xe-amount xe-amount-sm"><span aria-hidden="true">$</span><input type="number" min="0.01" step="0.01" inputmode="decimal" data-xe-part="${esc(item.key)}" value="${item.amount ? item.amount.toFixed(2) : ''}" aria-label="Monto de ${esc(xeBranchName(item.key))}" /></span>`
+          : `<b class="xe-split-amount">${fmtMoney(item.amount)}</b>`}
+      </div>`;
+    }).join('');
+  }
+  renderXeStatus();
+}
+
+// Estado del reparto y resumen del pie; no vuelve a pintar los montos para no perder el cursor.
+function renderXeStatus() {
+  const total = xeTotal();
+  const parts = xeAllocations();
+  const status = $('#externalExpenseSplitStatus');
+  if (status && XE.branches.length > 1) {
+    const sum = moneyNum(parts.reduce((acc, item) => acc + item.amount, 0));
+    const diff = moneyNum(total - sum);
+    let text = `Se reparte ${fmtMoney(total)} entre ${parts.length} sucursales.`;
+    let tone = 'ok';
+    if (XE.split === 'custom') {
+      if (!total) { text = 'Escribe primero el monto total.'; tone = 'warn'; }
+      else if (Math.abs(diff) < 0.005) text = `Cuadra: ${fmtMoney(sum)} repartidos de ${fmtMoney(total)}.`;
+      else if (diff > 0) { text = `Falta repartir ${fmtMoney(diff)} (llevas ${fmtMoney(sum)} de ${fmtMoney(total)}).`; tone = 'warn'; }
+      else { text = `Te pasaste por ${fmtMoney(-diff)} (llevas ${fmtMoney(sum)} de ${fmtMoney(total)}).`; tone = 'error'; }
+    }
+    status.className = `xe-split-status is-${tone}`;
+    status.innerHTML = `<i class="ph-bold ${tone === 'ok' ? 'ph-check-circle' : 'ph-warning-circle'}"></i> ${esc(text)}`;
+  }
+  const summary = $('#externalExpenseSummary');
+  if (summary) {
+    const where = XE.branches.length > 1
+      ? `${XE.branches.length} sucursales${XE.split === 'equal' && total ? ` · ${fmtMoney(parts[0].amount)} c/u` : ''}`
+      : xeBranchName(XE.branches[0]);
+    summary.innerHTML = total ? `<small>Restará de la utilidad</small><b>${fmtMoney(total)}</b><span>${esc(where)}</span>` : '';
+  }
+}
+
+function setXeBranches(keys) {
+  XE.branches = keys.length ? keys : ['general'];
+  for (const key of [...XE.custom.keys()]) if (!XE.branches.includes(key)) XE.custom.delete(key);
+  renderXeBranches();
+}
+
+function setXeSplit(mode) {
+  if (mode === 'custom' && XE.split !== 'custom') {
+    // Arranca de partes iguales para sólo ajustar lo que cambie.
+    const parts = xeEqualParts(xeTotal(), XE.branches.length);
+    XE.branches.forEach((key, i) => { if (!XE.custom.get(key)) XE.custom.set(key, parts[i]); });
+  }
+  XE.split = mode === 'custom' ? 'custom' : 'equal';
+  renderXeSplit();
+}
+
+function setXePayment(method) {
+  const value = ['transfer', 'card', 'cash', 'other'].includes(method) ? method : 'transfer';
+  $('#externalExpensePayment').value = value;
+  document.querySelectorAll('#externalExpensePaymentPicker [data-xe-pay]').forEach((button) => {
+    const on = button.dataset.xePay === value;
+    button.classList.toggle('on', on);
+    button.setAttribute('aria-checked', String(on));
+  });
+}
+
+function renderXeCategories(selected = $('#externalExpenseCategory')?.value || '') {
+  const select = $('#externalExpenseCategory');
+  if (!select) return;
+  const catalog = XE.categories.filter((item) => item.source === 'catalog');
+  const used = XE.categories.filter((item) => item.source !== 'catalog');
+  const known = new Set(XE.categories.map((item) => item.name.toLowerCase()));
+  const orphan = selected && !known.has(selected.toLowerCase()) ? `<option value="${esc(selected)}">${esc(selected)}</option>` : '';
+  select.innerHTML = [
+    '<option value="">Sin categoría</option>',
+    orphan,
+    catalog.length ? `<optgroup label="Categorías de gastos">${catalog.map((item) => `<option value="${esc(item.name)}">${esc(item.name)}</option>`).join('')}</optgroup>` : '',
+    used.length ? `<optgroup label="Usadas en gastos externos">${used.map((item) => `<option value="${esc(item.name)}">${esc(item.name)}</option>`).join('')}</optgroup>` : '',
+    '<option value="__new">＋ Crear categoría nueva…</option>',
+  ].join('');
+  select.value = selected;
+  if (select.value !== selected) select.value = '';
+  select.dataset.previous = select.value;
+}
+
+async function loadXeCategories(selected) {
+  const request = ++XE.categoryRequest;
+  renderXeCategories(selected);
+  try {
+    const data = await api('/api/sales/external-expenses/categories');
+    if (request !== XE.categoryRequest) return;
+    XE.categories = Array.isArray(data.categories) ? data.categories : [];
+    renderXeCategories($('#externalExpenseCategory').value || selected);
+  } catch (error) {
+    if (request === XE.categoryRequest) toast(error.message || 'No se pudieron cargar las categorías', true);
+  }
+}
+
+function toggleXeNewCategory(show) {
+  $('#externalExpenseNewCategory').hidden = !show;
+  $('#externalExpenseCategory').hidden = show;
+  if (show) {
+    $('#externalExpenseNewCategoryName').value = '';
+    setTimeout(() => $('#externalExpenseNewCategoryName')?.focus(), 30);
+  }
+}
+
+async function createXeCategory() {
+  const input = $('#externalExpenseNewCategoryName');
+  const name = input.value.trim().replace(/\s+/g, ' ');
+  if (name.length < 2) { toast('Escribe un nombre de al menos dos caracteres', true); input.focus(); return; }
+  const button = $('#externalExpenseNewCategorySave');
+  try {
+    const done = await runPosActionOnce('external-expense-category', [button], () => api('/api/sales/external-expenses/categories', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }),
+    }));
+    if (done === undefined) return;
+    const saved = done?.name || name;
+    if (!XE.categories.some((item) => item.name.toLowerCase() === saved.toLowerCase())) {
+      XE.categories = [...XE.categories, { name: saved, source: 'catalog' }].sort((a, b) => a.name.localeCompare(b.name, 'es'));
+    }
+    toggleXeNewCategory(false);
+    renderXeCategories(saved);
+    toast(done?.existed ? `La categoría "${saved}" ya existía: quedó seleccionada` : `Categoría "${saved}" creada`);
+  } catch (error) {
+    toast(error.message || 'No se pudo crear la categoría', true);
+  }
+}
+
+function fillExternalExpenseForm(detail = null) {
+  $('#externalExpenseModalTitle').textContent = detail ? 'Editar gasto externo' : 'Agregar gasto externo';
+  $('#externalExpenseSubmit').innerHTML = `<i class="ph-bold ph-floppy-disk"></i> ${detail ? 'Guardar cambios' : 'Guardar gasto'}`;
+  $('#externalExpenseId').value = detail ? String(detail.id) : '';
+  $('#externalExpenseDate').value = detail?.date || businessIsoDate();
+  $('#externalExpenseConcept').value = detail?.concept || '';
+  $('#externalExpenseAmount').value = detail ? Number(detail.amount).toFixed(2) : '';
+  $('#externalExpenseNotes').value = detail?.notes || '';
+  setXePayment(detail?.paymentMethod || 'transfer');
+  toggleXeNewCategory(false);
+  XE.custom = new Map();
+  if (detail) {
+    XE.split = detail.split === 'custom' ? 'custom' : 'equal';
+    (detail.allocations || []).forEach((item) => XE.custom.set(String(item.branch), Number(item.amount)));
+    XE.branches = (detail.allocations || []).map((item) => String(item.branch));
+  } else {
+    XE.split = 'equal';
+    XE.branches = !['all', 'general'].includes(SBR.branch) ? [String(SBR.branch)] : ['general'];
+  }
+  if (!XE.branches.length) XE.branches = ['general'];
+  renderXeBranches();
+  loadXeCategories(detail?.category || '');
+}
+
+async function openExternalExpenseModal(id = 0) {
+  let detail = null;
+  if (id) {
+    try {
+      detail = await api(`/api/sales/external-expenses/${id}`);
+    } catch (error) {
+      toast(error.message || 'No se pudo abrir el gasto', true);
+      return;
+    }
+  }
+  fillExternalExpenseForm(detail);
   openModal('externalExpenseModal');
   setTimeout(() => $('#externalExpenseConcept')?.focus(), 50);
 }
 
+$('#externalExpenseBranches')?.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-xe-branch]');
+  if (!button) return;
+  const key = button.dataset.xeBranch;
+  if (key === 'general') { setXeBranches(['general']); return; }
+  const activeKeys = xeBranchOptions().filter((branch) => branch.active).map((branch) => branch.key);
+  if (key === '__all') {
+    const allOn = activeKeys.every((item) => XE.branches.includes(item));
+    setXeBranches(allOn ? [] : activeKeys);
+    return;
+  }
+  const current = XE.branches.filter((item) => item !== 'general');
+  setXeBranches(current.includes(key) ? current.filter((item) => item !== key) : [...current, key]);
+});
+$('#externalExpenseSplitMode')?.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-xe-split]');
+  if (button) setXeSplit(button.dataset.xeSplit);
+});
+$('#externalExpenseSplitRows')?.addEventListener('input', (event) => {
+  const input = event.target.closest('[data-xe-part]');
+  if (!input) return;
+  XE.custom.set(input.dataset.xePart, moneyNum(input.value || 0));
+  // Barra y porcentaje de cada fila al momento, sin volver a pintar los campos (no se pierde el cursor).
+  const total = xeTotal();
+  document.querySelectorAll('#externalExpenseSplitRows [data-xe-part]').forEach((field) => {
+    const row = field.closest('.xe-split-row');
+    const pct = total > 0 ? (moneyNum(field.value || 0) / total) * 100 : 0;
+    row.querySelector('.xe-split-bar i').style.width = `${Math.min(100, pct).toFixed(1)}%`;
+    row.querySelector('.xe-split-pct').textContent = `${pct.toFixed(pct > 0 && pct < 10 ? 1 : 0)}%`;
+    row.classList.toggle('is-over', pct > 100.001);
+  });
+  renderXeStatus();
+});
+$('#externalExpenseAmount')?.addEventListener('input', () => {
+  if (XE.branches.length > 1 && XE.split === 'equal') renderXeSplit();
+  else if (XE.branches.length > 1) $('#externalExpenseSplitRows [data-xe-part]')?.dispatchEvent(new Event('input', { bubbles: true }));
+  else renderXeStatus();
+});
+$('#externalExpensePaymentPicker')?.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-xe-pay]');
+  if (button) setXePayment(button.dataset.xePay);
+});
+$('#externalExpenseCategory')?.addEventListener('change', (event) => {
+  if (event.target.value === '__new') {
+    event.target.value = event.target.dataset.previous || '';
+    toggleXeNewCategory(true);
+    return;
+  }
+  event.target.dataset.previous = event.target.value;
+});
+$('#externalExpenseNewCategorySave')?.addEventListener('click', createXeCategory);
+$('#externalExpenseNewCategoryCancel')?.addEventListener('click', () => toggleXeNewCategory(false));
+$('#externalExpenseNewCategoryName')?.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') { event.preventDefault(); createXeCategory(); }
+  if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); toggleXeNewCategory(false); }
+});
+
 $('#externalExpenseForm')?.addEventListener('submit', async (event) => {
   event.preventDefault();
   const id = Number($('#externalExpenseId').value) || 0;
+  if (!$('#externalExpenseNewCategory').hidden) { toast('Termina de crear la categoría o cancélala', true); return; }
+  const total = xeTotal();
+  if (!(total > 0)) { toast('Escribe el monto del gasto', true); $('#externalExpenseAmount').focus(); return; }
+  const allocations = xeAllocations();
+  if (XE.branches.length > 1 && XE.split === 'custom') {
+    const sum = moneyNum(allocations.reduce((acc, item) => acc + item.amount, 0));
+    if (allocations.some((item) => !(item.amount > 0))) { toast('Cada sucursal del reparto debe llevar un monto mayor a cero', true); return; }
+    if (Math.abs(sum - total) >= 0.005) { toast(`Los montos por sucursal suman ${fmtMoney(sum)} y el gasto es de ${fmtMoney(total)}: deben coincidir`, true); return; }
+  }
   const payload = {
     date: $('#externalExpenseDate').value,
-    branch: $('#externalExpenseBranch').value || 'general',
+    branches: [...XE.branches],
+    split: XE.split,
+    allocations: allocations.map((item) => ({ branch: item.key, amount: item.amount })),
     concept: $('#externalExpenseConcept').value.trim(),
-    category: $('#externalExpenseCategory').value.trim(),
+    category: $('#externalExpenseCategory').value === '__new' ? '' : $('#externalExpenseCategory').value.trim(),
     paymentMethod: $('#externalExpensePayment').value,
-    amount: Number($('#externalExpenseAmount').value),
+    amount: total,
     notes: $('#externalExpenseNotes').value.trim(),
   };
   const buttons = [event.submitter, $('#externalExpenseSubmit')];
@@ -3237,7 +3543,8 @@ $('#externalExpenseForm')?.addEventListener('submit', async (event) => {
     return;
   }
   closeModal('externalExpenseModal');
-  toast(id ? 'Gasto externo actualizado' : 'Gasto externo registrado');
+  const where = XE.branches.length > 1 ? ` y repartido en ${XE.branches.length} sucursales` : '';
+  toast(id ? `Gasto externo actualizado${where}` : `Gasto externo registrado${where}`);
   loadSalesBranches();
 });
 
@@ -3245,10 +3552,15 @@ $('#sbrExternalTable')?.addEventListener('click', async (event) => {
   const editButton = event.target.closest('[data-sbr-edit]');
   const deleteButton = event.target.closest('[data-sbr-delete]');
   const id = Number(editButton?.dataset.sbrEdit || deleteButton?.dataset.sbrDelete || 0);
-  const row = (SBR.data?.external?.rows || []).find((item) => Number(item.id) === id);
+  const row = (SBR.displayRows || []).find((item) => Number(item.id) === id);
   if (!row) return;
-  if (editButton) { openExternalExpenseModal(row); return; }
-  const confirmed = await askConfirm('Eliminar gasto externo', `¿Eliminar "${row.concept}" por ${fmtMoney(row.amount)}? Dejará de restarse de la utilidad.`);
+  if (editButton) { openExternalExpenseModal(id); return; }
+  const split = row.splitCount > 1;
+  const amount = split ? (row.splitTotal ?? row.amount) : row.amount;
+  const confirmed = await askConfirm(
+    'Eliminar gasto externo',
+    `¿Eliminar "${row.concept}" por ${fmtMoney(amount)}?${split ? ` Está repartido en ${row.splitCount} sucursales: se quita de todas.` : ''} Dejará de restarse de la utilidad.`,
+  );
   if (!confirmed) return;
   try {
     const done = await runPosActionOnce(`external-expense-delete-${id}`, [deleteButton], () => api(`/api/sales/external-expenses/${id}`, { method: 'DELETE' }));
