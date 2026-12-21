@@ -9,6 +9,12 @@
   let PLAT_SHARE_CHART = null;
   let PLAT_TREND_CHART = null;
   let PLAT_BOUND = false;
+  // Detalle de pedidos: cerrado por defecto; con día/sucursal propios sólo se consulta lo que se pide.
+  let PLAT_ORDERS_OPEN = false;
+  let PLAT_ORDERS_DAY = 'all';
+  let PLAT_ORDERS_BRANCH = 'all';
+  let PLAT_ORDERS_VIEW = null; // { orders, totalOrders } cuando hay filtros propios; null = lo que ya trae el reporte
+  let PLAT_ORDERS_SEQ = 0;
 
   const PROVIDER_COLORS = {
     uber: '#06c167',
@@ -280,13 +286,98 @@
     });
   }
 
+  function platOrdersView() {
+    if (PLAT_ORDERS_VIEW) return PLAT_ORDERS_VIEW;
+    const orders = Array.isArray(PLAT_DATA?.orders) ? PLAT_DATA.orders : [];
+    return { orders, totalOrders: Number(PLAT_DATA?.summary?.totalOrders || orders.length) };
+  }
+
+  // Días y sucursales que sí tienen pedidos de plataformas en el reporte actual.
+  function populatePlatOrderFilters() {
+    const daySel = $('#platOrdersDay');
+    const dayField = $('#platOrdersDayField');
+    const branchSel = $('#platOrdersBranch');
+    const branchField = $('#platOrdersBranchField');
+    const days = (Array.isArray(PLAT_DATA?.timeline) ? PLAT_DATA.timeline : []).filter((d) => Number(d.orders || 0) > 0);
+    if (daySel) {
+      daySel.innerHTML = '<option value="all">Todos los días del periodo</option>'
+        + [...days].reverse().map((d) => `<option value="${esc(d.date)}">${platFmtDateShort(d.date)} · ${Number(d.orders)} pedido${Number(d.orders) === 1 ? '' : 's'}</option>`).join('');
+      daySel.value = PLAT_ORDERS_DAY;
+    }
+    if (dayField) dayField.hidden = days.length <= 1;
+    const branches = Array.isArray(PLAT_DATA?.branchBreakdown) ? PLAT_DATA.branchBreakdown : [];
+    if (branchSel) {
+      branchSel.innerHTML = '<option value="all">Todas las sucursales</option>'
+        + branches.map((b) => `<option value="${b.branchId > 0 ? b.branchId : 'general'}">${esc(b.branchName)} · ${Number(b.orders || 0)} pedido${Number(b.orders) === 1 ? '' : 's'}</option>`).join('');
+      branchSel.value = PLAT_ORDERS_BRANCH;
+    }
+    // Con una sola sucursal (o ya filtrada arriba) no hay nada que elegir.
+    if (branchField) branchField.hidden = branches.length <= 1;
+  }
+
+  async function loadPlatOrdersView() {
+    if (PLAT_ORDERS_DAY === 'all' && PLAT_ORDERS_BRANCH === 'all') {
+      PLAT_ORDERS_SEQ += 1;
+      PLAT_ORDERS_VIEW = null;
+      renderPlatOrders();
+      return;
+    }
+    const seq = ++PLAT_ORDERS_SEQ;
+    const period = PLAT_DATA?.period || {};
+    const startDate = PLAT_ORDERS_DAY !== 'all' ? PLAT_ORDERS_DAY : period.startDate;
+    const endDate = PLAT_ORDERS_DAY !== 'all' ? PLAT_ORDERS_DAY : period.endDate;
+    const params = new URLSearchParams();
+    params.set('period', 'custom');
+    params.set('startDate', startDate || '');
+    params.set('endDate', endDate || '');
+    params.set('branch', PLAT_ORDERS_BRANCH !== 'all' ? PLAT_ORDERS_BRANCH : PLAT_BRANCH);
+    params.set('provider', PLAT_PROVIDER);
+    params.set('detail', '1');
+    try {
+      const data = await api(`/api/sales/platforms?${params.toString()}`);
+      if (seq !== PLAT_ORDERS_SEQ) return; // llegó tarde: ya cambió el filtro
+      PLAT_ORDERS_VIEW = {
+        orders: Array.isArray(data?.orders) ? data.orders : [],
+        totalOrders: Number(data?.totalOrders || 0),
+      };
+      renderPlatOrders();
+    } catch (err) {
+      if (seq === PLAT_ORDERS_SEQ) toast(err.message || 'Error al cargar el detalle de pedidos', true);
+    }
+  }
+
   function renderPlatOrders() {
+    const card = $('#platOrdersCard');
+    const body = $('#platOrdersBody');
     const tbody = $('#platOrdersTbody');
     const hint = $('#platOrdersCountHint');
-    const orders = Array.isArray(PLAT_DATA?.orders) ? PLAT_DATA.orders : [];
-    if (hint) {
-      hint.textContent = `${orders.length} pedido${orders.length === 1 ? '' : 's'} en el filtro actual${PLAT_DATA?.summary?.totalOrders > orders.length ? ` (mostrando los ${orders.length} más recientes)` : ''}.`;
+    const toggle = $('#platOrdersToggle');
+    const { orders, totalOrders } = platOrdersView();
+    const filtered = PLAT_ORDERS_DAY !== 'all' || PLAT_ORDERS_BRANCH !== 'all';
+    const plural = (n) => `${n} pedido${n === 1 ? '' : 's'}`;
+
+    if (card) card.classList.toggle('is-open', PLAT_ORDERS_OPEN);
+    if (body) body.hidden = !PLAT_ORDERS_OPEN;
+    if (toggle) {
+      toggle.setAttribute('aria-expanded', PLAT_ORDERS_OPEN ? 'true' : 'false');
+      const label = $('#platOrdersToggleText');
+      const icon = $('#platOrdersToggleIcon');
+      if (label) label.textContent = PLAT_ORDERS_OPEN ? 'Ocultar detalle' : 'Ver detalle';
+      if (icon) icon.className = `ph-bold ${PLAT_ORDERS_OPEN ? 'ph-caret-up' : 'ph-caret-down'}`;
     }
+    if (hint) {
+      const total = Number(PLAT_DATA?.summary?.totalOrders || 0);
+      if (!PLAT_ORDERS_OPEN) {
+        hint.textContent = total
+          ? `${plural(total)} en el filtro actual. Ábrelo solo si quieres revisarlos uno por uno.`
+          : 'No hay pedidos de plataformas en el filtro actual.';
+      } else {
+        hint.textContent = `${plural(orders.length)} ${filtered ? 'con los filtros del detalle' : 'en el filtro actual'}${totalOrders > orders.length ? ` (mostrando los ${orders.length} más recientes: afina por día o sucursal)` : ''}.`;
+      }
+    }
+    // Cerrado no se arma la tabla: sólo cuesta cuando el tenant la pide.
+    if (!PLAT_ORDERS_OPEN) return;
+    populatePlatOrderFilters();
     if (!tbody) return;
     if (!orders.length) {
       tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">No hay pedidos de plataformas para los filtros seleccionados.</td></tr>`;
@@ -536,6 +627,19 @@
       loadPlatformsReport();
     });
 
+    $('#platOrdersToggle')?.addEventListener('click', () => {
+      PLAT_ORDERS_OPEN = !PLAT_ORDERS_OPEN;
+      renderPlatOrders();
+    });
+    $('#platOrdersDay')?.addEventListener('change', (e) => {
+      PLAT_ORDERS_DAY = e.target.value || 'all';
+      loadPlatOrdersView();
+    });
+    $('#platOrdersBranch')?.addEventListener('change', (e) => {
+      PLAT_ORDERS_BRANCH = e.target.value || 'all';
+      loadPlatOrdersView();
+    });
+
     $('#platRefreshBtn')?.addEventListener('click', loadPlatformsReport);
     $('#platPdfBtn')?.addEventListener('click', exportPlatformsPdf);
     $('#platExcelBtn')?.addEventListener('click', exportPlatformsExcel);
@@ -555,6 +659,11 @@
 
     try {
       PLAT_DATA = await api(`/api/sales/platforms?${params.toString()}`);
+      // Un reporte nuevo cambia los días y sucursales disponibles: el detalle vuelve a "todos".
+      PLAT_ORDERS_DAY = 'all';
+      PLAT_ORDERS_BRANCH = 'all';
+      PLAT_ORDERS_VIEW = null;
+      PLAT_ORDERS_SEQ += 1;
       populatePlatBranches();
       renderPlatScope();
       renderPlatKpis();
@@ -566,5 +675,9 @@
     }
   }
 
-  window.loadPlatformsReport = loadPlatformsReport;
+  // Al entrar al módulo el detalle siempre arranca cerrado; los filtros de arriba lo recargan sin cerrarlo.
+  window.loadPlatformsReport = () => {
+    PLAT_ORDERS_OPEN = false;
+    return loadPlatformsReport();
+  };
 })();

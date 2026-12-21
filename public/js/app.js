@@ -855,6 +855,22 @@ async function submitMoneyOnce({ slot, payload, title, text, slowText, buttons =
   }
 }
 
+/* Una sola ejecución a la vez por acción: si el cajero vuelve a tocar el botón (doble clic, Enter repetido)
+   mientras la primera sigue en curso, el clic repetido se ignora. Devuelve `undefined` si se ignoró. */
+const POS_ACTION_LOCKS = new Set();
+async function runPosActionOnce(slot, buttons, action) {
+  if (POS_ACTION_LOCKS.has(slot)) return undefined;
+  POS_ACTION_LOCKS.add(slot);
+  const targets = [].concat(buttons || []).filter(Boolean);
+  targets.forEach((button) => { button.disabled = true; });
+  try {
+    return await action();
+  } finally {
+    targets.forEach((button) => { if (button.isConnected) button.disabled = false; });
+    POS_ACTION_LOCKS.delete(slot);
+  }
+}
+
 function moneySubmitErrorMessage(error, fallback, what = 'el gasto') {
   if (error?.status) return error.message || fallback;
   if (error?.name === 'AbortError') {
@@ -6684,18 +6700,34 @@ async function submitPosCancelSale() {
   if (!saleId) return toast('Venta inválida', true);
   if (!reason) return toast('Debes indicar un motivo de cancelación', true);
   
+  let result;
   try {
-    await api(`/api/pos/sales/${saleId}/cancel`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ reason, pin }),
+    result = await submitMoneyOnce({
+      slot: 'pos-cancel-sale',
+      payload: { saleId, reason, pin },
+      title: 'Cancelando venta…',
+      text: 'Estamos cancelando la venta. No cierres esta ventana ni vuelvas a presionar el botón.',
+      slowText: 'Está tardando más de lo normal. Espera un poco: la venta no se cancelará dos veces.',
+      buttons: [$('#posCancelSaleForm [type="submit"]')],
+      send: ({ signal }) => api(`/api/pos/sales/${saleId}/cancel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal,
+        body: JSON.stringify({ reason, pin }),
+      }),
     });
-    $('#posCancelSaleModal').classList.remove('show');
-    toast('Venta cancelada correctamente');
+  } catch (err) {
+    toast(moneySubmitErrorMessage(err, 'No se pudo cancelar la venta', 'la cancelación'), true);
+    return;
+  }
+  if (result === null) return; // ya hay una cancelación en curso: el clic repetido se ignora
+  $('#posCancelSaleModal').classList.remove('show');
+  toast('Venta cancelada correctamente');
+  try {
     await loadPos();
     await loadPosSalesHistory(POS_SALES_PAGE);
-  } catch (err) {
-    toast(err.message, true);
+  } catch (refreshError) {
+    toast('La venta se canceló, pero no se pudo actualizar la lista. Actualiza la pantalla.', true);
   }
 }
 
@@ -7922,9 +7954,24 @@ function exitPosTableAccount() {
   renderPosCart();
 }
 
+let POS_ROUND_IN_FLIGHT = false;
 async function sendActiveTableRound({ silent = false } = {}) {
   if (!POS_TABLE_ACCOUNT) return;
   if (!POS_CART.length) throw new Error('Agrega al menos un producto para enviar la ronda');
+  // Un clic repetido mientras la ronda se está enviando no debe mandar otra igual a cocina.
+  if (POS_ROUND_IN_FLIGHT) return null;
+  POS_ROUND_IN_FLIGHT = true;
+  const saveButton = $('#posSaveTable');
+  if (saveButton) saveButton.disabled = true;
+  try {
+    return await postActiveTableRound({ silent });
+  } finally {
+    POS_ROUND_IN_FLIGHT = false;
+    if (saveButton?.isConnected) saveButton.disabled = false;
+  }
+}
+
+async function postActiveTableRound({ silent = false } = {}) {
   const draftItems = posCartPayload();
   const result = await api(`/api/pos/table-accounts/${POS_TABLE_ACCOUNT.id}/rounds`, {
     method: 'POST',
@@ -8557,22 +8604,25 @@ function renderPosSession() {
     }));
     $('#posOpenForm')?.addEventListener('submit', async (e) => {
       e.preventDefault();
-      try {
-        setManagedPosBranchId(null);
-        await api('/api/pos/session/open', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            branchId: Number($('#posBranchSelect')?.value || 0) || null,
-            openingAmount: Number($('#posOpeningAmount').value || 0),
-            notes: $('#posOpeningNote').value,
-          }),
-        });
-        toast('Caja abierta correctamente');
-        await loadPos();
-      } catch (err) {
-        toast(err.message, true);
-      }
+      // Un doble clic en "Abrir caja" no debe intentar abrirla dos veces.
+      await runPosActionOnce('pos-open-session', [e.submitter, e.currentTarget.querySelector('[type="submit"]')], async () => {
+        try {
+          setManagedPosBranchId(null);
+          await api('/api/pos/session/open', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              branchId: Number($('#posBranchSelect')?.value || 0) || null,
+              openingAmount: Number($('#posOpeningAmount').value || 0),
+              notes: $('#posOpeningNote').value,
+            }),
+          });
+          toast('Caja abierta correctamente');
+          await loadPos();
+        } catch (err) {
+          toast(err.message, true);
+        }
+      });
     });
     return;
   }
@@ -9017,6 +9067,7 @@ function renderPosCart() {
       let checkoutAccount = tableAccount;
       if (tableAccount && POS_CART.length) {
         const roundResult = await sendActiveTableRound({ silent: true });
+        if (!roundResult) throw new Error('La ronda de la mesa se está enviando; espera un momento y vuelve a cobrar');
         checkoutAccount = roundResult.account;
       }
       const endpoint = editingCredit
@@ -10535,7 +10586,8 @@ $('#posPaymentEditCancel')?.addEventListener('click', () => $('#posPaymentEditMo
 $('#posRoundEditCancel')?.addEventListener('click', () => $('#posRoundEditModal').classList.remove('show'));
 $('#posRoundEditForm')?.addEventListener('submit', (event) => {
   event.preventDefault();
-  submitPosRoundEdit().catch((error) => toast(error.message, true));
+  runPosActionOnce('pos-round-edit', [event.submitter, event.currentTarget.querySelector('[type="submit"]')], submitPosRoundEdit)
+    .catch((error) => toast(error.message, true));
 });
 
 $('#posPaymentEditForm')?.addEventListener('submit', async (e) => {
@@ -10558,20 +10610,38 @@ $('#posPaymentEditForm')?.addEventListener('submit', async (e) => {
       : Number($('#posPaymentEditCashReceived')?.value || 0),
     pin: $('#posPaymentEditPin')?.value.trim() || '',
   };
+  let result;
   try {
-    await api(`/api/pos/sales/${saleId}/payment`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+    result = await submitMoneyOnce({
+      slot: 'pos-payment-edit',
+      payload: { saleId, ...payload },
+      title: wasPendingCredit ? 'Procesando cobro…' : 'Guardando cambio de pago…',
+      text: 'Estamos guardando el cambio. No cierres esta ventana ni vuelvas a presionar el botón.',
+      slowText: 'Está tardando más de lo normal. Espera un poco: aunque la conexión esté lenta, el cambio no se registrará dos veces.',
+      buttons: [e.submitter, e.currentTarget.querySelector('[type="submit"]')],
+      send: ({ signal }) => api(`/api/pos/sales/${saleId}/payment`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        signal,
+        body: JSON.stringify(payload),
+      }),
     });
-    $('#posPaymentEditModal').classList.remove('show');
-    toast(wasPendingCredit ? 'Venta a crédito liquidada y aplicada a la caja' : 'Medio de pago actualizado');
-    await loadPos();
-    await loadPosSalesHistory(POS_SALES_PAGE);
   } catch (err) {
     // El dueño pudo activar el NIP después de abrir la caja.
     if (!wasPendingCredit && /NIP/.test(err.message)) $('#posPaymentEditPinWrap').hidden = false;
-    toast(err.message, true);
+    toast(moneySubmitErrorMessage(err, 'No se pudo cambiar el pago', 'el cambio de pago'), true);
+    return;
+  }
+  if (result === null) return; // ya hay un cambio en curso: el clic repetido se ignora
+  $('#posPaymentEditModal').classList.remove('show');
+  toast(result?.unchanged ? 'La venta ya tenía ese medio de pago'
+    : wasPendingCredit ? 'Venta a crédito liquidada y aplicada a la caja' : 'Medio de pago actualizado');
+  // El refresco va aparte: si falla, el cambio ya se guardó y no debe verse como un error al guardar.
+  try {
+    await loadPos();
+    await loadPosSalesHistory(POS_SALES_PAGE);
+  } catch (refreshError) {
+    toast('El cambio se guardó, pero no se pudo actualizar la lista. Actualiza la pantalla.', true);
   }
 });
 
@@ -11243,6 +11313,9 @@ $('#productQrDownload')?.addEventListener('click', async (event) => {
 let PRODUCT_CAT_FILTER = 'all';
 let PRODUCT_VIEW_MODE = 'card';
 let PRODUCT_VIEW_SWITCH_BOUND = false;
+let PRODUCT_SEARCH = '';
+let PRODUCT_SEARCH_BOUND = false;
+let PRODUCT_SEARCH_TIMER = null;
 let AI_PRODUCTS_DRAFT = [];
 let AI_IMAGE_BULK_RUNNING = false;
 let AI_IMAGE_BULK_PROGRESS = null;
@@ -11252,6 +11325,66 @@ let CATALOG_AI_IMAGE_IDS = new Set();
 let CATALOG_AI_IMAGE_STATUS = null;
 
 const PRODUCT_VIEW_MODES = new Set(['card', 'detail', 'compact']);
+
+// Buscador del módulo Productos: sin acentos ni mayúsculas y por varias palabras ("papas coca" encuentra
+// "2 papas con pollo + mini cocas"). Se combina con el filtro de categoría y con las tres vistas.
+function productSearchFold(value) {
+  return String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
+function productSearchTerms(query) {
+  return productSearchFold(query).split(/\s+/).filter(Boolean);
+}
+
+function productMatchesSearch(product, terms, categories = []) {
+  if (!terms.length) return true;
+  const categoryName = product.category_name
+    || categories.find((category) => String(category.id) === String(product.category_id))?.name
+    || '';
+  const variantNames = Array.isArray(product.variants) ? product.variants.map((variant) => variant?.name) : [];
+  const haystack = productSearchFold([
+    product.name, product.description, categoryName, product.barcode, product.sat_product_code, product.sku,
+    product.grocery_brand, product.grocery_presentation, ...variantNames,
+  ].filter((value) => value !== null && value !== undefined && value !== '').join(' '));
+  return terms.every((term) => haystack.includes(term));
+}
+
+function updateProductSearchUi(stats) {
+  const input = $('#prodSearch');
+  const ui = businessUi();
+  if (input) input.placeholder = `Buscar ${ui.itemSingular} por nombre, categoría o código…`;
+  const clear = $('#prodSearchClear');
+  if (clear) clear.hidden = !PRODUCT_SEARCH;
+  const count = $('#prodSearchCount');
+  if (!count) return;
+  count.hidden = !stats;
+  count.textContent = stats
+    ? `${stats.shown} de ${stats.total} ${ui.itemPlural.toLowerCase()}${PRODUCT_CAT_FILTER === 'all' ? '' : ' · en esta categoría'}`
+    : '';
+}
+
+function bindProductSearch() {
+  if (PRODUCT_SEARCH_BOUND) return;
+  const input = $('#prodSearch');
+  if (!input) return;
+  PRODUCT_SEARCH_BOUND = true;
+  const apply = () => {
+    clearTimeout(PRODUCT_SEARCH_TIMER);
+    PRODUCT_SEARCH = input.value;
+    renderProductsGrid();
+  };
+  const clearSearch = () => { input.value = ''; apply(); };
+  input.addEventListener('input', () => {
+    const clear = $('#prodSearchClear');
+    if (clear) clear.hidden = !input.value;
+    clearTimeout(PRODUCT_SEARCH_TIMER);
+    PRODUCT_SEARCH_TIMER = setTimeout(apply, 120);
+  });
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && input.value) { event.preventDefault(); clearSearch(); }
+  });
+  $('#prodSearchClear')?.addEventListener('click', () => { clearSearch(); input.focus(); });
+}
 
 function productViewStorageKey() {
   return `chatbotpro:products:view:${ME?.tenant?.slug || 'default'}`;
@@ -11514,10 +11647,13 @@ function renderProductsGrid() {
   const grid = $('#prodGrid');
   if (!grid) return;
   updateCatalogAiImageButton();
-  const filtered = PRODUCT_CAT_FILTER === 'all'
+  const byCategory = PRODUCT_CAT_FILTER === 'all'
     ? PRODUCTS_CACHE
     : PRODUCTS_CACHE.filter((p) => String(p.category_id || '') === String(PRODUCT_CAT_FILTER));
+  const searchTerms = productSearchTerms(PRODUCT_SEARCH);
+  const filtered = searchTerms.length ? byCategory.filter((p) => productMatchesSearch(p, searchTerms, CATS)) : byCategory;
   const visible = sortCatalogItems(filtered, CATS, POS_PRODUCT_SORT);
+  updateProductSearchUi(searchTerms.length ? { shown: visible.length, total: byCategory.length } : null);
 
   grid.classList.remove('view-card', 'view-detail', 'view-compact');
   grid.classList.add(`view-${PRODUCT_VIEW_MODE}`);
@@ -11544,6 +11680,23 @@ function renderProductsGrid() {
 
   if (!visible.length) {
     const ui = businessUi();
+    if (searchTerms.length) {
+      // Si hay una categoría elegida, avisa cuando la palabra sí existe en otra para no dar la búsqueda por perdida.
+      const elsewhere = PRODUCT_CAT_FILTER === 'all' ? 0 : PRODUCTS_CACHE.filter((p) => productMatchesSearch(p, searchTerms, CATS)).length;
+      const hint = elsewhere
+        ? `Hay ${elsewhere} coincidencia${elsewhere === 1 ? '' : 's'} en otras categorías.`
+        : 'Revisa la ortografía o prueba con otra palabra.';
+      const action = elsewhere
+        ? '<div class="prod-search-empty-action"><button type="button" class="btn btn-ghost" data-prod-search-all><i class="ph-bold ph-squares-four"></i> Buscar en todas las categorías</button></div>'
+        : '';
+      grid.innerHTML = `<div class="card" style="grid-column:1/-1">${emptyHTML(ui.itemIcon, `Sin resultados para «${esc(PRODUCT_SEARCH.trim())}»`, hint)}${action}</div>`;
+      grid.querySelector('[data-prod-search-all]')?.addEventListener('click', () => {
+        PRODUCT_CAT_FILTER = 'all';
+        renderCategoryChips();
+        renderProductsGrid();
+      });
+      return;
+    }
     grid.innerHTML = `<div class="card" style="grid-column:1/-1">${emptyHTML(ui.itemIcon, `Sin ${ui.itemPlural.toLowerCase()} para este filtro`, `Cambia de categoría o agrega ${ui.itemPlural.toLowerCase()} al catálogo.`)}</div>`;
     return;
   }
@@ -11667,6 +11820,7 @@ function renderProductsGrid() {
 
 async function loadProducts() {
   bindProductViewSwitch();
+  bindProductSearch();
   PRODUCT_VIEW_MODE = readStoredProductViewMode();
   POS_PRODUCT_SORT = normalizePosSortMode(SETTINGS?.pos_catalog_sort_mode || readStoredPosSortMode());
   fillProductTaxForm();

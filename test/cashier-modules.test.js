@@ -211,7 +211,11 @@ test('compras y checador para una caja: sólo lo concedido y sólo de su sucursa
   assert.match(purchasesJs, /CASHIER_RECEIVE_ROUTE\.test\(req\.path\)\s*&& \(req\.user\.cashierModules \|\| \[\]\)\.includes\('compras-recibir'\)/);
   assert.match(purchasesJs, /if\(cashierBranchId\(req\)&&Number\(order\.branch_id\)!==cashierBranchId\(req\)\)throw/);
   // checador: asistencia básica por empleado de su sucursal, sin sueldos ni reglas
-  assert.match(checadorJs, /req\.method !== 'GET' \|\| req\.path !== '\/reports\/attendance'/);
+  // la caja sólo puede leer estas dos rutas (asistencia básica y avance de horas); todo lo demás es 403
+  assert.match(checadorJs, /NON_OWNER_READ_PATHS = new Set\(\['\/reports\/attendance', '\/reports\/progress'\]\)/);
+  assert.match(checadorJs, /req\.method !== 'GET' \|\| !NON_OWNER_READ_PATHS\.has\(req\.path\)/);
+  // el avance de horas fija la sucursal con la de la caja, nunca con lo que mande la URL
+  assert.match(checadorJs, /const branchId = isCashier \? Number\(req\.user\.branchId\) : positiveInt\(req\.query\?\.branch_id\)/);
   assert.match(checadorJs, /branchId: cashierBranch \|\| req\.query\?\.branch_id/);
   const view = checadorJs.slice(checadorJs.indexOf('function cashierAttendanceView'), checadorJs.indexOf('/* ─────────────── Configuración general'));
   for (const hidden of ['pay_rate', 'pay_type', 'buckets', 'photo_url', 'config', 'calculation', 'period_goal', 'tracking', 'schedule_name', 'rest_weekday']) {

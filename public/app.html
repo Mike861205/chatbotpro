@@ -11,9 +11,9 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/fill/style.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/duotone/style.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="/static/css/styles.css?v=20261220-bancos1" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261220-platforms-detail-prodsearch1" />
   <link rel="stylesheet" href="/static/css/sar.css?v=20260929-tabs-1" />
-  <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261217-employee-attendance" />
+  <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261220-cashier-progress" />
   <link rel="stylesheet" href="/static/css/cash-semaphore.css?v=20261217-semaforo1" />
   <link rel="stylesheet" href="/static/css/hourly-sales.css?v=20261218-ventas-hora1" />
   <link rel="stylesheet" href="/static/css/channel-mix.css?v=20261218-canales1" />
@@ -1145,28 +1145,43 @@
           </div>
         </div>
 
-        <div class="card plat-orders-card">
-          <div class="plat-section-head">
+        <div class="card plat-orders-card" id="platOrdersCard">
+          <div class="plat-section-head plat-orders-head">
             <div>
               <h3><i class="ph-bold ph-receipt"></i> Detalle de pedidos en plataformas</h3>
-              <p id="platOrdersCountHint">0 pedidos en el filtro actual.</p>
+              <p id="platOrdersCountHint">Pedido por pedido, cuando lo necesites.</p>
             </div>
+            <button type="button" class="btn btn-ghost btn-sm" id="platOrdersToggle" aria-expanded="false" aria-controls="platOrdersBody">
+              <i class="ph-bold ph-caret-down" id="platOrdersToggleIcon"></i> <span id="platOrdersToggleText">Ver detalle</span>
+            </button>
           </div>
-          <div class="table-wrap">
-            <table class="plat-table" id="platOrdersTable">
-              <thead>
-                <tr>
-                  <th>Pedido</th>
-                  <th>Fecha</th>
-                  <th>Sucursal</th>
-                  <th>Plataforma</th>
-                  <th>Productos</th>
-                  <th class="num">Cobro plataforma</th>
-                  <th class="num">Total pedido</th>
-                </tr>
-              </thead>
-              <tbody id="platOrdersTbody"></tbody>
-            </table>
+          <div id="platOrdersBody" hidden>
+            <div class="plat-orders-filters">
+              <div class="field plat-select-field" id="platOrdersDayField">
+                <label for="platOrdersDay">Día</label>
+                <select id="platOrdersDay"><option value="all">Todos los días del periodo</option></select>
+              </div>
+              <div class="field plat-select-field cashier-hidden" id="platOrdersBranchField">
+                <label for="platOrdersBranch">Sucursal</label>
+                <select id="platOrdersBranch"><option value="all">Todas las sucursales</option></select>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="plat-table" id="platOrdersTable">
+                <thead>
+                  <tr>
+                    <th>Pedido</th>
+                    <th>Fecha</th>
+                    <th>Sucursal</th>
+                    <th>Plataforma</th>
+                    <th>Productos</th>
+                    <th class="num">Cobro plataforma</th>
+                    <th class="num">Total pedido</th>
+                  </tr>
+                </thead>
+                <tbody id="platOrdersTbody"></tbody>
+              </table>
+            </div>
           </div>
         </div>
       </section>
@@ -1284,6 +1299,14 @@
         <div class="product-qr-panel" id="productQrPanel">
           <div class="product-qr-panel-copy"><i class="ph-bold ph-qr-code"></i><div><b>Menú QR para clientes</b><span id="productQrPanelHint">Enciéndelo para compartir el menú completo o un producto individual. Cada QR abre una página pública adaptable al celular.</span></div></div>
           <div class="product-qr-panel-controls"><button type="button" class="btn btn-ghost" id="generalProductQrBtn" hidden><i class="ph-bold ph-qr-code"></i> QR del menú completo</button><label class="switch" title="Activar o desactivar los QR del menú"><input type="checkbox" id="productQrEnabled" aria-label="Activar menú QR para clientes"><span class="track"></span></label></div>
+        </div>
+        <div class="prod-search-row">
+          <label class="prod-search" for="prodSearch">
+            <i class="ph-bold ph-magnifying-glass" aria-hidden="true"></i>
+            <input type="search" id="prodSearch" placeholder="Buscar producto por nombre, categoría o código…" autocomplete="off" spellcheck="false" enterkeyhint="search" />
+            <button type="button" class="prod-search-clear" id="prodSearchClear" aria-label="Limpiar búsqueda" title="Limpiar (Esc)" hidden><i class="ph-bold ph-x"></i></button>
+          </label>
+          <span class="prod-search-count" id="prodSearchCount" role="status" aria-live="polite" hidden></span>
         </div>
         <div class="prod-toolbar">
           <div class="chips" id="catChips"></div>
@@ -6087,14 +6110,14 @@
   <script src="/static/vendor/qz-tray.js?v=2.3.0"></script>
   <script src="/static/js/whatsapp.js?v=20261009-whatsapp-inbox-app"></script>
   <script src="/static/js/whatsapp-bot.js?v=20261101-activity-inbox-1"></script>
-  <script src="/static/js/app.js?v=20261220-bancos1"></script>
+  <script src="/static/js/app.js?v=20261220-prodsearch1-onceclick"></script>
   <script src="/static/js/insumos.js?v=20261216-rb-ai"></script>
   <script src="/static/js/recipe-bulk.js?v=20261216-rb-resale2"></script>
   <script src="/static/js/sales-products.js?v=20261218-livecost"></script>
   <script src="/static/js/cost-history.js?v=20261218-costhist1"></script>
-  <script src="/static/js/platforms.js?v=20261215-platforms"></script>
+  <script src="/static/js/platforms.js?v=20261220-platforms-detail"></script>
   <script src="/static/js/sar.js?v=20260929-tabs-1"></script>
-  <script src="/static/js/checador.js?v=20261217-punch-history"></script>
+  <script src="/static/js/checador.js?v=20261220-cashier-progress"></script>
   <script src="/static/js/hourly-sales.js?v=20261218-ventas-hora1"></script>
   <script src="/static/js/channel-mix.js?v=20261218-canales1"></script>
   <script src="/static/js/cash-semaphore.js?v=20261217-semaforo1"></script>

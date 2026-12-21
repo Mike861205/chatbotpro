@@ -199,6 +199,13 @@ function parseJsonArray(value) {
   }
 }
 
+/** JSON con las llaves ordenadas: sirve para comparar dos estructuras sin importar el orden de sus campos. */
+function stableJson(value) {
+  const sorted = (item) => (Array.isArray(item) ? item.map(sorted)
+    : item && typeof item === 'object' ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, sorted(item[key])])) : item);
+  return JSON.stringify(sorted(value));
+}
+
 function parseJsonObject(value) {
   try {
     const parsed = typeof value === 'string' ? JSON.parse(value || '{}') : value;
@@ -1276,6 +1283,9 @@ router.put('/table-accounts/:id', async (req, res, next) => {
   }
 });
 
+// Ventana en la que la misma ronda, del mismo usuario, se considera un envío repetido.
+const ROUND_DUPLICATE_WINDOW_SECONDS = 6;
+
 router.post('/table-accounts/:id/rounds', async (req, res, next) => {
   try {
     const session = await getOpenSession(req.tdb, userSessionContext(req.user, req));
@@ -1292,6 +1302,20 @@ router.post('/table-accounts/:id/rounds', async (req, res, next) => {
       }
       const roundItems = await normalizePosItems(tx, req.body?.items);
       const roundSubtotal = n(roundItems.reduce((sum, item) => sum + item.price * item.qty, 0));
+      const notes = String(req.body?.notes || '').trim().slice(0, 180);
+      // La cuenta ya está bloqueada: si el mismo usuario acaba de mandar exactamente esta ronda,
+      // es un doble clic (o una pestaña repetida) y no debe llegar dos veces a cocina ni a la cuenta.
+      const lastRound = await tx.get(
+        `SELECT items, notes, created_by, EXTRACT(EPOCH FROM (now() - created_at))::float AS age_seconds
+         FROM {s}.table_rounds WHERE account_id = $1 ORDER BY round_number DESC, id DESC LIMIT 1`,
+        [accountId]
+      );
+      if (lastRound && String(lastRound.created_by) === String(req.user.username)
+        && Number(lastRound.age_seconds) <= ROUND_DUPLICATE_WINDOW_SECONDS
+        && String(lastRound.notes || '') === notes
+        && stableJson(parseJsonArray(lastRound.items)) === stableJson(roundItems)) {
+        throw Object.assign(new Error('Esta ronda ya se envió hace un momento, por eso no se mandó otra vez. Revisa la cuenta de la mesa; si de verdad es otra, espera unos segundos y vuelve a enviarla.'), { statusCode: 409 });
+      }
       const currentItems = parseJsonArray(account.items);
       const latest = await tx.get(
         'SELECT COALESCE(MAX(round_number), 0)::int AS n FROM {s}.table_rounds WHERE account_id = $1',
@@ -1306,7 +1330,6 @@ router.post('/table-accounts/:id/rounds', async (req, res, next) => {
         );
         roundNumber = 2;
       }
-      const notes = String(req.body?.notes || '').trim().slice(0, 180);
       const round = await tx.get(
         `INSERT INTO {s}.table_rounds (account_id, round_number, items, subtotal, notes, created_by)
          VALUES ($1, $2, $3, $4, $5, $6)
@@ -1923,31 +1946,39 @@ router.post('/session/open', async (req, res, next) => {
       return res.status(400).json({ error: 'Selecciona la sucursal para abrir la caja' });
     }
 
-    // Verificar que el usuario no tenga ya una caja abierta
-    const myExisting = await getOpenSession(req.tdb, req.user.role === 'cashier'
-      ? { forBranchId: req.user.branchId || null }
-      : { forUsername: req.user.username || null });
-    if (myExisting) return res.status(409).json({ error: 'Ya tienes una caja abierta' });
+    // Las comprobaciones y el alta van juntas y bajo candado: dos aperturas simultáneas (doble clic,
+    // dos pestañas) se atienden una tras otra y la segunda ve la caja que abrió la primera.
+    const opened = await req.tdb.tx(async (tx) => {
+      await lockSubmission(tx, ['session-open', tx.schema, selectedBranch?.id || 0, req.user.role === 'cashier' ? '' : (req.user.username || '')]);
 
-    // Verificar que la sucursal no esté ya tomada por otro usuario
-    if (selectedBranch) {
-      const branchConflict = await req.tdb.get(
-        `SELECT id, opened_by FROM {s}.pos_sessions WHERE status = 'open' AND branch_id = $1 LIMIT 1`,
-        [selectedBranch.id]
-      );
-      if (branchConflict) {
-        return res.status(409).json({
-          error: `La sucursal "${selectedBranch.name}" ya tiene una caja abierta (por ${branchConflict.opened_by}). Debe cerrarse antes de abrirla desde aquí.`,
-        });
+      // Verificar que el usuario no tenga ya una caja abierta
+      const myExisting = await getOpenSession(tx, req.user.role === 'cashier'
+        ? { forBranchId: req.user.branchId || null }
+        : { forUsername: req.user.username || null });
+      if (myExisting) return { error: 'Ya tienes una caja abierta' };
+
+      // Verificar que la sucursal no esté ya tomada por otro usuario
+      if (selectedBranch) {
+        const branchConflict = await tx.get(
+          `SELECT id, opened_by FROM {s}.pos_sessions WHERE status = 'open' AND branch_id = $1 LIMIT 1`,
+          [selectedBranch.id]
+        );
+        if (branchConflict) {
+          return {
+            error: `La sucursal "${selectedBranch.name}" ya tiene una caja abierta (por ${branchConflict.opened_by}). Debe cerrarse antes de abrirla desde aquí.`,
+          };
+        }
       }
-    }
 
-    const row = await req.tdb.get(
-      `INSERT INTO {s}.pos_sessions (status, opening_amount, branch_id, branch_name, notes, opened_by)
-       VALUES ('open', $1, $2, $3, $4, $5)
-       RETURNING id`,
-      [openingAmount, selectedBranch?.id || null, selectedBranch?.name || null, notes, req.user.username]
-    );
+      return tx.get(
+        `INSERT INTO {s}.pos_sessions (status, opening_amount, branch_id, branch_name, notes, opened_by)
+         VALUES ('open', $1, $2, $3, $4, $5)
+         RETURNING id`,
+        [openingAmount, selectedBranch?.id || null, selectedBranch?.name || null, notes, req.user.username]
+      );
+    });
+    if (opened.error) return res.status(409).json({ error: opened.error });
+    const row = opened;
     const session = await getOpenSession(req.tdb, selectedBranch
       ? { forBranchId: selectedBranch.id }
       : userSessionContext(req.user, req));
@@ -2676,6 +2707,19 @@ router.post('/sales/:id/cancel', async (req, res, next) => {
   }
 });
 
+/** Huella estable de un desglose de pago: las llaves en otro orden no cuentan como cambio. */
+function stablePaymentJson(value) {
+  return stableJson(typeof value === 'string' ? parseJsonObject(value) : (value || {}));
+}
+
+/** ¿El pago que se pide es exactamente el que la venta ya tiene? (envío repetido o "cambio" sin cambio). */
+function isSamePaymentChange(current, payment) {
+  return String(current.payment_method || '') === String(payment.method || '')
+    && stablePaymentJson(current.payment_breakdown) === stablePaymentJson(payment.breakdown)
+    && n(current.cash_received || 0) === n(payment.cashReceived || 0)
+    && n(current.cash_change || 0) === n(payment.cashChange || 0);
+}
+
 router.put('/sales/:id/payment', (req, res, next) => (req.body?.pin ? paymentPinLimiter(req, res, next) : next()), async (req, res, next) => {
   try {
     const id = Number(req.params.id);
@@ -2722,41 +2766,56 @@ router.put('/sales/:id/payment', (req, res, next) => (req.body?.pin ? paymentPin
     const nextBreakdown = settlingCredit
       ? { ...previousBreakdown, ...payment.breakdown, creditSettledAt: new Date().toISOString(), creditSettledBy: req.user.username }
       : payment.breakdown;
-    const updatedPayment = await req.tdb.get(
-      `UPDATE {s}.orders
-       SET payment_method = $1,
-           payment_breakdown = $2,
-           cash_received = $3,
-           cash_change = $4,
-           payment_status = CASE WHEN $6 THEN 'paid' ELSE payment_status END,
-           credit_paid_session_id = CASE WHEN $6 THEN $7 ELSE credit_paid_session_id END,
-           credit_paid_at = CASE WHEN $6 THEN now() ELSE credit_paid_at END,
-           credit_paid_by = CASE WHEN $6 THEN $8 ELSE credit_paid_by END
-       WHERE id = $5 AND (NOT $6 OR payment_status = 'pending') AND sar_credit_adjustment_total=$9
-       RETURNING id`,
-      [
-        payment.method,
-        JSON.stringify(nextBreakdown),
-        payment.cashReceived || null,
-        payment.cashChange || null,
-        id,
-        settlingCredit,
-        settlementSession?.id || null,
-        req.user.username,
-        sale.sar_credit_adjustment_total || 0,
-      ]
-    );
-    if (!updatedPayment) return res.status(409).json({ error: 'Esta venta a crédito ya fue liquidada' });
-    const paymentAuditEvent = {
-      eventType: 'sale_payment_edited', orderId: id,
-      sessionId: settlingCredit ? settlementSession.id : sale.pos_session_id,
-      branchId: sale.service_branch_id, amount: amountDue, authorizedBy,
-      reason: settlingCredit ? 'Liquidación de venta a crédito' : 'Cambio de forma de pago',
-      before: { paymentMethod: sale.payment_method, paymentBreakdown: sale.payment_breakdown, cashReceived: sale.cash_received, cashChange: sale.cash_change },
-      after: { paymentMethod: payment.method, paymentStatus: 'paid', paymentBreakdown: nextBreakdown, cashReceived: payment.cashReceived, cashChange: payment.cashChange },
-    };
-    if (settlingCredit) paymentAuditEvent.eventType = 'credit_sale_paid';
-    await insertSalesAudit(req.tdb, req, paymentAuditEvent);
+    // La venta se bloquea mientras se cambia el pago: dos envíos casi simultáneos (doble clic, dos
+    // pestañas) se atienden uno tras otro. El segundo ve el pago que dejó el primero y, si pide lo
+    // mismo, no cambia nada ni deja otro renglón de "Pago editado" en la auditoría.
+    const outcome = await req.tdb.tx(async (tx) => {
+      const current = await tx.get(
+        `SELECT status, payment_method, payment_breakdown, cash_received::float AS cash_received, cash_change::float AS cash_change
+         FROM {s}.orders WHERE id = $1 FOR UPDATE`,
+        [id]
+      );
+      if (!current) return { error: 'No se encontró la venta POS', status: 404 };
+      if (current.status === 'cancelado') return { error: 'No se puede cambiar pago de una venta cancelada', status: 409 };
+      if (!settlingCredit && isSamePaymentChange(current, payment)) return { unchanged: true };
+      const updatedPayment = await tx.get(
+        `UPDATE {s}.orders
+         SET payment_method = $1,
+             payment_breakdown = $2,
+             cash_received = $3,
+             cash_change = $4,
+             payment_status = CASE WHEN $6 THEN 'paid' ELSE payment_status END,
+             credit_paid_session_id = CASE WHEN $6 THEN $7 ELSE credit_paid_session_id END,
+             credit_paid_at = CASE WHEN $6 THEN now() ELSE credit_paid_at END,
+             credit_paid_by = CASE WHEN $6 THEN $8 ELSE credit_paid_by END
+         WHERE id = $5 AND (NOT $6 OR payment_status = 'pending') AND sar_credit_adjustment_total=$9
+         RETURNING id`,
+        [
+          payment.method,
+          JSON.stringify(nextBreakdown),
+          payment.cashReceived || null,
+          payment.cashChange || null,
+          id,
+          settlingCredit,
+          settlementSession?.id || null,
+          req.user.username,
+          sale.sar_credit_adjustment_total || 0,
+        ]
+      );
+      if (!updatedPayment) return { error: 'Esta venta a crédito ya fue liquidada', status: 409 };
+      const paymentAuditEvent = {
+        eventType: 'sale_payment_edited', orderId: id,
+        sessionId: settlingCredit ? settlementSession.id : sale.pos_session_id,
+        branchId: sale.service_branch_id, amount: amountDue, authorizedBy,
+        reason: settlingCredit ? 'Liquidación de venta a crédito' : 'Cambio de forma de pago',
+        before: { paymentMethod: current.payment_method, paymentBreakdown: current.payment_breakdown, cashReceived: current.cash_received, cashChange: current.cash_change },
+        after: { paymentMethod: payment.method, paymentStatus: 'paid', paymentBreakdown: nextBreakdown, cashReceived: payment.cashReceived, cashChange: payment.cashChange },
+      };
+      if (settlingCredit) paymentAuditEvent.eventType = 'credit_sale_paid';
+      await insertSalesAudit(tx, req, paymentAuditEvent);
+      return { changed: true };
+    });
+    if (outcome.error) return res.status(outcome.status).json({ error: outcome.error });
 
     const updated = await req.tdb.get(
       `SELECT id, total::float AS total, status, payment_status, payment_method, payment_breakdown,
@@ -2772,6 +2831,7 @@ router.put('/sales/:id/payment', (req, res, next) => (req.body?.pin ? paymentPin
     const totals = totalsSessionId ? await getSessionTotals(req.tdb, totalsSessionId) : null;
     res.json({
       ok: true,
+      unchanged: Boolean(outcome.unchanged),
       sale: {
         ...updated,
         items: JSON.parse(updated.items || '[]'),

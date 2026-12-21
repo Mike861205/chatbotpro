@@ -1332,6 +1332,10 @@ router.get('/platforms', async (req, res, next) => {
     ]);
 
     const analytics = buildPlatformsAnalytics(orders, providerFilter);
+    // El detalle pedido por pedido se pide aparte (día/sucursal propios): sólo la lista, sin el resto del reporte.
+    if (String(req.query.detail || '') === '1') {
+      return res.json({ orders: analytics.orders, totalOrders: analytics.summary.totalOrders });
+    }
     const selectedBranchName = branchFilter.key === 'all'
       ? 'Todas las sucursales (General)'
       : branchFilter.key === 'general'

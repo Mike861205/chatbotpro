@@ -1781,6 +1781,11 @@
   }
 
   async function refreshCurrentTab() {
+    if (cashierMode()) {
+      await loadCashierProgress({ silent: true });
+      toast('Información actualizada');
+      return;
+    }
     if (employeeViewMode()) {
       await loadAttendance();
       toast('Información actualizada');
@@ -1793,9 +1798,94 @@
     toast('Información actualizada');
   }
 
+  /* ═══════════ Avance de horas (cajas) ═══════════ */
+  // Lo único que ve una caja: por cada empleado de su sucursal, cuántas horas lleva contra su meta
+  // del periodo configurado. El turno en curso se muestra aparte y suma a la barra al checar salida.
+  let CASHIER_PROGRESS_TIMER = null;
+
+  function cashierProgressCard(row) {
+    const progress = row.progress;
+    const header = `<div class="chk-cell-emp"><span class="chk-avatar sm" style="background:${esc(row.employee.avatar_color || '#6c47ff')}">${esc(initials(row.employee.name))}</span>
+      <div><b>${esc(row.employee.name)}</b><small>${row.employee.emp_code ? `No. ${esc(row.employee.emp_code)}` : ''}</small></div></div>`;
+    if (!progress?.goal_minutes) {
+      return `<article class="chk-cprogress-card" data-chk-employee="${row.employee.id}">${header}
+        <p class="hint chk-cprogress-none"><i class="ph-bold ph-minus-circle"></i> Sin meta de horas asignada.</p></article>`;
+    }
+    const goal = progress.goal_minutes;
+    const live = Math.max(0, Number(row.live_minutes) || 0);
+    const fill = Math.max(0, Math.min(100, Number(progress.percent) || 0));
+    const liveFill = Math.max(0, Math.min(100 - fill, (live / goal) * 100));
+    const done = progress.status === 'done';
+    const tone = done ? 'ok' : progress.status === 'pending' ? 'info' : 'brand';
+    const foot = done
+      ? `<span class="chk-cprogress-ok"><i class="ph-bold ph-seal-check"></i> Meta alcanzada${progress.extra_minutes ? ` · +${hours(progress.extra_minutes)} h extra` : ''}</span>`
+      : progress.status === 'pending'
+        ? '<span><i class="ph-bold ph-calendar-plus"></i> El seguimiento aún no comienza</span>'
+        : `<span><i class="ph-bold ph-hourglass-medium"></i> Faltan <b>${hours(progress.remaining_minutes)} h</b></span>`;
+    const liveNote = live
+      ? `<span class="chk-cprogress-live-note"><i class="ph-bold ph-timer"></i> En turno: ${hours(live)} h · se suma al checar tu salida</span>`
+      : '';
+    return `<article class="chk-cprogress-card tone-${tone}" data-chk-employee="${row.employee.id}">
+      <div class="chk-cprogress-head">${header}${live ? '<span class="chk-tag info"><i class="ph-bold ph-broadcast"></i> En turno</span>' : ''}</div>
+      <div class="chk-cprogress-numbers">
+        <span><b>${hours(progress.worked_minutes)}</b><small> / ${hours(goal)} h</small></span>
+        <strong>${pct(progress.percent)}</strong>
+      </div>
+      <div class="chk-progress-track chk-cprogress-track" role="progressbar" aria-label="Horas trabajadas contra la meta"
+        aria-valuemin="0" aria-valuemax="${goal}" aria-valuenow="${Math.min(progress.worked_minutes, goal)}"
+        aria-valuetext="${hours(progress.worked_minutes)} de ${hours(goal)} horas" style="--chk-fill:${fill}%;--chk-live:${liveFill}%">
+        <span class="chk-progress-fill"></span>${live ? '<span class="chk-cprogress-livebar"></span>' : ''}
+      </div>
+      <div class="chk-cprogress-foot">${foot}${liveNote}</div>
+    </article>`;
+  }
+
+  function renderCashierProgress(data) {
+    const title = `<i class="ph-bold ph-target"></i> Avance de horas · ${esc(data.period?.label ? `esta ${data.period.label}` : 'del periodo')}`;
+    $c('#chkAttendanceTitle').innerHTML = title;
+    const clock = new Date().toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' });
+    $c('#chkAttendanceRange').textContent = `${dayLabel(data.from)} — ${dayLabel(data.to)} · actualizado ${clock}`;
+    if (!data.enabled) {
+      $c('#chkAttendanceTable').innerHTML = emptyState('ph-eye-slash', 'El avance de horas no está disponible', 'El administrador no lo tiene activado para el personal.');
+      return;
+    }
+    $c('#chkAttendanceTable').innerHTML = data.rows.length
+      ? `<div class="chk-cprogress-list">${data.rows.map(cashierProgressCard).join('')}</div>`
+      : emptyState('ph-users', 'Sin empleados en esta sucursal', 'Aún no hay personal con el checador habilitado en esta sucursal.');
+  }
+
+  async function loadCashierProgress({ silent = false } = {}) {
+    const data = await api('/api/checador/reports/progress');
+    renderCashierProgress(data);
+    if (!silent) startCashierProgressRefresh();
+  }
+
+  /** Mientras la pantalla está a la vista, se refresca sola cada minuto para que la barra avance. */
+  function startCashierProgressRefresh() {
+    if (CASHIER_PROGRESS_TIMER) return;
+    CASHIER_PROGRESS_TIMER = setInterval(() => {
+      const visible = document.visibilityState === 'visible' && $c('#view-checador')?.classList.contains('active');
+      if (!visible || !cashierMode()) return;
+      loadCashierProgress({ silent: true }).catch(() => {});
+    }, 60000);
+  }
+
   /* ═══════════ Punto de entrada ═══════════ */
   async function loadCashierChecador() {
     try {
+      if (cashierMode()) {
+        TAB = 'attendance';
+        ['#chkPanelBoard', '#chkPanelEmployees', '#chkPanelPayroll', '#chkPanelConfig', '#chkDetailCard'].forEach((selector) => {
+          const element = $c(selector);
+          if (element) element.hidden = true;
+        });
+        $c('#chkPanelAttendance').hidden = false;
+        $c('#view-checador').classList.add('chk-employee-view', 'chk-progress-only');
+        ['#chkKpis', '#chkTabs', '#chkGroup', '#chkExportBtn', '#chkBranchFilter', '#chkTrackingNotice', '#chkAttendanceTotals'].forEach((selector) => { $c(selector).hidden = true; });
+        await loadCashierProgress();
+        return;
+      }
+      $c('#view-checador').classList.remove('chk-progress-only');
       TAB = 'attendance';
       ['#chkPanelBoard', '#chkPanelEmployees', '#chkPanelPayroll', '#chkPanelConfig', '#chkDetailCard'].forEach((selector) => {
         const element = $c(selector);
@@ -1815,7 +1905,7 @@
   async function loadChecador() {
     if (cashierMode()) return loadCashierChecador();
     if (employeeViewMode()) return loadCashierChecador();
-    $c('#view-checador').classList.remove('chk-employee-view');
+    $c('#view-checador').classList.remove('chk-employee-view', 'chk-progress-only');
     ['#chkKpis', '#chkTabs', '#chkGroup', '#chkExportBtn', '#chkBranchFilter'].forEach((selector) => { $c(selector).hidden = false; });
     $c('#chkAttendanceTitle').innerHTML = '<i class="ph-bold ph-table"></i> Distribución de horas';
     try {

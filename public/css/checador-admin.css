@@ -309,6 +309,38 @@
 .chk-employee-no-punches { margin: 0; }
 .chk-employee-day-table { min-width: 500px; }
 
+/* Caja: sólo el avance de horas de cada empleado de la sucursal (sin filtros, días ni retardos). */
+.chk-progress-only .chk-filters { display: none !important; }
+.chk-cprogress-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; }
+.chk-cprogress-card {
+  --chk-tone: var(--primary); display: grid; gap: 10px; min-width: 0; padding: 16px 16px 14px;
+  border: 1px solid var(--line); border-radius: 14px; background: #fff;
+}
+.chk-cprogress-card.tone-ok { --chk-tone: var(--green); }
+.chk-cprogress-card.tone-info { --chk-tone: var(--blue); }
+.chk-cprogress-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.chk-cprogress-card .chk-cell-emp small { display: block; margin-top: 2px; color: var(--ink-3); }
+.chk-cprogress-numbers { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-variant-numeric: tabular-nums; }
+.chk-cprogress-numbers b { font-size: 26px; font-weight: 800; letter-spacing: -0.5px; color: var(--ink); }
+.chk-cprogress-numbers small { font-size: 13px; font-weight: 700; color: var(--ink-3); }
+.chk-cprogress-numbers strong { font-size: 15px; font-weight: 800; color: var(--chk-tone); }
+.chk-cprogress-track { height: 12px; }
+/* Turno en curso: tramo rayado tras lo ya registrado; pasa a la barra sólida al checar salida. */
+.chk-cprogress-livebar {
+  position: absolute; inset: 0 auto 0 var(--chk-fill, 0%); width: var(--chk-live, 0%); border-radius: 0 999px 999px 0;
+  background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--chk-tone) 55%, #fff) 0 6px, color-mix(in srgb, var(--chk-tone) 28%, #fff) 6px 12px);
+  animation: chk-live-pulse 2.2s ease-in-out infinite;
+}
+@keyframes chk-live-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
+@media (prefers-reduced-motion: reduce) { .chk-cprogress-livebar { animation: none; } }
+.chk-cprogress-foot { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; font-weight: 650; color: var(--ink-2); }
+.chk-cprogress-foot i { color: var(--ink-3); margin-right: 3px; }
+.chk-cprogress-foot b { color: var(--ink); }
+.chk-cprogress-foot .chk-cprogress-ok, .chk-cprogress-foot .chk-cprogress-ok i { color: var(--green); font-weight: 800; }
+.chk-cprogress-live-note, .chk-cprogress-live-note i { color: var(--blue); }
+.chk-cprogress-none { display: flex; align-items: center; gap: 6px; margin: 0; }
+@media (max-width: 560px) { .chk-cprogress-list { grid-template-columns: 1fr; } }
+
 /* Bloque por empleado: renglón principal + avance como una sola tarjeta */
 .chk-att-table tbody.chk-emp-block tr:hover { background: transparent; }
 .chk-att-table tbody.chk-emp-block:hover { background: color-mix(in srgb, var(--primary) 3%, transparent); }

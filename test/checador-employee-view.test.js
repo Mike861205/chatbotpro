@@ -1,4 +1,4 @@
-const test = require('node:test');
+const { test, mock } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
@@ -151,7 +151,7 @@ test('la cuenta administradora conserva las reglas; el personal recibe la vista 
 });
 
 test('el servidor bloquea reglas, nómina, empleados y exportaciones para cajas y personal aunque escriban la URL', () => {
-  const guard = router.stack.find(layer => !layer.route && layer.handle.toString().includes("req.path !== '/reports/attendance'")).handle;
+  const guard = router.stack.find(layer => !layer.route && layer.handle.toString().includes('NON_OWNER_READ_PATHS')).handle;
   function invoke(role, method, url, branchId = 1) {
     const result = {};
     const res = { status(code) { result.status = code; return this; }, json() { return this; } };
@@ -163,8 +163,13 @@ test('el servidor bloquea reglas, nómina, empleados y exportaciones para cajas 
       assert.equal(invoke(role, method, url).status, 403);
     }
     assert.equal(invoke(role, 'GET', '/reports/attendance').allowed, true);
+    assert.equal(invoke(role, 'GET', '/reports/progress').allowed, true);
+    assert.equal(invoke(role, 'POST', '/reports/progress').status, 403);
   }
-  for (const branch of [null, 0, -1, 1.5, 'abc']) assert.equal(invoke('cashier', 'GET', '/reports/attendance', branch).status, 403);
+  for (const branch of [null, 0, -1, 1.5, 'abc']) {
+    assert.equal(invoke('cashier', 'GET', '/reports/attendance', branch).status, 403);
+    assert.equal(invoke('cashier', 'GET', '/reports/progress', branch).status, 403);
+  }
   assert.equal(invoke('owner', 'PUT', '/config').allowed, true);
 });
 
@@ -249,4 +254,105 @@ test('el kiosco distingue una identificación sin nuevo registro y usa la hora d
   assert.doesNotMatch(html, /data-punch=/);
   assert.equal(vm.runInContext("formatClock(new Date('2026-12-18T02:40:05Z'))", context), '21:40');
   assert.equal(vm.runInContext("formatClock(new Date('2026-12-18T02:40:05Z'), {seconds: true})", context), '21:40:05');
+});
+
+/* ── Avance de horas en las cajas (/reports/progress) ── */
+async function progressReport({ role = 'cashier', branchId = 1, query = {}, config = {}, punches } = {}) {
+  const f = fixture(config, punches);
+  const route = router.stack.find(layer => layer.route?.path === '/reports/progress').route;
+  const result = { status: 200 };
+  const res = { status(code) { result.status = code; return this; }, json(body) { result.body = body; return this; } };
+  await route.stack.at(-1).handle({ tdb: f.db, timezone: 'UTC', query, user: { role, branchId } }, res, error => { throw error; });
+  return result;
+}
+
+test('la caja recibe sólo el avance de horas de los empleados de su sucursal, sin días, retardos ni reglas', async () => {
+  const { status, body } = await progressReport({ query: { branch_id: '2' } });
+  assert.equal(status, 200);
+  assert.deepEqual(Object.keys(body).sort(), ['enabled', 'from', 'period', 'rows', 'to', 'today']);
+  assert.equal(body.enabled, true);
+  assert.equal(body.period.label, 'quincena');
+  assert.deepEqual(body.rows.map(row => row.employee.id), [7, 8, 10], 'ignora el branch_id de la URL: sólo su sucursal');
+  for (const row of body.rows) {
+    assert.deepEqual(Object.keys(row).sort(), ['employee', 'live_minutes', 'progress']);
+    assert.deepEqual(Object.keys(row.employee).sort(), ['avatar_color', 'emp_code', 'id', 'name']);
+    assert.deepEqual(Object.keys(row.progress).sort(), ['extra_minutes', 'goal_minutes', 'percent', 'remaining_minutes', 'status', 'worked_minutes']);
+    assert.ok(row.progress.goal_minutes > 0);
+  }
+  assert.deepEqual(body.rows.map(row => row.progress.worked_minutes), [530, 300, 540]);
+  assert.doesNotMatch(JSON.stringify(body), /PRIVATE_|calculation|late|pay_rate|salary|schedule|notes|incidence|entry_minutes/);
+});
+
+test('el avance respeta el interruptor «mostrar avance a los empleados» y el aislamiento de sucursal', async () => {
+  const hidden = (await progressReport({ config: { show_progress_to_employees: 0 } })).body;
+  assert.equal(hidden.enabled, false);
+  assert.deepEqual(hidden.rows, []);
+  assert.equal((await progressReport({ branchId: null })).status, 403);
+  const rest = (await progressReport({ branchId: 2 })).body;
+  assert.deepEqual(rest.rows.map(row => row.employee.id), [9, 10]);
+  assert.equal((await progressReport({ role: 'owner' })).body.rows.length, 4);
+});
+
+test('el turno en curso se muestra aparte y no se suma a las horas registradas', async () => {
+  const now = mock.method(Date, 'now', () => Date.parse('2026-12-20T15:30:00Z'));
+  try {
+    const open = [...PUNCHES, punch(7, '2026-12-20', 'in', '12:00')];
+    const rows = (await progressReport({ punches: open })).body.rows;
+    const byId = Object.fromEntries(rows.map(row => [row.employee.id, row]));
+    assert.equal(byId[7].live_minutes, 210, '12:00 → 15:30');
+    assert.equal(byId[7].progress.worked_minutes, 530, 'las horas registradas no cambian hasta checar salida');
+    assert.equal(byId[8].live_minutes, 0, 'una entrada de ayer sin salida es un turno olvidado, no un turno en curso');
+    assert.equal(byId[10].live_minutes, 0);
+    // Con «pagar turnos sin salida» el turno abierto ya cuenta en las horas: no se duplica.
+    const paid = (await progressReport({ punches: open, config: { allow_open_shift_pay: 1 } })).body.rows;
+    assert.equal(paid.find(row => row.employee.id === 7).live_minutes, 0);
+    // Al checar salida deja de ser «en curso» y pasa a horas registradas.
+    const closed = (await progressReport({ punches: [...open, punch(7, '2026-12-20', 'out', '15:00')] })).body.rows;
+    assert.equal(closed.find(row => row.employee.id === 7).live_minutes, 0);
+    assert.equal(closed.find(row => row.employee.id === 7).progress.worked_minutes, 530 + 180);
+  } finally { now.mock.restore(); }
+});
+
+test('la vista de caja pinta sólo avance: horas, meta, porcentaje, barra y turno en curso', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../public/js/checador.js'), 'utf8');
+  const definitions = [...source.matchAll(/^  (?:async )?function (\w+)\(/gm)];
+  function fragment(name) { const n = definitions.findIndex(match => match[1] === name); return source.slice(definitions[n].index, definitions[n + 1].index); }
+  const nodes = new Map();
+  const node = id => { if (!nodes.has(id)) nodes.set(id, { innerHTML: '', textContent: '', hidden: false }); return nodes.get(id); };
+  const context = vm.createContext({ $c: node,
+    esc: text => String(text).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch])),
+    pad: value => String(value).padStart(2, '0'), emptyState: (icon, title, text) => `<p>${title}|${text}</p>` });
+  for (const name of ['hours', 'pct', 'dayLabel', 'initials', 'cashierProgressCard', 'renderCashierProgress']) vm.runInContext(fragment(name), context);
+  const base = { from: '2026-12-16', to: '2026-12-31', period: { preset: 'biweek', label: 'quincena' }, enabled: true };
+  const rows = [
+    { employee: { id: 1, name: 'Ana Pérez', emp_code: '0010', avatar_color: '#123456' }, live_minutes: 192,
+      progress: { goal_minutes: 5520, worked_minutes: 2790, remaining_minutes: 2730, percent: 50.5, status: 'on_track', extra_minutes: 0 } },
+    { employee: { id: 2, name: 'Beto' }, live_minutes: 0,
+      progress: { goal_minutes: 5520, worked_minutes: 5600, remaining_minutes: 0, percent: 101.4, status: 'done', extra_minutes: 80 } },
+    { employee: { id: 3, name: 'Sin meta' }, live_minutes: 0, progress: null },
+  ];
+  context.renderCashierProgress({ ...base, rows });
+  const html = node('#chkAttendanceTable').innerHTML;
+  assert.equal((html.match(/data-chk-employee=/g) || []).length, 3);
+  for (const word of ['Ana Pérez', 'No. 0010', '46:30', '/ 92:00 h', '50.5%', 'Faltan', '45:30 h', 'En turno', '3:12 h', 'chk-cprogress-livebar',
+    'Meta alcanzada', '+1:20 h extra', '--chk-fill:100%', 'Sin meta de horas asignada']) assert.ok(html.includes(word), word);
+  assert.match(html, /--chk-fill:50\.5%;--chk-live:3\.4/);
+  assert.equal((html.match(/chk-cprogress-livebar/g) || []).length, 1, 'sólo quien está en turno lleva tramo en vivo');
+  assert.doesNotMatch(html, /Entrada|Salida|Retardo|Faltas|Atrasado|Horas del día|<table/);
+  assert.match(node('#chkAttendanceTitle').innerHTML, /Avance de horas · esta quincena/);
+  context.renderCashierProgress({ ...base, enabled: false, rows: [] });
+  assert.match(node('#chkAttendanceTable').innerHTML, /no está disponible/);
+  context.renderCashierProgress({ ...base, rows: [] });
+  assert.match(node('#chkAttendanceTable').innerHTML, /Sin empleados en esta sucursal/);
+});
+
+test('las cajas abren el avance de horas y el administrador conserva su tablero completo', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../public/js/checador.js'), 'utf8');
+  assert.match(source, /if \(cashierMode\(\)\) \{[\s\S]*?loadCashierProgress\(\);[\s\S]*?return;/);
+  assert.match(source, /async function refreshCurrentTab\(\) \{\s+if \(cashierMode\(\)\) \{\s+await loadCashierProgress/);
+  const owner = source.slice(source.indexOf('async function loadChecador()'));
+  assert.match(owner, /remove\('chk-employee-view', 'chk-progress-only'\)/);
+  assert.doesNotMatch(owner.slice(0, owner.indexOf('await openTab(TAB)')), /loadCashierProgress/);
+  const css = fs.readFileSync(path.join(__dirname, '../public/css/checador-admin.css'), 'utf8');
+  assert.match(css, /\.chk-progress-only \.chk-filters \{ display: none !important; \}/);
 });

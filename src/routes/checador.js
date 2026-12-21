@@ -26,6 +26,7 @@ const { pendingAdvanceAdjustments } = require('../utils/payrollAdvances');
 const { employeeBranchCondition, employeeBranchesSelect, employeeBranchValues, saveEmployeeBranches } = require('../utils/employeeBranches');
 const {
   INCIDENCE_TYPES,
+  addDays,
   attendanceNotices,
   buildAttendance,
   buildDaySessions,
@@ -1066,11 +1067,12 @@ router.use(requireModules('checador'));
 router.use(requireOwner);
 
 // Las reglas y la administración se reservan al dueño (también al acceso delegado
-// desde SuperAdmin). Cajas y personal sólo consultan la asistencia básica.
+// desde SuperAdmin). Cajas y personal sólo consultan la asistencia básica y el avance de horas.
+const NON_OWNER_READ_PATHS = new Set(['/reports/attendance', '/reports/progress']);
 router.use((req, res, next) => {
   if (req.user.role === 'owner') return next();
   if (req.user.role === 'cashier' && !positiveInt(req.user.branchId)) return res.status(403).json({ error: 'Tu caja no tiene una sucursal asignada' });
-  if (req.method !== 'GET' || req.path !== '/reports/attendance') {
+  if (req.method !== 'GET' || !NON_OWNER_READ_PATHS.has(req.path)) {
     return res.status(403).json({ error: 'No tienes permiso para esta sección del checador' });
   }
   next();
@@ -1773,6 +1775,78 @@ router.get('/reports/attendance', async (req, res, next) => {
     }), cfg, today);
     if (req.user.role !== 'owner') return res.json(cashierAttendanceView(attendance, today, cfg));
     res.json({ ...attendance, today });
+  } catch (error) { next(error); }
+});
+
+/**
+ * Minutos que lleva cada empleado en su turno abierto (entrada sin salida todavía).
+ * Es sólo para mostrar el avance en vivo: no entra a horas trabajadas, nómina ni reportes.
+ * Con «pagar turnos sin salida» activo el turno abierto ya suma en las horas trabajadas,
+ * así que no se agrega otra vez. Un turno olvidado (más allá del auto-cierre) no cuenta.
+ */
+async function liveShiftMinutes(tenantDb, timezone, cfg, { today, branchId }) {
+  const live = new Map();
+  if (cfg.allow_open_shift_pay) return live;
+  if (cfg.attendance_start_enabled && isIsoDate(cfg.attendance_start_date) && today < cfg.attendance_start_date) return live;
+  // Hoy y ayer: un turno nocturno abre un día y sigue abierto al siguiente.
+  const punches = await loadPunches(tenantDb, timezone, { from: addDays(today, -1), to: today, employeeBranchId: branchId });
+  const byEmployee = new Map();
+  for (const punch of punches) {
+    const id = Number(punch.employee_id);
+    if (!byEmployee.has(id)) byEmployee.set(id, []);
+    byEmployee.get(id).push(punch);
+  }
+  const nowEpoch = Math.floor(Date.now() / 1000);
+  const maxSeconds = cfg.auto_close_hours * 3600;
+  for (const [employeeId, list] of byEmployee) {
+    const open = buildDaySessions(list, cfg, nowEpoch).sessions.find((session) => session.out === null);
+    if (!open) continue;
+    const elapsed = nowEpoch - open.in;
+    if (elapsed > 0 && elapsed <= maxSeconds) live.set(employeeId, Math.floor(elapsed / 60));
+  }
+  return live;
+}
+
+/**
+ * Avance de horas del periodo configurado (semana, quincena o mes) del personal de una sucursal.
+ * Es lo único que ve una caja: meta, horas trabajadas y turno en curso; sin entradas, salidas,
+ * retardos, faltas, sueldos ni reglas de cálculo. Respeta «mostrar avance a los empleados».
+ */
+router.get('/reports/progress', async (req, res, next) => {
+  try {
+    const cfg = await loadConfig(req.tdb);
+    const today = await businessToday(req.tdb, req.timezone);
+    const range = periodPreset('current', today, cfg);
+    const reference = measurementPeriod(cfg);
+    const isCashier = req.user.role === 'cashier';
+    const branchId = isCashier ? Number(req.user.branchId) : positiveInt(req.query?.branch_id);
+    if (isCashier && !positiveInt(branchId)) return res.status(403).json({ error: 'Tu caja no tiene una sucursal asignada' });
+    const base = {
+      today,
+      from: range.from,
+      to: range.to,
+      period: { preset: reference.preset, label: reference.label },
+      enabled: Boolean(cfg.show_progress_to_employees),
+      rows: [],
+    };
+    if (!base.enabled) return res.json(base);
+    const [attendance, live] = await Promise.all([
+      buildRangeAttendance(req.tdb, req.timezone, { from: range.from, to: range.to, branchId, grouping: 'day', today }),
+      liveShiftMinutes(req.tdb, req.timezone, cfg, { today, branchId }),
+    ]);
+    base.rows = attendance.rows.map((row) => ({
+      employee: {
+        id: row.employee.id,
+        name: row.employee.name,
+        emp_code: row.employee.emp_code,
+        avatar_color: row.employee.avatar_color,
+      },
+      progress: row.progress?.goal_minutes
+        ? { ...employeeProgressView(row.progress), extra_minutes: row.progress.extra_minutes }
+        : null,
+      live_minutes: live.get(Number(row.employee.id)) || 0,
+    }));
+    res.json(base);
   } catch (error) { next(error); }
 });
 

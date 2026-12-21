@@ -144,6 +144,29 @@ test('Pedidos payment filter exposes Uber Eats, Didi Food and Rappi when Platafo
   assert.deepEqual(ordersRouter.parsePaymentMethodsFilter({ paymentMethods: 'cash,platform_uber,platform_rappi' }), ['cash', 'platform_uber', 'platform_rappi']);
 });
 
+test('Detalle de pedidos de plataformas arranca cerrado y se filtra por día y sucursal bajo demanda', () => {
+  // Cerrado de origen, con botón para abrirlo y sus propios filtros.
+  assert.match(appHtml, /id="platOrdersBody" hidden/);
+  assert.match(appHtml, /id="platOrdersToggle"[^>]*aria-expanded="false"/);
+  assert.match(appHtml, /id="platOrdersDay"/);
+  assert.match(appHtml, /id="platOrdersBranch"/);
+  // La sucursal la fija el servidor para una caja: su selector sobra.
+  assert.match(appHtml, /id="platOrdersBranchField"/);
+  assert.match(appHtml, /class="field plat-select-field cashier-hidden" id="platOrdersBranchField"/);
+  // Al entrar al módulo se cierra; sólo se arma la tabla abierto; los filtros piden sólo la lista al servidor.
+  assert.match(platformsJs, /PLAT_ORDERS_OPEN = false;\s*return loadPlatformsReport\(\)/);
+  assert.match(platformsJs, /if \(!PLAT_ORDERS_OPEN\) return;/);
+  assert.match(platformsJs, /params\.set\('detail', '1'\)/);
+  // El PDF y el Excel siguen llevando el detalle completo del reporte.
+  assert.match(platformsJs, /const orders = PLAT_DATA\.orders \|\| \[\];/);
+  assert.match(platformsJs, /\(PLAT_DATA\.orders \|\| \[\]\)\.map/);
+});
+
+test('el servidor devuelve sólo la lista de pedidos cuando se pide el detalle', () => {
+  const salesSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'routes', 'sales.js'), 'utf8');
+  assert.match(salesSource, /req\.query\.detail \|\| ''\) === '1'\)\s*\{\s*return res\.json\(\{ orders: analytics\.orders, totalOrders: analytics\.summary\.totalOrders \}\)/);
+});
+
 test('Plataformas module is registered in permissions, sidebar, settings, POS and analytics UI', () => {
   assert.ok(MODULE_KEYS.has('plataformas'));
   assert.ok(MODULES.some(([key, label]) => key === 'plataformas' && label === 'Plataformas'));
