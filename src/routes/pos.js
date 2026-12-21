@@ -902,6 +902,7 @@ async function listSoldQtyByProduct(t) {
 }
 
 function normalizePayment(method, paymentInput, total, cashReceivedInput, customMethods = []) {
+  assertPosAmount(n(total), 'El total de la venta');
   const breakdown = {
     cash: 0,
     card: 0,
@@ -944,6 +945,7 @@ function normalizePayment(method, paymentInput, total, cashReceivedInput, custom
 
   if (method === 'cash') {
     breakdown.cash = n(total);
+    assertCoherentCashReceived(n(cashReceivedInput), total);
     cashReceived = Math.max(n(cashReceivedInput), n(total));
     if (cashReceived < n(total)) throw badRequest('El efectivo recibido no cubre el total');
     cashChange = n(cashReceived - total);
@@ -977,6 +979,7 @@ function normalizePayment(method, paymentInput, total, cashReceivedInput, custom
   if ([breakdown.cash, breakdown.card, breakdown.transfer, breakdown.platform].some((amount) => amount < 0)) {
     throw badRequest('Los importes de pago no pueden ser negativos');
   }
+  [breakdown.cash, breakdown.card, breakdown.transfer, breakdown.platform].forEach((amount) => assertPosAmount(amount, 'Un importe del pago mixto'));
   if (breakdown.card > 0) {
     if (!['debit', 'credit'].includes(cardType)) throw badRequest('Selecciona si la tarjeta es de débito o crédito');
     breakdown.cardType = cardType;
@@ -990,11 +993,34 @@ function normalizePayment(method, paymentInput, total, cashReceivedInput, custom
   if (used < 2) throw badRequest('El pago mixto debe usar al menos dos medios de pago');
   if (!sameMoney(paid, total)) throw badRequest('La suma de pagos no coincide con el total de la venta');
   if (breakdown.cash > 0) {
+    assertCoherentCashReceived(n(cashReceivedInput), breakdown.cash);
     cashReceived = Math.max(n(cashReceivedInput), breakdown.cash);
     if (cashReceived < breakdown.cash) throw badRequest('El efectivo recibido no cubre la parte en efectivo');
     cashChange = n(cashReceived - breakdown.cash);
   }
   return { method, breakdown, cashReceived, cashChange };
+}
+
+// Tope de importes del punto de venta. La base admite hasta 9,999,999,999.99 (numeric(12,2)); un código
+// de barras escaneado en "Efectivo recibido" (12-13 dígitos) lo rebasaba y la venta fallaba con error 500.
+// 99,999,999.99 deja margen de sobra para cualquier moneda en uso (la venta más alta registrada es de 62,000).
+const POS_MAX_AMOUNT = 99999999.99;
+// Efectivo recibido incoherente: más de 1,000 veces lo que se cobra en efectivo y al menos 1,000,000.
+// Ningún billete lo explica en ninguna moneda; sí un código de barras corto (EAN-8) en el campo de efectivo.
+const POS_INCOHERENT_CASH_RATIO = 1000;
+const POS_INCOHERENT_CASH_FLOOR = 1000000;
+
+function assertPosAmount(value, label) {
+  if (!Number.isFinite(Number(value)) || Number(value) > POS_MAX_AMOUNT) {
+    throw badRequest(`${label} excede el máximo permitido (${POS_MAX_AMOUNT.toLocaleString('es-MX')}). Revisa lo capturado.`);
+  }
+}
+
+function assertCoherentCashReceived(received, due) {
+  assertPosAmount(received, 'El efectivo recibido');
+  if (received >= POS_INCOHERENT_CASH_FLOOR && received > n(due) * POS_INCOHERENT_CASH_RATIO) {
+    throw badRequest(`El efectivo recibido (${received.toLocaleString('es-MX')}) no es coherente con lo que se cobra (${n(due).toLocaleString('es-MX')}). Parece un código de barras escaneado en el campo de efectivo: corrígelo y vuelve a cobrar.`);
+  }
 }
 
 async function normalizeTenantPayment(t, method, paymentInput, total, cashReceivedInput) {
@@ -1030,6 +1056,9 @@ async function normalizePosItems(t, inputItems) {
 
     const requestedName = String(item.name || '').trim();
     const requestedPrice = Number(item.originalUnitPrice ?? item.listPrice ?? item.price);
+    if (Number.isFinite(requestedPrice) && requestedPrice > POS_MAX_AMOUNT) {
+      throw badRequest('El precio de un producto excede el máximo permitido. Revisa lo capturado.');
+    }
     const hasCustomLine = Boolean(item.cartKey || item._cartKey || item.variantId || item.modifiersLabel || Array.isArray(item.modifiers));
     const presentation = isGrocery ? String(product.grocery_presentation || '').trim() : '';
     const productName = presentation && !String(product.name).toLocaleLowerCase('es').includes(presentation.toLocaleLowerCase('es'))
@@ -2323,6 +2352,7 @@ async function createPosSale(req, res, next) {
     if (existingSale) return res.json({ ok: true, duplicate: true, sale: posSaleResponse(existingSale) });
     const isDelivery = Boolean(req.body?.isDelivery);
     let deliveryFee = isDelivery ? Math.max(0, n(req.body?.deliveryFee)) : 0;
+    assertPosAmount(deliveryFee, 'El costo de envío');
     const deliveryType = isDelivery ? 'domicilio' : 'mostrador';
     const notes = String(req.body?.notes || '').trim().slice(0, 240);
     const deliveryAddress = isDelivery ? String(req.body?.deliveryAddress || '').trim().replace(/\s+/g, ' ').slice(0, 300) : '';
@@ -2496,6 +2526,7 @@ router.put('/sales/:id/credit', async (req, res, next) => {
       const subtotal = n(saleItems.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.qty || 0), 0));
       const isDelivery = Boolean(req.body?.isDelivery);
       const deliveryFee = isDelivery ? Math.max(0, n(req.body?.deliveryFee)) : 0;
+      assertPosAmount(deliveryFee, 'El costo de envío');
       const total = n(subtotal + deliveryFee);
       const paymentMethod = String(req.body?.paymentMethod || 'credit').trim();
       const payment = await normalizeTenantPayment(tx, paymentMethod, req.body?.payments || {}, total, req.body?.cashReceived);
@@ -3074,5 +3105,6 @@ router.get('/cuts', async (req, res, next) => {
 
 // La integración con Bancos lee los cortes con el mismo cálculo que ve el cajero.
 router.getSessionTotals = getSessionTotals;
+router.normalizePayment = normalizePayment;
 
 module.exports = router;

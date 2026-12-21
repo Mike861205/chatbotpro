@@ -6950,6 +6950,61 @@ document.addEventListener('keydown', (event) => {
   if (event.key.length === 1 && POS_BARCODE_BUFFER.length < 64) POS_BARCODE_BUFFER += event.key;
 });
 
+// Escáner en un campo de cobro. Con el cursor en "Efectivo recibido", el lector tecleaba ahí los 8-13
+// dígitos del código y su Enter enviaba el cobro con ese número como efectivo (golosinas-axel, dic 2026).
+// Un escáner teclea cada carácter en milisegundos; una persona no junta 6 teclas a menos de 50 ms.
+const POS_SCAN_MAX_GAP_MS = 50;
+const POS_SCAN_MIN_CHARS = 6;
+const POS_PAYMENT_SCAN_FIELDS = ['#posCashReceived', '#posMixCash', '#posMixCard', '#posMixTransfer', '#posMixPlatform', '#posDeliveryFee'];
+
+function watchPosScanField(input) {
+  if (!input || input.dataset.scanGuard) return;
+  input.dataset.scanGuard = '1';
+  let before = input.value;
+  let burst = '';
+  let lastAt = 0;
+  input.addEventListener('keydown', (event) => {
+    const now = performance.now();
+    if (event.key === 'Enter') {
+      const scanned = burst.length >= POS_SCAN_MIN_CHARS && now - lastAt <= POS_SCAN_MAX_GAP_MS;
+      const code = burst;
+      burst = '';
+      if (!scanned) return;
+      event.preventDefault();
+      event.stopPropagation();
+      input.value = before;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      if (!addPosProductByBarcode(code)) {
+        toast('Se escaneó un código en un campo de cobro: no se cobró y se dejó el importe como estaba. Escanea con el cursor fuera de los campos de pago.', true);
+      }
+      return;
+    }
+    if (event.key.length !== 1 || event.ctrlKey || event.altKey || event.metaKey) return;
+    if (!burst || now - lastAt > POS_SCAN_MAX_GAP_MS) {
+      before = input.value;
+      burst = '';
+    }
+    burst += event.key;
+    lastAt = now;
+  });
+}
+
+// Coherencia del efectivo antes de cobrar. Mismo tope y misma regla que el servidor (routes/pos.js).
+const POS_MAX_AMOUNT = 99999999.99;
+function posCashCoherence() {
+  const usesCash = POS_PAYMENT_METHOD === 'cash' || (POS_PAYMENT_METHOD === 'mixed' && moneyNum($('#posMixCash')?.value || 0) > 0);
+  if (!usesCash) return { ok: true };
+  const due = POS_PAYMENT_METHOD === 'mixed' ? moneyNum($('#posMixCash')?.value || 0) : posGrandTotal();
+  const received = moneyNum($('#posCashReceived')?.value || 0);
+  if (received > POS_MAX_AMOUNT || (received >= 1000000 && received > due * 1000)) {
+    return { ok: false, block: true, message: `El efectivo recibido (${fmtMoney(received)}) no es coherente con lo que se cobra (${fmtMoney(due)}). Parece un código de barras escaneado en el campo de efectivo: corrígelo y vuelve a cobrar.` };
+  }
+  if (received >= 10000 && received >= due * 50) {
+    return { ok: false, block: false, received, due, change: moneyNum(received - due) };
+  }
+  return { ok: true };
+}
+
 function moneyNum(value) {
   const num = Number(value);
   return Number.isFinite(num) ? Number(num.toFixed(2)) : 0;
@@ -9582,6 +9637,7 @@ function renderPosCart() {
     POS_PAYMENT_FORM.cashReceived = e.target.value;
     updatePosChangeHint();
   });
+  POS_PAYMENT_SCAN_FIELDS.forEach((selector) => watchPosScanField($(selector)));
   $('#posMixCash')?.addEventListener('input', (e) => {
     POS_PAYMENT_FORM.cash = e.target.value;
     updatePosChangeHint();
@@ -9642,6 +9698,8 @@ function renderPosCart() {
   $('#posCheckoutForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (POS_CHECKOUT_IN_FLIGHT) return;
+    // Se guarda antes de cualquier await: tras la confirmación del efectivo, e.currentTarget ya es null.
+    const checkoutForm = e.currentTarget;
     const editingCredit = POS_EDITING_CREDIT_SALE;
     const mixPlatformVal = Number($('#posMixPlatform')?.value || 0);
     if (
@@ -9652,9 +9710,27 @@ function renderPosCart() {
       toast('Selecciona la plataforma (Uber Eats, Didi Food o Rappi) antes de cobrar', true);
       return;
     }
+    const cashCheck = posCashCoherence();
+    if (!cashCheck.ok) {
+      if (cashCheck.block) {
+        toast(cashCheck.message, true);
+        $('#posCashReceived')?.focus();
+        return;
+      }
+      const confirmed = await askConfirm(
+        'Revisa el efectivo recibido',
+        `Recibido: ${fmtMoney(cashCheck.received)} · A cobrar: ${fmtMoney(cashCheck.due)} · Cambio: ${fmtMoney(cashCheck.change)}. ¿Es correcto?`,
+        { yesLabel: '<i class="ph-bold ph-check"></i> Sí, cobrar', noLabel: 'Corregir', tone: 'primary' },
+      );
+      if (!confirmed) {
+        $('#posCashReceived')?.focus();
+        return;
+      }
+      if (POS_CHECKOUT_IN_FLIGHT) return;
+    }
     POS_CHECKOUT_IN_FLIGHT = true;
     const reservedPrintWindow = directPrintEnabled() ? null : reserveBrowserPrintWindow('width=430,height=760');
-    const submitButton = e.submitter || e.currentTarget.querySelector('button[type="submit"]');
+    const submitButton = e.submitter || checkoutForm?.querySelector('button[type="submit"]');
     const originalButtonHtml = submitButton?.innerHTML || '';
     if (submitButton) {
       submitButton.disabled = true;

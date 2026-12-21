@@ -194,6 +194,12 @@ app.use((err, req, res, next) => {
   if (err?.code === '23505' && /products_barcode/i.test(String(err.constraint || ''))) {
     return res.status(409).json({ error: 'El código de barras ya está asignado a otro producto de tu negocio.' });
   }
+  // numeric_value_out_of_range: un importe no cabe en la columna (p. ej. un código de barras escaneado
+  // en un campo de dinero). Es un dato mal capturado, no una falla del servidor.
+  if (err?.code === '22003') {
+    console.warn('[error] importe fuera de rango:', req.method, req.originalUrl);
+    return res.status(400).json({ error: 'Un importe o cantidad es demasiado grande. Revisa lo capturado (¿se escaneó un código de barras en un campo de dinero?) y vuelve a intentarlo.' });
+  }
   if (err instanceof SyntaxError && err?.type === 'entity.parse.failed') {
     return res.status(400).json({ error: 'El contenido JSON no es válido' });
   }
