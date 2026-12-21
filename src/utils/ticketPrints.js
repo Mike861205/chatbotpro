@@ -1,6 +1,7 @@
 // Control de impresiones: cada ticket, comanda o ronda sale impreso una sola vez.
-// Las copias adicionales sólo se permiten si el negocio las habilita, y quedan
-// registradas en la bitácora de auditoría de ventas.
+// Las copias adicionales se permiten si el negocio las habilita (libres) o si pide
+// el NIP para reimprimir (cada copia con el NIP), y quedan registradas en la
+// bitácora de auditoría de ventas (kárdex de reimpresiones).
 const crypto = require('node:crypto');
 const bcrypt = require('bcryptjs');
 const { onDataWrite } = require('../db');
@@ -96,11 +97,21 @@ async function loadPrintPolicy(t) {
 }
 
 /**
+ * ¿Se pueden sacar copias? Con "Permitir reimprimir" las copias son libres; con
+ * "Solicitar NIP para reimprimir" cada copia sale sólo con el NIP del negocio,
+ * aunque la opción principal esté apagada. Sin ninguna de las dos: una impresión.
+ */
+function reprintAllowed(policy) {
+  return Boolean(policy.enabled || policy.requirePin);
+}
+
+/**
  * Autoriza y registra una impresión. Devuelve { reprint, copy } cuando puede
  * imprimirse; en cualquier otro caso lanza un error con statusCode (y `code`
  * PRINT_LIMIT o REPRINT_CONFIRM cuando el documento ya salió impreso).
+ * `hooks.onReprint(detalle)` corre después de guardar una reimpresión (avisos al dueño).
  */
-async function requestTicketPrint(db, user, input = {}) {
+async function requestTicketPrint(db, user, input = {}, hooks = {}) {
   const docType = String(input.docType || '');
   const refId = Number(input.refId);
   if (!DOC_TYPES.has(docType) || !Number.isInteger(refId) || refId <= 0) {
@@ -110,7 +121,8 @@ async function requestTicketPrint(db, user, input = {}) {
   const username = String(user?.username || '');
   await ensureTicketPrintSchema(db);
 
-  return db.tx(async (tx) => {
+  let reprinted = null;
+  const result = await db.tx(async (tx) => {
     const doc = await loadDocument(tx, docType, refId);
     if (!doc) throw failure(404, 'No se encontró el documento a imprimir');
     const key = [docType, refId, documentVersion(docType, doc)];
@@ -126,7 +138,7 @@ async function requestTicketPrint(db, user, input = {}) {
     if (original) return { reprint: false, copy: 0 };
 
     const policy = await loadPrintPolicy(tx);
-    if (!policy.enabled) throw failure(409, LIMIT_MESSAGE, { code: 'PRINT_LIMIT' });
+    if (!reprintAllowed(policy)) throw failure(409, LIMIT_MESSAGE, { code: 'PRINT_LIMIT' });
 
     const previous = await tx.get(
       `SELECT print_count, first_printed_by,
@@ -162,11 +174,12 @@ async function requestTicketPrint(db, user, input = {}) {
     );
     const copy = Number(updated.print_count) - 1;
     const isRound = docType === 'round';
-    await tx.run(
+    const audit = await tx.run(
       `INSERT INTO {s}.sales_audit_log
        (event_type, order_id, table_account_id, table_round_id, session_id, branch_id, amount, reason,
         actor_username, actor_role, authorized_by, before_data, after_data)
-       VALUES ('ticket_reprinted',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+       VALUES ('ticket_reprinted',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+       RETURNING id`,
       [
         isRound ? null : refId,
         isRound ? doc.account_id : null,
@@ -182,8 +195,26 @@ async function requestTicketPrint(db, user, input = {}) {
         JSON.stringify({ document: docType, copy, source }),
       ]
     );
+    reprinted = {
+      auditId: Number(audit?.rows?.[0]?.id) || null,
+      docType,
+      refId,
+      orderId: isRound ? null : refId,
+      tableNumber: isRound ? doc.table_number : null,
+      roundNumber: isRound ? doc.round_number : null,
+      branchId: doc.branch_id || null,
+      total: Number(doc.total || 0),
+      copy,
+      source,
+      reason: String(input.reason || '').trim().slice(0, 180),
+      authorizedBy,
+    };
     return { reprint: true, copy };
   });
+  if (reprinted && typeof hooks.onReprint === 'function') {
+    try { hooks.onReprint(reprinted); } catch (error) { console.error('[print][reprint-hook]', error?.message || error); }
+  }
+  return result;
 }
 
-module.exports = { LIMIT_MESSAGE, documentVersion, ensureTicketPrintSchema, requestTicketPrint };
+module.exports = { LIMIT_MESSAGE, documentVersion, ensureTicketPrintSchema, reprintAllowed, requestTicketPrint };

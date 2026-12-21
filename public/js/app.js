@@ -16,7 +16,11 @@ let SALES_REPORT_YEAR = new Date().getFullYear();
 let SALES_REPORT_MONTH = new Date().getMonth() + 1;
 let SALES_DETAIL_DATA = null;
 let SALES_DETAIL_TITLE = '';
-let SALES_DETAIL_RANGE_MODE = 'day';
+// Periodo del estado de resultados y de la exportación. 'month' = el mes del calendario.
+let SALES_DETAIL_RANGE_MODE = 'month';
+// Estado de resultados de un rango que no es el mes del calendario (Hoy, Semana, Rango).
+let SALES_PERIOD = null;
+let SALES_PERIOD_REQUEST = 0;
 let COSTING_DATA = { products: [], categories: [], supplyCategories: [], branches: [] };
 let COSTING_DRAFT = new Map();
 let COSTING_DIRTY = new Set();
@@ -87,6 +91,9 @@ let ORDER_BRANCH_OPTIONS = null;
 let orderPaymentMethods = [];
 let orderDeliveryMode = '';
 let ORDER_PAYMENT_OPTIONS = null;
+// Pedidos: sólo la última carga pedida puede pintar la tabla (ver loadOrders).
+let ORDERS_LOAD_SEQ = 0;
+let ORDERS_LOAD_CONTROLLER = null;
 const ORDER_PAGE_SIZE = 10;
 let orderTodayOnly = true;
 let orderDateStart = '';
@@ -1228,9 +1235,9 @@ const VIEW_LOADERS = {
   pedidos: loadOrders,
   clientes: loadCustomers,
   pos: loadPos,
-  gastos: loadCostingExpenses,
+  gastos: loadExpensesView,
   kds: loadKds,
-  ventas: loadSalesReport,
+  ventas: loadSalesView,
   'ventas-productos': () => window.loadSalesByProduct?.(),
   'ventas-hora': () => window.loadHourlySales?.(),
   'canales-venta': () => window.loadChannelMix?.(),
@@ -2200,33 +2207,60 @@ function salesResultPill(row) {
   return `<div class="sales-day-result ${loss ? 'loss' : 'profit'}"><span><i class="ph-bold ${loss ? 'ph-trend-down' : 'ph-trend-up'}"></i> ${loss ? 'Pérdida' : 'Utilidad'}</span><b>${fmtMoney(net)}</b></div>`;
 }
 
+/** Estado de resultados del mes del calendario o del año, tal como lo manda /api/sales/report. */
+function salesPeriodFromReport() {
+  const summary = SALES_REPORT_DATA?.summary || {};
+  const dailyMode = SALES_REPORT_MODE === 'daily';
+  const pick = (monthKey, yearKey) => Number(dailyMode ? summary[monthKey] : summary[yearKey]) || 0;
+  const payments = dailyMode ? summary.selectedMonthPayments : summary.yearPayments;
+  return {
+    label: dailyMode ? `${salesMonthName(SALES_REPORT_MONTH)} ${SALES_REPORT_YEAR}` : `Año ${SALES_REPORT_YEAR}`,
+    sales: pick('selectedMonthSales', 'yearSales'),
+    tickets: pick('selectedMonthTickets', 'yearTickets'),
+    cogs: pick('selectedMonthCogs', 'yearCogs'),
+    expenses: pick('selectedMonthExpenses', 'yearExpenses'),
+    payroll: pick('selectedMonthPayroll', 'yearPayroll'),
+    rent: pick('selectedMonthRent', 'yearRent'),
+    fixedCosts: pick('selectedMonthFixedCosts', 'yearFixedCosts'),
+    purchases: pick('selectedMonthPurchases', 'yearPurchases'),
+    grossProfit: pick('selectedMonthGrossProfit', 'yearGrossProfit'),
+    netProfit: pick('selectedMonthNetProfit', 'yearNetProfit'),
+    marginPercent: pick('selectedMonthMarginPercent', 'yearMarginPercent'),
+    collected: {
+      cash: payments?.cash ?? (dailyMode ? summary.selectedMonthCash : summary.yearCash) ?? 0,
+      card: payments?.card ?? (dailyMode ? summary.selectedMonthCard : summary.yearCard) ?? 0,
+      transfer: payments?.transfer ?? (dailyMode ? summary.selectedMonthTransfer : summary.yearTransfer) ?? 0,
+      platform: payments?.platform ?? (dailyMode ? summary.selectedMonthPlatform : summary.yearPlatform) ?? 0,
+    },
+    customPayments: payments?.custom || [],
+  };
+}
+
+/** Estado de resultados de cualquier rango, tal como lo manda /api/sales/range. */
+function salesPeriodFromRange(data, label) {
+  const s = data?.summary || {};
+  const p = data?.payments || {};
+  const num = (value) => Number(value) || 0;
+  return {
+    label,
+    sales: num(s.sales), tickets: num(s.tickets), cogs: num(s.cogs), expenses: num(s.expenses),
+    payroll: num(s.payroll), rent: num(s.rent), fixedCosts: num(s.fixedCosts), purchases: num(s.purchases),
+    grossProfit: num(s.grossProfit), netProfit: num(s.netProfit), marginPercent: num(s.marginPercent),
+    collected: { cash: num(p.cash), card: num(p.card), transfer: num(p.transfer), platform: num(p.platform) },
+    customPayments: p.custom || [],
+  };
+}
+
 function renderSalesReportStats() {
   const host = $('#salesReportStats');
   if (!host || !SALES_REPORT_DATA) return;
-  const summary = SALES_REPORT_DATA.summary || {};
-  const dailyMode = SALES_REPORT_MODE === 'daily';
-  const pick = (monthKey, yearKey) => Number(dailyMode ? summary[monthKey] : summary[yearKey]) || 0;
-  const sales = pick('selectedMonthSales', 'yearSales');
-  const tickets = pick('selectedMonthTickets', 'yearTickets');
-  const cogs = pick('selectedMonthCogs', 'yearCogs');
-  const expenses = pick('selectedMonthExpenses', 'yearExpenses');
-  const payroll = pick('selectedMonthPayroll', 'yearPayroll');
-  const rent = pick('selectedMonthRent', 'yearRent');
-  const fixedCosts = pick('selectedMonthFixedCosts', 'yearFixedCosts');
-  const purchases = pick('selectedMonthPurchases', 'yearPurchases');
-  const grossProfit = pick('selectedMonthGrossProfit', 'yearGrossProfit');
-  const netProfit = pick('selectedMonthNetProfit', 'yearNetProfit');
-  const marginPercent = pick('selectedMonthMarginPercent', 'yearMarginPercent');
-  const periodLabel = dailyMode ? `${salesMonthName(SALES_REPORT_MONTH)} ${SALES_REPORT_YEAR}` : `Año ${SALES_REPORT_YEAR}`;
-
-  const payments = dailyMode ? summary.selectedMonthPayments : summary.yearPayments;
-  const collected = {
-    cash: payments?.cash ?? (dailyMode ? summary.selectedMonthCash : summary.yearCash) ?? 0,
-    card: payments?.card ?? (dailyMode ? summary.selectedMonthCard : summary.yearCard) ?? 0,
-    transfer: payments?.transfer ?? (dailyMode ? summary.selectedMonthTransfer : summary.yearTransfer) ?? 0,
-    platform: payments?.platform ?? (dailyMode ? summary.selectedMonthPlatform : summary.yearPlatform) ?? 0,
-  };
-  const customPayments = payments?.custom || [];
+  // En el calendario diario el estado de resultados sigue al periodo elegido (Hoy, Semana, Mes, Rango).
+  const period = SALES_REPORT_MODE === 'daily' && SALES_PERIOD ? SALES_PERIOD : salesPeriodFromReport();
+  const {
+    sales, tickets, cogs, expenses, payroll, rent, fixedCosts, purchases, grossProfit, netProfit, marginPercent,
+    collected, customPayments,
+  } = period;
+  const periodLabel = period.label;
 
   const pctOfSales = (value) => (sales > 0 ? `${((Number(value || 0) / sales) * 100).toFixed(0)}%` : '0%');
   const loss = netProfit < 0;
@@ -2427,53 +2461,6 @@ function renderSalesDailyChart() {
   });
 }
 
-function renderSalesBranchBreakdown() {
-  const host = $('#salesBranchBreakdown');
-  if (!host || !SALES_REPORT_DATA) return;
-  const rows = SALES_REPORT_DATA.branchBreakdown || [];
-  if (!rows.length) {
-    host.innerHTML = emptyHTML('ph-storefront', 'Sin ventas en este mes', 'No hay operaciones registradas para el filtro seleccionado.');
-    return;
-  }
-  const totals = rows.reduce((acc, row) => {
-    for (const key of ['sales', 'cash', 'card', 'transfer', 'platform', 'cogs', 'expenses', 'payroll', 'rent', 'fixedCosts', 'netProfit', 'tickets']) acc[key] += Number(row[key] || 0);
-    return acc;
-  }, { sales: 0, cash: 0, card: 0, transfer: 0, platform: 0, cogs: 0, expenses: 0, payroll: 0, rent: 0, fixedCosts: 0, netProfit: 0, tickets: 0 });
-  totals.marginPercent = totals.sales ? (totals.netProfit / totals.sales) * 100 : 0;
-  // Con sólo un tipo el monto ya lo dice todo; el desglose aparece cuando hay nómina y renta a la vez.
-  const fixedCell = (row) => `${fmtMoney(row.fixedCosts)}${Number(row.payroll) > 0 && Number(row.rent) > 0 ? `<small>Nómina ${fmtMoney(row.payroll)} · Renta ${fmtMoney(row.rent)}</small>` : (Number(row.fixedCosts) > 0 ? `<small>${Number(row.payroll) > 0 ? 'Nómina' : 'Renta'}</small>` : '')}`;
-  const profitCell = (row) => {
-    const loss = Number(row.netProfit) < 0;
-    return `<span class="sales-profit-pill ${loss ? 'loss' : 'profit'}"><i class="ph-bold ${loss ? 'ph-trend-down' : 'ph-trend-up'}"></i> ${fmtMoney(row.netProfit)}</span><small>${Number(row.marginPercent || 0).toFixed(1)}% del vendido</small>`;
-  };
-  const body = rows.map((row, index) => {
-    const share = totals.sales > 0 ? (Number(row.sales) / totals.sales) * 100 : 0;
-    return `<tr>
-      <td><div class="sales-branch-name"><span class="sales-branch-rank">${index + 1}</span><div><b>${esc(row.name)}</b><small>${row.tickets} operaciones</small><div class="sales-share"><i style="width:${share.toFixed(1)}%"></i></div></div></div></td>
-      <td><b>${fmtMoney(row.sales)}</b><small>${share.toFixed(0)}% del total</small></td>
-      <td><span class="sales-pay-chip sales-pay-cash">${fmtMoney(row.cash || 0)}</span></td>
-      <td><span class="sales-pay-chip sales-pay-card">${fmtMoney(row.card || 0)}</span></td>
-      <td><span class="sales-pay-chip sales-pay-transfer">${fmtMoney(row.transfer || 0)}</span></td>
-      <td><span class="sales-pay-chip sales-pay-platform">${fmtMoney(row.platform || 0)}</span></td>
-      <td>${fmtMoney(row.cogs)}</td>
-      <td>${fmtMoney(row.expenses)}</td>
-      <td>${fixedCell(row)}</td>
-      <td>${profitCell(row)}</td></tr>`;
-  }).join('');
-  const footer = rows.length > 1 ? `<tfoot><tr>
-      <td><b>Total</b><small>${totals.tickets} operaciones</small></td>
-      <td><b>${fmtMoney(totals.sales)}</b></td>
-      <td><span class="sales-pay-chip sales-pay-cash">${fmtMoney(totals.cash)}</span></td>
-      <td><span class="sales-pay-chip sales-pay-card">${fmtMoney(totals.card)}</span></td>
-      <td><span class="sales-pay-chip sales-pay-transfer">${fmtMoney(totals.transfer)}</span></td>
-      <td><span class="sales-pay-chip sales-pay-platform">${fmtMoney(totals.platform)}</span></td>
-      <td>${fmtMoney(totals.cogs)}</td>
-      <td>${fmtMoney(totals.expenses)}</td>
-      <td>${fixedCell(totals)}</td>
-      <td>${profitCell(totals)}</td></tr></tfoot>` : '';
-  host.innerHTML = `<div class="table-wrap"><table class="sales-branch-table"><thead><tr><th>Sucursal</th><th>Ventas</th><th>Efectivo</th><th>Tarjeta</th><th>Transferencia</th><th>Plataforma</th><th>Costo vendido</th><th>Gastos</th><th>Nómina y renta</th><th>Utilidad / pérdida</th></tr></thead><tbody>${body}</tbody>${footer}</table></div>`;
-}
-
 function renderSalesMonthly() {
   if (!SALES_REPORT_DATA) return;
   $('#salesMonthlyTitle').textContent = `Ventas por mes · ${SALES_REPORT_YEAR}`;
@@ -2566,7 +2553,6 @@ function renderSalesReport() {
   renderSalesReportStats();
   if (dailyMode) {
     renderSalesCalendar();
-    renderSalesBranchBreakdown();
     requestAnimationFrame(renderSalesDailyChart);
   } else {
     requestAnimationFrame(renderSalesMonthly);
@@ -2589,7 +2575,13 @@ async function loadSalesReport() {
     $('#salesMonthFilter').value = `${SALES_REPORT_YEAR}-${String(SALES_REPORT_MONTH).padStart(2, '0')}`;
     $('#salesYearFilter').value = SALES_REPORT_YEAR;
     populateSalesBranchFilter();
+    // "Mes" sigue al mes del calendario; Hoy, Semana y Rango se recalculan con la sucursal nueva.
+    if (SALES_DETAIL_RANGE_MODE === 'month') {
+      setSalesDetailQuickRange('month', { refresh: false });
+      SALES_PERIOD = null;
+    }
     renderSalesReport();
+    syncSalesPeriod();
   } finally {
     if (refreshButton) refreshButton.disabled = false;
   }
@@ -2603,6 +2595,7 @@ function shiftSalesMonth(delta) {
   const date = new Date(SALES_REPORT_YEAR, SALES_REPORT_MONTH - 1 + delta, 1);
   SALES_REPORT_YEAR = date.getFullYear();
   SALES_REPORT_MONTH = date.getMonth() + 1;
+  SALES_DETAIL_RANGE_MODE = 'month';
   refreshSalesReportSafely();
 }
 
@@ -2610,6 +2603,7 @@ document.querySelectorAll('#salesReportTabs [data-sales-mode]').forEach((button)
   button.addEventListener('click', () => {
     SALES_REPORT_MODE = button.dataset.salesMode === 'monthly' ? 'monthly' : 'daily';
     renderSalesReport();
+    if (SALES_REPORT_MODE === 'daily') syncSalesPeriod();
   });
 });
 $('#salesBranchFilter')?.addEventListener('change', (event) => {
@@ -2621,6 +2615,7 @@ $('#salesMonthFilter')?.addEventListener('change', (event) => {
   if (!match) return;
   SALES_REPORT_YEAR = Number(match[1]);
   SALES_REPORT_MONTH = Number(match[2]);
+  SALES_DETAIL_RANGE_MODE = 'month';
   refreshSalesReportSafely();
 });
 $('#salesYearFilter')?.addEventListener('change', (event) => {
@@ -2646,27 +2641,85 @@ function salesIsoDate(date) {
   return `${year}-${month}-${day}`;
 }
 
-function setSalesDetailQuickRange(mode) {
-  SALES_DETAIL_RANGE_MODE = ['day', 'week', 'month', 'custom'].includes(mode) ? mode : 'day';
-  const today = new Date();
-  let start = new Date(today);
-  let end = new Date(today);
-  if (SALES_DETAIL_RANGE_MODE === 'week') {
-    const weekday = today.getDay();
-    start.setDate(today.getDate() + (weekday === 0 ? -6 : 1 - weekday));
-    end = new Date(start);
-    end.setDate(start.getDate() + 6);
-  } else if (SALES_DETAIL_RANGE_MODE === 'month') {
-    start = new Date(today.getFullYear(), today.getMonth(), 1);
-    end = new Date(today.getFullYear(), today.getMonth() + 1, 0);
+const SALES_RANGE_MODES = ['day', 'week', 'month', 'custom'];
+
+/** Fechas (AAAA-MM-DD) de un periodo con la fecha del negocio. 'month' usa el mes indicado o el actual. */
+function salesPeriodRange(mode, { year, month } = {}) {
+  const today = businessIsoDate();
+  const anchor = new Date(`${today}T12:00:00Z`);
+  const iso = (date) => date.toISOString().slice(0, 10);
+  if (mode === 'week') {
+    const weekday = anchor.getUTCDay();
+    const start = new Date(anchor);
+    start.setUTCDate(anchor.getUTCDate() + (weekday === 0 ? -6 : 1 - weekday));
+    const end = new Date(start);
+    end.setUTCDate(start.getUTCDate() + 6);
+    return { start: iso(start), end: iso(end) };
   }
+  if (mode === 'month') {
+    const y = Number(year) || anchor.getUTCFullYear();
+    const m = Number(month) || anchor.getUTCMonth() + 1;
+    return { start: `${y}-${String(m).padStart(2, '0')}-01`, end: iso(new Date(Date.UTC(y, m, 0, 12))) };
+  }
+  return { start: today, end: today };
+}
+
+/** Nombre corto del periodo para los encabezados: "Hoy · 20 dic 2026", "diciembre 2026", "Semana · 14 al 20 dic 2026". */
+function salesPeriodLabel(mode, start, end) {
+  const fmt = (value, opts) => new Date(`${value}T12:00:00Z`).toLocaleDateString('es-MX', { timeZone: 'UTC', ...opts });
+  const fullMonth = salesPeriodRange('month', { year: start.slice(0, 4), month: start.slice(5, 7) });
+  if (start === fullMonth.start && end === fullMonth.end) return fmt(start, { month: 'long', year: 'numeric' });
+  if (start === end) {
+    const day = fmt(start, { day: 'numeric', month: 'short', year: 'numeric' });
+    return start === businessIsoDate() ? `Hoy · ${day}` : day;
+  }
+  const sameYear = start.slice(0, 4) === end.slice(0, 4);
+  const range = `${fmt(start, { day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }) })} al ${fmt(end, { day: 'numeric', month: 'short', year: 'numeric' })}`;
+  return mode === 'week' ? `Semana · ${range}` : range;
+}
+
+function setSalesDetailQuickRange(mode, { refresh = true } = {}) {
+  SALES_DETAIL_RANGE_MODE = SALES_RANGE_MODES.includes(mode) ? mode : 'month';
   if (SALES_DETAIL_RANGE_MODE !== 'custom' || !$('#salesDetailStartDate').value || !$('#salesDetailEndDate').value) {
-    $('#salesDetailStartDate').value = salesIsoDate(start);
-    $('#salesDetailEndDate').value = salesIsoDate(end);
+    const range = salesPeriodRange(SALES_DETAIL_RANGE_MODE, { year: SALES_REPORT_YEAR, month: SALES_REPORT_MONTH });
+    $('#salesDetailStartDate').value = range.start;
+    $('#salesDetailEndDate').value = range.end;
   }
   document.querySelectorAll('#salesDetailQuickRange [data-sales-range]').forEach((button) => button.classList.toggle('on', button.dataset.salesRange === SALES_DETAIL_RANGE_MODE));
   $('#salesDetailStartDate').classList.toggle('is-custom', SALES_DETAIL_RANGE_MODE === 'custom');
   $('#salesDetailEndDate').classList.toggle('is-custom', SALES_DETAIL_RANGE_MODE === 'custom');
+  if (refresh) syncSalesPeriod();
+}
+
+/* El estado de resultados del calendario diario sigue al periodo elegido. Si el periodo es el mes del
+   calendario usa los datos que ya llegaron; si no, pide ese rango al servidor. Una respuesta vieja
+   (el usuario cambió de periodo mientras cargaba) se descarta. */
+async function syncSalesPeriod() {
+  if (!SALES_REPORT_DATA || SALES_REPORT_MODE !== 'daily') return;
+  const start = $('#salesDetailStartDate').value;
+  const end = $('#salesDetailEndDate').value;
+  if (!start || !end || start > end) return;
+  const request = ++SALES_PERIOD_REQUEST;
+  const calendarMonth = salesPeriodRange('month', { year: SALES_REPORT_YEAR, month: SALES_REPORT_MONTH });
+  const host = $('#salesReportStats');
+  if (start === calendarMonth.start && end === calendarMonth.end) {
+    SALES_PERIOD = null;
+    host?.classList.remove('is-refreshing');
+    renderSalesReportStats();
+    return;
+  }
+  host?.classList.add('is-refreshing');
+  try {
+    const query = new URLSearchParams({ startDate: start, endDate: end, branch: SALES_REPORT_BRANCH });
+    const data = await api(`/api/sales/range?${query.toString()}`);
+    if (request !== SALES_PERIOD_REQUEST) return;
+    SALES_PERIOD = salesPeriodFromRange(data, salesPeriodLabel(SALES_DETAIL_RANGE_MODE, start, end));
+    renderSalesReportStats();
+  } catch (error) {
+    if (request === SALES_PERIOD_REQUEST) toast(error.message || 'No se pudo calcular el periodo', true);
+  } finally {
+    if (request === SALES_PERIOD_REQUEST) host?.classList.remove('is-refreshing');
+  }
 }
 
 function salesDetailRangeTitle(startDate, endDate) {
@@ -2850,7 +2903,375 @@ $('#salesDetailCloseBtn')?.addEventListener('click', () => closeModal('salesDeta
 $('#salesDetailPrintBtn')?.addEventListener('click', printSalesDetail);
 $('#salesDetailModalPdfBtn')?.addEventListener('click', () => exportSalesDetailPdf());
 $('#salesDetailModalExcelBtn')?.addEventListener('click', () => exportSalesDetailExcel());
-setSalesDetailQuickRange('day');
+setSalesDetailQuickRange('month', { refresh: false });
+
+/* ===== Ventas por sucursal (subpestaña) =====
+   Utilidad operativa (ventas − costo − gastos − nómina y renta) menos los gastos externos: los que
+   manda Bancos (capturados a mano allá y comisiones de conciliación) y los capturados aquí. */
+const SBR = { mode: 'month', branch: 'all', data: null, page: 1, pageSize: 10, request: 0 };
+let SALES_VIEW = 'summary';
+const SBR_ORIGIN_LABELS = {
+  movement: 'Bancos',
+  foreign: 'Bancos · gasto foráneo',
+  statement: 'Bancos · estado de resultados',
+  reconciliation: 'Bancos · comisión conciliada',
+};
+
+function sbrOriginLabel(row) {
+  return row.source === 'manual' ? 'Capturado aquí' : (SBR_ORIGIN_LABELS[row.origin] || 'Bancos');
+}
+
+function sbrDateLabel(iso) {
+  return new Date(`${iso}T12:00:00Z`).toLocaleDateString('es-MX', { timeZone: 'UTC', day: '2-digit', month: 'short', year: 'numeric' });
+}
+
+function sbrDateTimeLabel(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  try {
+    return date.toLocaleString('es-MX', { timeZone: businessTimeZone(), day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return date.toLocaleString('es-MX');
+  }
+}
+
+function sbrScopeLabel() {
+  if (SBR.branch === 'all') return 'Todas las sucursales';
+  if (SBR.branch === 'general') return 'Sin sucursal';
+  const branch = SBR.data?.branches?.find((row) => String(row.id) === String(SBR.branch));
+  return branch?.name || 'Sucursal seleccionada';
+}
+
+function setSbrRange(mode, { load = true } = {}) {
+  SBR.mode = SALES_RANGE_MODES.includes(mode) ? mode : 'month';
+  const startInput = $('#sbrStartDate');
+  const endInput = $('#sbrEndDate');
+  if (!startInput || !endInput) return;
+  if (SBR.mode !== 'custom' || !startInput.value || !endInput.value) {
+    const range = salesPeriodRange(SBR.mode);
+    startInput.value = range.start;
+    endInput.value = range.end;
+  }
+  document.querySelectorAll('#sbrQuickRange [data-sbr-range]').forEach((button) => button.classList.toggle('on', button.dataset.sbrRange === SBR.mode));
+  startInput.classList.toggle('is-custom', SBR.mode === 'custom');
+  endInput.classList.toggle('is-custom', SBR.mode === 'custom');
+  if (load) loadSalesBranches();
+}
+
+function populateSbrBranches() {
+  const branches = SBR.data?.branches || [];
+  const select = $('#sbrBranch');
+  if (select) {
+    select.innerHTML = [
+      '<option value="all">Todas las sucursales</option>',
+      '<option value="general">Sin sucursal</option>',
+      ...branches.map((branch) => `<option value="${branch.id}">${esc(branch.name)}${branch.active ? '' : ' (inactiva)'}</option>`),
+    ].join('');
+    select.value = SBR.branch;
+    if (select.value !== SBR.branch) { SBR.branch = 'all'; select.value = 'all'; }
+  }
+  const modalSelect = $('#externalExpenseBranch');
+  if (modalSelect) {
+    const current = modalSelect.value;
+    modalSelect.innerHTML = [
+      '<option value="general">Sin sucursal (gasto general)</option>',
+      ...branches.map((branch) => `<option value="${branch.id}">${esc(branch.name)}${branch.active ? '' : ' (inactiva)'}</option>`),
+    ].join('');
+    modalSelect.value = current || 'general';
+    if (!modalSelect.value) modalSelect.value = 'general';
+  }
+}
+
+async function loadSalesBranches() {
+  const start = $('#sbrStartDate')?.value;
+  const end = $('#sbrEndDate')?.value;
+  if (!start || !end) return;
+  if (start > end) { toast('La fecha inicial no puede ser posterior a la final', true); return; }
+  const request = ++SBR.request;
+  const button = $('#sbrRefreshBtn');
+  if (button) button.disabled = true;
+  if (!SBR.data) $('#sbrSummary').innerHTML = '<div class="card empty"><div class="spinner"></div><p>Calculando la utilidad por sucursal…</p></div>';
+  $('#sbrSummary')?.classList.add('is-refreshing');
+  try {
+    const query = new URLSearchParams({ startDate: start, endDate: end, branch: SBR.branch });
+    const data = await api(`/api/sales/range?${query.toString()}`);
+    if (request !== SBR.request) return;
+    SBR.data = data;
+    SBR.branch = String(data.filters?.branch || 'all');
+    SBR.page = 1;
+    populateSbrBranches();
+    renderSalesBranches();
+  } catch (error) {
+    if (request === SBR.request) toast(error.message || 'No se pudo cargar Ventas por sucursal', true);
+  } finally {
+    if (request === SBR.request) {
+      if (button) button.disabled = false;
+      $('#sbrSummary')?.classList.remove('is-refreshing');
+    }
+  }
+}
+
+function renderSalesBranches() {
+  renderSbrSummary();
+  renderSbrTable();
+  renderSbrExternal();
+}
+
+function renderSbrSummary() {
+  const host = $('#sbrSummary');
+  const data = SBR.data;
+  if (!host || !data) return;
+  const s = data.summary || {};
+  const sales = Number(s.sales) || 0;
+  const pct = (value) => (sales > 0 ? `${((Number(value || 0) / sales) * 100).toFixed(0)}%` : '0%');
+  const operatingLoss = Number(s.netProfit) < 0;
+  const finalLoss = Number(s.finalProfit) < 0;
+  const label = salesPeriodLabel(SBR.mode, data.filters.startDate, data.filters.endDate);
+  const externalNote = Number(s.externalCommissions) > 0
+    ? `Gastos ${fmtMoney(s.externalExpenses)} · Comisiones ${fmtMoney(s.externalCommissions)}`
+    : 'Bancos y capturados aquí';
+  const steps = [
+    { op: '', tone: 'sales', icon: 'ph-chart-line-up', label: 'Ventas', value: s.sales, note: `${Number(s.tickets) || 0} venta${Number(s.tickets) === 1 ? '' : 's'} · ${sbrScopeLabel()}` },
+    { op: '−', tone: 'cogs', icon: 'ph-package', label: 'Costo de ventas', value: s.cogs, share: pct(s.cogs), note: `Utilidad bruta ${fmtMoney(s.grossProfit)}` },
+    { op: '−', tone: 'expenses', icon: 'ph-receipt', label: 'Gastos', value: s.expenses, share: pct(s.expenses), note: 'De caja y del módulo Gastos' },
+    { op: '−', tone: 'fixed', icon: 'ph-users-three', label: 'Nómina y renta', value: s.fixedCosts, share: pct(s.fixedCosts), note: `Nómina ${fmtMoney(s.payroll)} · Renta ${fmtMoney(s.rent)}` },
+    { op: '=', tone: operatingLoss ? 'loss' : 'operating', icon: 'ph-scales', label: 'Utilidad operativa', value: s.netProfit, share: `${Number(s.marginPercent || 0).toFixed(1)}%`, note: 'Lo que deja la operación' },
+    { op: '−', tone: 'external', icon: 'ph-bank', label: 'Gastos externos', value: s.external, share: pct(s.external), note: externalNote },
+    { op: '=', tone: finalLoss ? 'loss' : 'profit', icon: finalLoss ? 'ph-trend-down' : 'ph-trend-up', label: finalLoss ? 'Pérdida final' : 'Utilidad final', value: s.finalProfit, share: `${Number(s.finalMarginPercent || 0).toFixed(1)}%`, note: 'Margen final sobre ventas' },
+  ];
+  const stepHtml = steps.map((step) => `
+      ${step.op ? `<span class="sales-pnl-op" aria-hidden="true">${step.op}</span>` : ''}
+      <div class="sales-pnl-step tone-${step.tone}">
+        <div class="sales-pnl-step-head"><i class="ph-duotone ${step.icon}"></i><small>${step.label}</small></div>
+        <strong>${fmtMoney(step.value)}</strong>
+        <span>${step.share ? `<b>${step.share}</b> · ` : ''}${esc(step.note)}</span>
+      </div>`).join('');
+  host.innerHTML = `
+    <div class="card sales-pnl ${finalLoss ? 'is-loss' : 'is-profit'}">
+      <div class="sales-pnl-head">
+        <div>
+          <span class="sales-pnl-kicker"><i class="ph-bold ph-storefront"></i> Utilidad por sucursal · ${esc(label)}</span>
+          <h3>${finalLoss ? 'El periodo cierra en pérdida' : 'El periodo cierra con utilidad'}</h3>
+        </div>
+        <div class="sales-pnl-formula" title="Los gastos externos son pagos fuera de la caja: los de Bancos y los que se capturan aquí.">
+          <b>Utilidad operativa</b> − <b>Gastos externos</b> = <b>Utilidad final</b>
+        </div>
+      </div>
+      <div class="sales-pnl-flow is-wide">${stepHtml}</div>
+    </div>`;
+}
+
+function renderSbrTable() {
+  const host = $('#sbrTable');
+  const data = SBR.data;
+  if (!host || !data) return;
+  $('#sbrTableTitle').textContent = `Ventas por sucursal · ${salesPeriodLabel(SBR.mode, data.filters.startDate, data.filters.endDate)}`;
+  const rows = data.branchBreakdown || [];
+  if (!rows.length) {
+    host.innerHTML = emptyHTML('ph-storefront', 'Sin movimientos en este periodo', 'No hay ventas, gastos ni gastos externos para el filtro seleccionado.');
+    return;
+  }
+  const profitPill = (value, margin, note) => {
+    const loss = Number(value) < 0;
+    return `<span class="sales-profit-pill ${loss ? 'loss' : 'profit'}"><i class="ph-bold ${loss ? 'ph-trend-down' : 'ph-trend-up'}"></i> ${fmtMoney(value)}</span><small>${Number(margin || 0).toFixed(1)}% ${note}</small>`;
+  };
+  const fixedCell = (row) => `${fmtMoney(row.fixedCosts)}${Number(row.payroll) > 0 && Number(row.rent) > 0 ? `<small>Nómina ${fmtMoney(row.payroll)} · Renta ${fmtMoney(row.rent)}</small>` : (Number(row.fixedCosts) > 0 ? `<small>${Number(row.payroll) > 0 ? 'Nómina' : 'Renta'}</small>` : '')}`;
+  const externalCell = (row) => {
+    const parts = [];
+    if (Number(row.externalCommissions) > 0) parts.push(`Comisiones ${fmtMoney(row.externalCommissions)}`);
+    if (Number(row.externalCount) > 0) parts.push(`${row.externalCount} movimiento${Number(row.externalCount) === 1 ? '' : 's'}`);
+    return `<b class="${Number(row.external) > 0 ? 'sales-value-loss' : ''}">${fmtMoney(row.external)}</b>${parts.length ? `<small>${parts.join(' · ')}</small>` : ''}`;
+  };
+  const totalSales = Number(data.summary?.sales) || 0;
+  let rank = 0;
+  const body = rows.map((row) => {
+    const share = totalSales > 0 ? (Number(row.sales) / totalSales) * 100 : 0;
+    const general = row.key === 'general';
+    if (!general) rank += 1;
+    return `<tr class="${general ? 'sbr-general-row' : ''}">
+      <td><div class="sales-branch-name"><span class="sales-branch-rank">${general ? '—' : rank}</span><div><b>${esc(row.name)}</b><small>${Number(row.tickets) || 0} operaciones</small><div class="sales-share"><i style="width:${share.toFixed(1)}%"></i></div></div></div></td>
+      <td><b>${fmtMoney(row.sales)}</b><small>${share.toFixed(0)}% del total</small></td>
+      <td><span class="sales-pay-chip sales-pay-cash">${fmtMoney(row.cash || 0)}</span></td>
+      <td><span class="sales-pay-chip sales-pay-card">${fmtMoney(row.card || 0)}</span></td>
+      <td><span class="sales-pay-chip sales-pay-transfer">${fmtMoney(row.transfer || 0)}</span></td>
+      <td><span class="sales-pay-chip sales-pay-platform">${fmtMoney(row.platform || 0)}</span></td>
+      <td>${fmtMoney(row.cogs)}</td>
+      <td>${fmtMoney(row.expenses)}</td>
+      <td>${fixedCell(row)}</td>
+      <td>${profitPill(row.netProfit, row.marginPercent, 'del vendido')}</td>
+      <td>${externalCell(row)}</td>
+      <td>${profitPill(row.finalProfit, row.finalMarginPercent, 'final')}</td></tr>`;
+  }).join('');
+  const s = data.summary || {};
+  const p = data.payments || {};
+  const footer = rows.length > 1 ? `<tfoot><tr>
+      <td><b>Total</b><small>${Number(s.tickets) || 0} operaciones</small></td>
+      <td><b>${fmtMoney(s.sales)}</b></td>
+      <td><span class="sales-pay-chip sales-pay-cash">${fmtMoney(p.cash || 0)}</span></td>
+      <td><span class="sales-pay-chip sales-pay-card">${fmtMoney(p.card || 0)}</span></td>
+      <td><span class="sales-pay-chip sales-pay-transfer">${fmtMoney(p.transfer || 0)}</span></td>
+      <td><span class="sales-pay-chip sales-pay-platform">${fmtMoney(p.platform || 0)}</span></td>
+      <td>${fmtMoney(s.cogs)}</td>
+      <td>${fmtMoney(s.expenses)}</td>
+      <td>${fixedCell(s)}</td>
+      <td>${profitPill(s.netProfit, s.marginPercent, 'del vendido')}</td>
+      <td>${externalCell({ ...s, externalCount: 0 })}</td>
+      <td>${profitPill(s.finalProfit, s.finalMarginPercent, 'final')}</td></tr></tfoot>` : '';
+  host.innerHTML = `<table class="sales-branch-table sbr-branch-table"><thead><tr><th>Sucursal</th><th>Ventas</th><th>Efectivo</th><th>Tarjeta</th><th>Transferencia</th><th>Plataforma</th><th>Costo vendido</th><th>Gastos</th><th>Nómina y renta</th><th>Utilidad operativa</th><th>Gastos externos</th><th>Utilidad final</th></tr></thead><tbody>${body}</tbody>${footer}</table>`;
+}
+
+function sbrBancosStatusText(bancos = {}) {
+  if (!bancos.connected) return 'Bancos no está conectado: captura aquí tus gastos externos, o conecta Bancos en Mi negocio → Integraciones para que lleguen solos.';
+  if (!bancos.syncedAt) return 'Bancos está conectado pero todavía no envía sus gastos externos: llegan en su siguiente sincronización (cada hora en horario de operación).';
+  const since = bancos.syncFrom ? ` · desde el ${sbrDateLabel(bancos.syncFrom)}` : '';
+  return `Bancos actualizó sus gastos externos el ${sbrDateTimeLabel(bancos.syncedAt)}${since}. Lo que corrijas o borres en Bancos se refleja aquí en la siguiente sincronización.`;
+}
+
+function renderSbrExternal() {
+  const card = $('.sbr-external-card');
+  const external = SBR.data?.external;
+  if (card) card.hidden = !external;
+  if (!external) return;
+  const rows = external.rows || [];
+  const s = SBR.data.summary || {};
+  const summaryParts = [`${rows.length} gasto${rows.length === 1 ? '' : 's'} externo${rows.length === 1 ? '' : 's'}`, `Total ${fmtMoney(s.external)}`];
+  if (Number(s.externalCommissions) > 0) summaryParts.push(`de ellos comisiones ${fmtMoney(s.externalCommissions)}`);
+  if (external.truncated) summaryParts.push('se muestran los 3,000 más recientes');
+  $('#sbrExternalSummary').textContent = summaryParts.join(' · ');
+  $('#sbrBancosStatus').textContent = sbrBancosStatusText(external.bancos);
+
+  const pages = Math.max(1, Math.ceil(rows.length / SBR.pageSize));
+  SBR.page = Math.min(Math.max(1, SBR.page), pages);
+  const first = (SBR.page - 1) * SBR.pageSize;
+  const pageRows = rows.slice(first, first + SBR.pageSize);
+  $('#sbrExtPageInfo').textContent = rows.length ? `${first + 1}–${first + pageRows.length} de ${rows.length}` : '';
+  $('#sbrExtPrev').disabled = SBR.page <= 1;
+  $('#sbrExtNext').disabled = SBR.page >= pages;
+  $('#sbrExtPageSize').value = String(SBR.pageSize);
+
+  const host = $('#sbrExternalTable');
+  if (!rows.length) {
+    host.innerHTML = emptyHTML('ph-bank', 'Sin gastos externos en este periodo', 'Agrega aquí pagos como contador, IMSS, impuestos o publicidad, o regístralos en Bancos.');
+    return;
+  }
+  host.innerHTML = `<table class="sbr-external-table"><thead><tr><th>Fecha</th><th>Sucursal</th><th>Concepto</th><th>Origen</th><th>Monto</th><th></th></tr></thead><tbody>${pageRows.map((row) => `<tr>
+      <td><b>${esc(sbrDateLabel(row.date))}</b>${row.source === 'manual' && row.createdAt ? `<small>Capturado ${esc(row.createdAt)}${row.createdBy ? ` · ${esc(row.createdBy)}` : ''}</small>` : ''}</td>
+      <td>${esc(row.branchName)}</td>
+      <td><b>${esc(row.concept)}</b>${row.categoryName ? `<small>${esc(row.categoryName)}</small>` : ''}${row.notes ? `<small>${esc(row.notes)}</small>` : ''}</td>
+      <td><span class="sbr-origin sbr-origin-${row.source === 'manual' ? 'manual' : 'bancos'}">${esc(sbrOriginLabel(row))}</span>${row.accountName || row.paymentLabel ? `<small>${esc(row.accountName || row.paymentLabel)}</small>` : ''}</td>
+      <td><b class="sales-value-loss">${fmtMoney(row.amount)}</b></td>
+      <td class="sbr-external-actions">${row.editable
+        ? `<button type="button" class="btn btn-ghost btn-sm" data-sbr-edit="${row.id}" aria-label="Editar gasto"><i class="ph-bold ph-pencil-simple"></i></button><button type="button" class="btn btn-ghost btn-sm" data-sbr-delete="${row.id}" aria-label="Eliminar gasto"><i class="ph-bold ph-trash"></i></button>`
+        : '<i class="ph-bold ph-lock-simple" title="Viene de Bancos: se corrige allá"></i>'}</td></tr>`).join('')}</tbody></table>`;
+}
+
+function setSalesView(view) {
+  SALES_VIEW = view === 'branches' && !isCashierUser() ? 'branches' : 'summary';
+  document.querySelectorAll('#salesViewTabs [data-sales-view]').forEach((button) => {
+    const on = button.dataset.salesView === SALES_VIEW;
+    button.classList.toggle('on', on);
+    button.setAttribute('aria-selected', String(on));
+  });
+  document.querySelectorAll('#view-ventas [data-sales-panel]').forEach((panel) => { panel.hidden = panel.dataset.salesPanel !== SALES_VIEW; });
+  const modeTabs = $('#salesReportTabs');
+  if (modeTabs) modeTabs.hidden = SALES_VIEW !== 'summary';
+  if (SALES_VIEW === 'branches') loadSalesBranches();
+}
+
+function loadSalesView() {
+  if (SALES_VIEW === 'branches') loadSalesBranches();
+  return loadSalesReport();
+}
+
+function openExternalExpenseModal(row = null) {
+  $('#externalExpenseModalTitle').textContent = row ? 'Editar gasto externo' : 'Agregar gasto externo';
+  $('#externalExpenseId').value = row ? String(row.id) : '';
+  $('#externalExpenseDate').value = row?.date || businessIsoDate();
+  const branchSelect = $('#externalExpenseBranch');
+  branchSelect.value = row ? row.branchKey : (!['all', 'general'].includes(SBR.branch) ? SBR.branch : 'general');
+  if (!branchSelect.value) branchSelect.value = 'general';
+  $('#externalExpenseConcept').value = row?.concept || '';
+  $('#externalExpenseCategory').value = row?.categoryName || '';
+  $('#externalExpensePayment').value = row?.paymentMethod || 'transfer';
+  $('#externalExpenseAmount').value = row ? String(row.amount) : '';
+  $('#externalExpenseNotes').value = row?.notes || '';
+  openModal('externalExpenseModal');
+  setTimeout(() => $('#externalExpenseConcept')?.focus(), 50);
+}
+
+$('#externalExpenseForm')?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const id = Number($('#externalExpenseId').value) || 0;
+  const payload = {
+    date: $('#externalExpenseDate').value,
+    branch: $('#externalExpenseBranch').value || 'general',
+    concept: $('#externalExpenseConcept').value.trim(),
+    category: $('#externalExpenseCategory').value.trim(),
+    paymentMethod: $('#externalExpensePayment').value,
+    amount: Number($('#externalExpenseAmount').value),
+    notes: $('#externalExpenseNotes').value.trim(),
+  };
+  const buttons = [event.submitter, $('#externalExpenseSubmit')];
+  try {
+    if (id) {
+      const done = await runPosActionOnce('external-expense-edit', buttons, () => api(`/api/sales/external-expenses/${id}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+      }));
+      if (done === undefined) return;
+    } else {
+      const done = await submitMoneyOnce({
+        slot: 'external-expense',
+        payload,
+        title: 'Guardando gasto externo…',
+        text: 'Estamos guardando el gasto. No cierres esta ventana ni vuelvas a presionar el botón.',
+        slowText: 'Está tardando más de lo normal. Espera un poco: aunque la conexión esté lenta, el gasto no se duplicará.',
+        buttons,
+        send: ({ requestId, signal }) => api('/api/sales/external-expenses', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, signal, body: JSON.stringify({ ...payload, requestId }),
+        }),
+      });
+      if (done === null) return;
+    }
+  } catch (error) {
+    toast(moneySubmitErrorMessage(error, 'No se pudo guardar el gasto externo'), true);
+    return;
+  }
+  closeModal('externalExpenseModal');
+  toast(id ? 'Gasto externo actualizado' : 'Gasto externo registrado');
+  loadSalesBranches();
+});
+
+$('#sbrExternalTable')?.addEventListener('click', async (event) => {
+  const editButton = event.target.closest('[data-sbr-edit]');
+  const deleteButton = event.target.closest('[data-sbr-delete]');
+  const id = Number(editButton?.dataset.sbrEdit || deleteButton?.dataset.sbrDelete || 0);
+  const row = (SBR.data?.external?.rows || []).find((item) => Number(item.id) === id);
+  if (!row) return;
+  if (editButton) { openExternalExpenseModal(row); return; }
+  const confirmed = await askConfirm('Eliminar gasto externo', `¿Eliminar "${row.concept}" por ${fmtMoney(row.amount)}? Dejará de restarse de la utilidad.`);
+  if (!confirmed) return;
+  try {
+    const done = await runPosActionOnce(`external-expense-delete-${id}`, [deleteButton], () => api(`/api/sales/external-expenses/${id}`, { method: 'DELETE' }));
+    if (done === undefined) return;
+    toast('Gasto externo eliminado');
+    loadSalesBranches();
+  } catch (error) {
+    toast(error.message || 'No se pudo eliminar el gasto externo', true);
+  }
+});
+
+document.querySelectorAll('#salesViewTabs [data-sales-view]').forEach((button) => button.addEventListener('click', () => setSalesView(button.dataset.salesView)));
+document.querySelectorAll('#sbrQuickRange [data-sbr-range]').forEach((button) => button.addEventListener('click', () => setSbrRange(button.dataset.sbrRange)));
+$('#sbrStartDate')?.addEventListener('change', () => setSbrRange('custom'));
+$('#sbrEndDate')?.addEventListener('change', () => setSbrRange('custom'));
+$('#sbrBranch')?.addEventListener('change', (event) => { SBR.branch = String(event.target.value || 'all'); loadSalesBranches(); });
+$('#sbrRefreshBtn')?.addEventListener('click', () => loadSalesBranches());
+$('#sbrAddExternalBtn')?.addEventListener('click', () => openExternalExpenseModal());
+$('#externalExpenseCancel')?.addEventListener('click', () => closeModal('externalExpenseModal'));
+$('#sbrExtPageSize')?.addEventListener('change', (event) => { SBR.pageSize = [10, 25, 50].includes(Number(event.target.value)) ? Number(event.target.value) : 10; SBR.page = 1; renderSbrExternal(); });
+$('#sbrExtPrev')?.addEventListener('click', () => { SBR.page -= 1; renderSbrExternal(); });
+$('#sbrExtNext')?.addEventListener('click', () => { SBR.page += 1; renderSbrExternal(); });
+setSbrRange('month', { load: false });
 
 /* ===== Costo de ventas ===== */
 function costingMetrics(row) {
@@ -3921,6 +4342,191 @@ $('#costingExpenseAllDates')?.addEventListener('click', () => {
 });
 $('#costingExpensePdf')?.addEventListener('click', exportExpensesPdf);
 $('#costingExpenseExcel')?.addEventListener('click', exportExpensesExcel);
+// ── Gastos del día: lo de hoy siempre a la vista; periodo y sucursal a elegir, hora de captura y paginación ──
+const EXP_DAY = { period: 'day', from: '', to: '', branch: 'all', pageSize: 10, page: 1, data: null, request: 0 };
+const EXP_DAY_PAGE_SIZES = [10, 25, 50];
+
+function expDayFmtDate(iso) {
+  const match = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return match ? `${match[3]}/${match[2]}/${match[1]}` : '';
+}
+
+// Hoy; la semana va de lunes a hoy y el mes es el mes completo (igual que en Reportes).
+function expDayRange(period = EXP_DAY.period) {
+  const today = getLocalIsoDate();
+  if (period === 'week') {
+    const date = new Date(`${today}T12:00:00Z`);
+    date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7));
+    return { from: date.toISOString().slice(0, 10), to: today };
+  }
+  if (period === 'month') {
+    const year = Number(today.slice(0, 4));
+    const month = Number(today.slice(5, 7));
+    return { from: `${today.slice(0, 7)}-01`, to: new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10) };
+  }
+  if (period === 'custom') return { from: EXP_DAY.from, to: EXP_DAY.to };
+  return { from: today, to: today };
+}
+
+function expDayTitle(range) {
+  const from = expDayFmtDate(range.from);
+  const to = expDayFmtDate(range.to);
+  if (EXP_DAY.period === 'day') return `Gastos de hoy · ${from}`;
+  if (EXP_DAY.period === 'week') return `Gastos de la semana · ${from} al ${to}`;
+  if (EXP_DAY.period === 'month') return `Gastos del mes · ${from} al ${to}`;
+  return from === to ? `Gastos del ${from}` : `Gastos del ${from} al ${to}`;
+}
+
+// Fecha y hora en que se capturó (la hora llega ya en la zona del negocio: "DD/MM/YYYY HH:MM").
+function expDayStamp(row) {
+  const match = String(row.created_at || '').match(/^(\d{2}\/\d{2}\/\d{4})\s+(\d{2}:\d{2})/);
+  return match ? { date: match[1], time: match[2] } : { date: '', time: '' };
+}
+
+function resetExpenseDay() {
+  Object.assign(EXP_DAY, { period: 'day', from: '', to: '', branch: 'all', page: 1, data: null });
+}
+
+function syncExpenseDayControls() {
+  document.querySelectorAll('[data-exp-day-period]').forEach((button) => button.classList.toggle('on', button.dataset.expDayPeriod === EXP_DAY.period));
+  const custom = EXP_DAY.period === 'custom';
+  for (const selector of ['#expDayFromField', '#expDayToField']) { const field = $(selector); if (field) field.hidden = !custom; }
+  if (custom) { $('#expDayFrom').value = EXP_DAY.from; $('#expDayTo').value = EXP_DAY.to; }
+  $('#expDayPageSize').value = String(EXP_DAY.pageSize);
+}
+
+function populateExpenseDayBranches(data) {
+  const select = $('#expDayBranch');
+  const restricted = Boolean(data.branchRestricted);
+  const options = (Array.isArray(data.branches) ? data.branches : []).map((row) => `<option value="${row.id}">${esc(row.name)}${row.active ? '' : ' (inactiva)'}</option>`).join('');
+  select.innerHTML = `${restricted ? '' : '<option value="all">Todas las sucursales</option><option value="general">Sin sucursal</option>'}${options}`;
+  if (restricted) EXP_DAY.branch = String(data.branch);
+  else if (![...select.options].some((option) => option.value === EXP_DAY.branch)) EXP_DAY.branch = 'all';
+  select.value = EXP_DAY.branch;
+  select.disabled = restricted;
+}
+
+function renderExpenseDayPager(total) {
+  const pages = Math.max(1, Math.ceil(total / EXP_DAY.pageSize));
+  EXP_DAY.page = Math.min(Math.max(1, EXP_DAY.page), pages);
+  const start = total ? (EXP_DAY.page - 1) * EXP_DAY.pageSize + 1 : 0;
+  const end = Math.min(EXP_DAY.page * EXP_DAY.pageSize, total);
+  $('#expDayPageInfo').textContent = `${start}–${end} de ${total} · página ${EXP_DAY.page} de ${pages}`;
+  $('#expDayPrev').disabled = EXP_DAY.page <= 1;
+  $('#expDayNext').disabled = EXP_DAY.page >= pages;
+}
+
+function renderExpenseDay() {
+  const data = EXP_DAY.data;
+  const host = $('#expDayTable');
+  const range = data?.range || expDayRange();
+  $('#expDayTitle').innerHTML = `<i class="ph-bold ph-calendar-check"></i> ${esc(range.from && range.to ? expDayTitle(range) : 'Gastos del día')}`;
+  if (!data) {
+    $('#expDaySummary').textContent = 'Selecciona un rango válido';
+    host.innerHTML = '';
+    renderExpenseDayPager(0);
+    return;
+  }
+  const rows = Array.isArray(data.expenses) ? data.expenses : [];
+  const sum = (list) => list.reduce((total, row) => total + Number(row.amount || 0), 0);
+  const spent = rows.filter((row) => row.movement_kind !== 'withdrawal');
+  const withdrawn = rows.filter((row) => row.movement_kind === 'withdrawal');
+  $('#expDaySummary').textContent = `Total gastos: ${fmtMoney(sum(spent))} · ${spent.length} gasto${spent.length === 1 ? '' : 's'}`
+    + (withdrawn.length ? ` · Retiros de caja: ${fmtMoney(sum(withdrawn))} (${withdrawn.length})` : '');
+  renderExpenseDayPager(rows.length);
+  if (!rows.length) {
+    host.innerHTML = emptyHTML('ph-receipt', 'Sin gastos ni retiros en este filtro', EXP_DAY.period === 'day' ? 'Cuando alguna sucursal registre un gasto hoy aparecerá aquí con su hora.' : 'Prueba otro periodo o sucursal.');
+    return;
+  }
+  const manyDays = range.from !== range.to;
+  const pageRows = rows.slice((EXP_DAY.page - 1) * EXP_DAY.pageSize, EXP_DAY.page * EXP_DAY.pageSize);
+  host.innerHTML = `<table class="exp-day-table"><thead><tr><th>Hora</th><th>Sucursal</th><th>Tipo</th><th>Categoría</th><th>Concepto</th><th>Origen</th><th>Monto</th><th>Usuario</th></tr></thead><tbody>${pageRows.map((row) => {
+    const stamp = expDayStamp(row);
+    const businessDate = expDayFmtDate(row.expense_date);
+    const lateEntry = stamp.date && businessDate && stamp.date !== businessDate;
+    return `<tr>
+    <td class="exp-day-time"><b>${esc(stamp.time || '—')}</b>${manyDays && businessDate ? `<small>${esc(businessDate)}</small>` : ''}${lateEntry ? `<small>capturado el ${esc(stamp.date.slice(0, 5))}</small>` : ''}</td>
+    <td>${esc(row.branch_name)}</td><td>${row.movement_kind === 'withdrawal' ? 'Retiro' : 'Gasto'}</td><td>${esc(row.movement_kind === 'withdrawal' ? '—' : row.category_name || 'Sin categoría (histórico)')}</td>
+    <td><b>${esc(row.concept)}</b>${row.notes ? `<small class="costing-expense-note">${esc(row.notes)}</small>` : ''}</td>
+    <td><span class="costing-source ${esc(row.source)}">${row.source === 'pos' ? 'Punto de venta' : 'Manual'}</span></td><td><b>${fmtMoney(row.amount)}</b></td><td>${esc(row.created_by || '—')}</td></tr>`;
+  }).join('')}</tbody></table>`;
+}
+
+async function loadExpenseDay() {
+  const request = ++EXP_DAY.request;
+  syncExpenseDayControls();
+  const range = expDayRange();
+  if (!range.from || !range.to || range.from > range.to) {
+    EXP_DAY.data = null;
+    renderExpenseDay();
+    return;
+  }
+  const query = new URLSearchParams({ branch: EXP_DAY.branch, category: 'all', from: range.from, to: range.to });
+  $('#expDaySummary').textContent = 'Cargando gastos…';
+  let data;
+  try { data = await api(`/api/costs/expenses?${query.toString()}`); }
+  catch (error) {
+    if (request === EXP_DAY.request) { $('#expDaySummary').textContent = 'No se pudieron cargar los gastos'; throw error; }
+    return;
+  }
+  if (request !== EXP_DAY.request) return;
+  EXP_DAY.data = { ...data, range };
+  populateExpenseDayBranches(data);
+  renderExpenseDay();
+}
+
+function bindExpenseDay() {
+  const reload = () => loadExpenseDay().catch((error) => toast(error.message || 'No se pudieron cargar los gastos', true));
+  document.querySelectorAll('[data-exp-day-period]').forEach((button) => button.addEventListener('click', () => {
+    EXP_DAY.period = button.dataset.expDayPeriod;
+    EXP_DAY.page = 1;
+    if (EXP_DAY.period === 'custom') {
+      const today = getLocalIsoDate();
+      EXP_DAY.from ||= today;
+      EXP_DAY.to ||= today;
+    }
+    reload();
+  }));
+  const customChanged = () => {
+    EXP_DAY.period = 'custom';
+    EXP_DAY.from = $('#expDayFrom').value;
+    EXP_DAY.to = $('#expDayTo').value;
+    EXP_DAY.page = 1;
+    reload();
+  };
+  $('#expDayFrom')?.addEventListener('change', customChanged);
+  $('#expDayTo')?.addEventListener('change', customChanged);
+  $('#expDayBranch')?.addEventListener('change', (event) => { EXP_DAY.branch = event.target.value || 'all'; EXP_DAY.page = 1; reload(); });
+  $('#expDayPageSize')?.addEventListener('change', (event) => {
+    const size = Number(event.target.value);
+    EXP_DAY.pageSize = EXP_DAY_PAGE_SIZES.includes(size) ? size : 10;
+    EXP_DAY.page = 1;
+    renderExpenseDay();
+  });
+  $('#expDayPrev')?.addEventListener('click', () => { EXP_DAY.page -= 1; renderExpenseDay(); });
+  $('#expDayNext')?.addEventListener('click', () => { EXP_DAY.page += 1; renderExpenseDay(); });
+  $('#expDayRefresh')?.addEventListener('click', reload);
+}
+bindExpenseDay();
+
+function setExpenseTab(tab) {
+  document.querySelectorAll('[data-expense-tab]').forEach((item) => { const selected = item.dataset.expenseTab === tab; item.classList.toggle('on', selected); item.setAttribute('aria-selected', String(selected)); });
+  document.querySelectorAll('[data-expense-panel]').forEach((panel) => { panel.hidden = panel.dataset.expensePanel !== tab; });
+  // Cada vez que se abre vuelve a consultar: así incluye lo que se registró o borró desde otra pestaña.
+  if (tab === 'today') loadExpenseDay().catch((error) => toast(error.message || 'No se pudieron cargar los gastos', true));
+  if (tab === 'measure') {
+    if (!EXP_MEASURE.from && EXP_MEASURE.period !== 'all') expMeasureApplyPeriod(EXP_MEASURE.period);
+    reloadExpenseMeasure();
+  }
+}
+
+// Al entrar al módulo siempre se ve lo de hoy, de todas las sucursales.
+async function loadExpensesView() {
+  resetExpenseDay();
+  setExpenseTab('today');
+  await loadCostingExpenses();
+}
+
 // ── Medición de gastos: porcentajes por categoría, sucursal y fecha ──
 const EXP_MEASURE_COLORS = ['#2a78d6', '#eb6834', '#1baf7a', '#eda100', '#e87ba4', '#008300', '#6250d6'];
 const EXP_MEASURE_OTHER_COLOR = '#898781';
@@ -4169,15 +4775,7 @@ $('#expMeasureBranch')?.addEventListener('change', (event) => { EXP_MEASURE.bran
 $('#expMeasureWithdrawals')?.addEventListener('change', (event) => { EXP_MEASURE.withdrawals = event.target.checked; reloadExpenseMeasure(); });
 $('#expMeasureRefresh')?.addEventListener('click', reloadExpenseMeasure);
 
-document.querySelectorAll('[data-expense-tab]').forEach((button) => button.addEventListener('click', () => {
-  const tab = button.dataset.expenseTab;
-  document.querySelectorAll('[data-expense-tab]').forEach((item) => { const selected = item === button; item.classList.toggle('on', selected); item.setAttribute('aria-selected', String(selected)); });
-  document.querySelectorAll('[data-expense-panel]').forEach((panel) => { panel.hidden = panel.dataset.expensePanel !== tab; });
-  if (tab === 'measure') {
-    if (!EXP_MEASURE.from && EXP_MEASURE.period !== 'all') expMeasureApplyPeriod(EXP_MEASURE.period);
-    reloadExpenseMeasure();
-  }
-}));
+document.querySelectorAll('[data-expense-tab]').forEach((button) => button.addEventListener('click', () => setExpenseTab(button.dataset.expenseTab)));
 document.querySelectorAll('[data-expense-period]').forEach((button) => button.addEventListener('click', () => {
   const period = button.dataset.expensePeriod;
   if (period === 'custom') { COSTING_EXPENSE_QUICK_PERIOD = 'custom'; document.querySelectorAll('[data-expense-period]').forEach((item) => item.classList.toggle('on', item === button)); $('#costingExpenseFrom').focus(); return; }
@@ -5178,6 +5776,21 @@ async function loadDirectPrintDestinations() {
 const TICKET_PRINT_IN_FLIGHT = new Set();
 let REPRINT_REQUEST = null;
 
+// Letrero de copia: grande, arriba y abajo del ticket, para que nadie la confunda con el original.
+function reprintBannerCss(fontPx) {
+  const size = Math.min(30, Math.max(Number(fontPx || 14) + 10, 24));
+  return `.reprint-banner { margin: 6px 0 8px; padding: 8px 4px; border: 4px solid #000; text-align: center; font-weight: 900; line-height: 1.15; }
+    .reprint-banner strong { display: block; font-size: ${size}px; letter-spacing: 2px; }
+    .reprint-banner span { display: block; margin-top: 3px; font-size: ${Math.max(Number(fontPx || 14) - 1, 11)}px; letter-spacing: .5px; }
+    .reprint-banner.bottom { margin-top: 10px; }`;
+}
+
+function reprintBannerHtml(copy, bottom = false) {
+  if (!Number(copy)) return '';
+  const when = fmtBusinessDateTime();
+  return `<div class="reprint-banner${bottom ? ' bottom' : ''}"><strong>REIMPRESIÓN</strong><span>COPIA ${esc(String(copy))} · NO ES EL ORIGINAL</span>${bottom ? '' : `<span>Reimpreso: ${esc(when)}</span>`}</div>`;
+}
+
 function requestTicketPrint(docType, refId, source, extra = {}) {
   return api('/api/printing/tickets', {
     method: 'POST',
@@ -5347,6 +5960,7 @@ function buildComandaHtml(order, areaItems, areaLabel, widthOverride = null, aut
     .order-note { margin: 9px 0; padding: 8px; border: 3px double #000; font-size: ${Math.max(fontPx + 2, 14)}px; font-weight: 900; line-height: 1.35; text-align: center; overflow-wrap: anywhere; }
     .order-note span { display: block; margin-bottom: 3px; font-size: ${Math.max(fontPx - 2, 10)}px; letter-spacing: .7px; }
     .delivery-block { margin: 7px 0; padding: 7px; border: 2px solid #000; overflow-wrap: anywhere; }
+    ${reprintBannerCss(fontPx)}
   </style>
 </head>
 <body>
@@ -5357,7 +5971,7 @@ function buildComandaHtml(order, areaItems, areaLabel, widthOverride = null, aut
     ${bizWhatsapp ? `<div class="center meta">WhatsApp: ${bizWhatsapp}</div>` : ''}
     <div class="sep"></div>
     <div class="center headline">COMANDA #${esc(String(order.id || ''))}</div>
-    ${order?.reprintCopy ? `<div class="center area-label">REIMPRESIÓN ${esc(String(order.reprintCopy))}</div>` : ''}
+    ${reprintBannerHtml(order?.reprintCopy)}
     ${areaHeader}
     <div class="center meta">${createdAt}</div>
     ${scheduledFor ? `<div class="center headline">PROGRAMADO: ${scheduledFor}</div>` : ''}
@@ -5820,9 +6434,17 @@ async function syncOrdersPaymentFilter(forceRefresh = false) {
 }
 
 async function loadOrders() {
+  // Cambiar de filtro rápido (quitar un medio de pago y elegir otro) lanza varias cargas casi a la vez.
+  // Las respuestas pueden llegar en otro orden: la lista completa (grande) tarda más que la filtrada (chica)
+  // y, si se pintara la que llega al final, pisaría al filtro recién elegido. Sólo vale la última que se pidió.
+  const seq = ++ORDERS_LOAD_SEQ;
+  if (ORDERS_LOAD_CONTROLLER) ORDERS_LOAD_CONTROLLER.abort();
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  ORDERS_LOAD_CONTROLLER = controller;
   syncOrdersFiltersUI();
   renderOrdersDeliveryChips();
   await Promise.all([syncOrdersBranchFilter(), syncOrdersPaymentFilter()]);
+  if (seq !== ORDERS_LOAD_SEQ) return;
   const params = new URLSearchParams();
   if (orderStatusFilter) params.set('status', orderStatusFilter);
   if (orderBranchFilter) params.set('branchId', orderBranchFilter);
@@ -5833,7 +6455,16 @@ async function loadOrders() {
   if (!orderScheduledOnly && !orderTodayOnly && orderDateStart) params.set('startDate', orderDateStart);
   if (!orderScheduledOnly && !orderTodayOnly && orderDateEnd) params.set('endDate', orderDateEnd);
 
-  const orders = await api(`/api/orders${params.toString() ? `?${params.toString()}` : ''}`);
+  let orders;
+  try {
+    orders = await api(`/api/orders${params.toString() ? `?${params.toString()}` : ''}`, controller ? { signal: controller.signal } : {});
+  } catch (error) {
+    // Una carga cancelada o reemplazada por otra más reciente no es un error para el usuario.
+    if (error?.name === 'AbortError' || seq !== ORDERS_LOAD_SEQ) return;
+    throw error;
+  }
+  if (seq !== ORDERS_LOAD_SEQ) return;
+  if (ORDERS_LOAD_CONTROLLER === controller) ORDERS_LOAD_CONTROLLER = null;
   LAST_ORDERS = orders;
   updateOrdersPaymentSummary(orders);
   updateOrdersDeliverySummary(orders);
@@ -7068,10 +7699,12 @@ function buildThermalTicketDocument(ticket, widthOverride = null, autoPrint = tr
     .credit-state { margin: 8px 0; padding: 9px 5px; border: 3px double #000; text-align: center; font-weight: 900; }
     .credit-state strong, .credit-state span { display: block; }
     .credit-state strong { font-size: ${Math.max(fontPx + 3, 17)}px; }
+    ${reprintBannerCss(fontPx)}
   </style>
 </head>
 <body>
   <div class="ticket-wrap">
+  ${reprintBannerHtml(ticket.reprintCopy)}
   ${showLogo && logo ? `<div class="logo"><img src="${esc(logo)}" alt="Logo" /></div>` : ''}
   <div class="center"><b>${biz}</b></div>
   ${bizAddress ? `<div class="center meta">${bizAddress}</div>` : ''}
@@ -7080,7 +7713,6 @@ function buildThermalTicketDocument(ticket, widthOverride = null, autoPrint = tr
   <div class="center meta">Ticket ${esc(ticketId)}</div>
   <div class="center meta">${esc(ticket.createdAt)}</div>
   <div class="center meta">Cajero: ${seller}</div>
-  ${ticket.reprintCopy ? `<div class="credit-state"><strong>REIMPRESIÓN ${esc(String(ticket.reprintCopy))}</strong><span>COPIA · NO ES EL ORIGINAL</span></div>` : ''}
   ${ticket.isPreTicket ? '<div class="credit-state"><strong>PRE-CUENTA</strong><span>NO ES COMPROBANTE DE PAGO</span></div>' : ''}
   ${isPendingCredit ? `<div class="credit-state"><strong>VENTA A CRÉDITO</strong><span>SALDO PENDIENTE · NO PAGADO</span><span>${esc(fmtMoney(Number(ticket.amountDue ?? total), currency))}</span></div>` : ''}
   ${isSettledCredit ? `<div class="credit-state"><strong>CRÉDITO LIQUIDADO</strong><span>${sarCreditAdjustment >= total ? 'Saldado con nota de crédito SAR' : `Pagado con ${esc(ticketPaymentLabel(ticket.paymentMethod))}`}</span>${ticket.creditPaidAt ? `<span>${esc(String(ticket.creditPaidAt))}</span>` : ''}</div>` : ''}
@@ -7115,6 +7747,7 @@ function buildThermalTicketDocument(ticket, widthOverride = null, autoPrint = tr
   <div class="sep"></div>
   ${invoiceUrl ? `<div class="invoice-box"><b>FACTURA TU COMPRA</b><img class="invoice-qr" src="${esc(invoiceQrUrl)}" alt="QR de facturacion" /><div class="invoice-code-label">TICKET #${esc(String(ticket.id))} &middot; C&Oacute;DIGO DE FACTURACI&Oacute;N</div><div class="invoice-code">${esc(friendlyInvoiceCode)}</div><div class="invoice-link">${esc(ME.tenant.invoicingPortalUrl)}</div></div><div class="sep"></div>` : ''}
   <div class="center meta">${esc(ticket.footerMessage || (isRoundTicket ? 'Ronda enviada a preparación' : 'Gracias por tu compra'))}</div>
+  ${reprintBannerHtml(ticket.reprintCopy, true)}
   </div>
   ${autoPrint ? `<script>
     window.onload = () => {

@@ -17,6 +17,7 @@ const { ensureBranchStockSchema, initializeBranchStock, applyBranchSaleStock, re
 const { attachStockDeductionsToItems } = require('../utils/recipes');
 const { DUPLICATE_WINDOW_SECONDS, cleanRequestId, lockSubmission, duplicateMessage } = require('../utils/submissionGuard');
 const { emitNewOrder, emitSelfServiceStatus } = require('../notifications');
+const { notifyPosActivity, saleChannelLabel } = require('../utils/posActivity');
 const {
   PLATFORM_PROVIDERS,
   parseCustomPaymentMethods,
@@ -153,17 +154,20 @@ function n(value) {
   return Number.isFinite(num) ? Number(num.toFixed(2)) : 0;
 }
 
+/** Registra un evento en la auditoría de ventas y devuelve su id (o null si no se conoce). */
 async function insertSalesAudit(t, req, event) {
-  await t.run(
+  const inserted = await t.run(
     `INSERT INTO {s}.sales_audit_log
      (event_type, order_id, table_account_id, table_round_id, session_id, branch_id, amount, reason,
       actor_username, actor_role, authorized_by, before_data, after_data)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+     RETURNING id`,
     [event.eventType, event.orderId || null, event.tableAccountId || null, event.tableRoundId || null,
       event.sessionId || null, event.branchId || null, n(event.amount), event.reason || '',
       req.user.username, req.user.role || '', event.authorizedBy || '',
       JSON.stringify(event.before || {}), JSON.stringify(event.after || {})]
   );
+  return Number(inserted?.rows?.[0]?.id) || null;
 }
 
 function normalizePublicMediaPath(raw) {
@@ -1475,6 +1479,12 @@ router.post('/table-accounts/:id/checkout', async (req, res, next) => {
       );
       return { account, items, subtotal, payment, notes, orderNote: userNote, saleId: saleRow.id, invoiceCode: saleRow.invoice_code, invoiceToken: saleRow.invoice_token };
     });
+    notifyPosActivity(req, {
+      kind: 'pos_sale', orderId: result.saleId, total: result.subtotal,
+      branchId: session.branch_id, branchName: session.branch_name,
+      paymentMethod: result.payment.method, paymentBreakdown: result.payment.breakdown,
+      channelLabel: saleChannelLabel({ tableNumber: result.account.table_number }), items: result.items,
+    });
     const totals = await getSessionTotals(req.tdb, session.id);
     const rounds = await listTableRounds(req.tdb, [accountId]);
     res.json({
@@ -2392,6 +2402,12 @@ async function createPosSale(req, res, next) {
       };
     });
 
+    notifyPosActivity(req, {
+      kind: 'pos_sale', orderId: result.row.id, total: result.total,
+      branchId: result.session.branch_id, branchName: result.session.branch_name,
+      paymentMethod: result.payment.method, paymentBreakdown: result.payment.breakdown,
+      channelLabel: saleChannelLabel({ delivery: deliveryType }), items: result.saleItems,
+    });
     res.json({
       ok: true,
       sale: {
@@ -2613,10 +2629,18 @@ router.post('/self-service/:id/checkout', async (req, res, next) => {
       customerPhone: decrypt(result.order.phone_enc) || '',
     };
     emitSelfServiceStatus(req.tenant.slug, { id: orderId, folio: sale.folio, status: 'confirmado' });
+    // El dueño recibe este cobro como venta de caja (con medio de pago y sucursal); el aviso
+    // genérico de pedido sigue llegando a los paneles y al resto de los dispositivos.
     emitNewOrder(req.tenant.slug, {
-      id: orderId, businessName: req.tenant.business_name, total: sale.total,
+      id: orderId, businessName: req.tenant.business_name, total: sale.total, selfService: true,
       summary: `Autoservicio ${sale.folio} · ${result.items.length} producto(s) · Total ${sale.total}`,
-    }).catch(error => console.error('[pos][self-service][notify] error:', error?.message || error));
+    }, { audience: 'non_owners' }).catch(error => console.error('[pos][self-service][notify] error:', error?.message || error));
+    notifyPosActivity(req, {
+      kind: 'pos_sale', orderId, total: sale.total,
+      branchId: session.branch_id, branchName: session.branch_name || sale.serviceBranchName,
+      paymentMethod: result.payment.method, paymentBreakdown: result.payment.breakdown,
+      channelLabel: saleChannelLabel({ selfService: true }), items: result.items,
+    });
     const totals = await getSessionTotals(req.tdb, session.id);
     res.json({ ok: true, sale, totals, expectedCash: expectedCashForSession(session, totals) });
   } catch (error) {
@@ -2656,7 +2680,7 @@ router.post('/sales/:id/cancel', async (req, res, next) => {
     const cancelText = `[CANCELADO ${stamp}] ${reason}`;
     const sale = await req.tdb.tx(async (tx) => {
       const row = await tx.get(
-        `SELECT id, status, notes, pos_session_id, items, total::float AS total, payment_method,
+        `SELECT id, status, notes, pos_session_id, items, total::float AS total, payment_method, payment_breakdown,
                 service_branch_id, pickup_branch_id, branch_stock_applied, table_account_id,
                 ((created_at AT TIME ZONE '${tenantTimeZone(tx)}')::date = (now() AT TIME ZONE '${tenantTimeZone(tx)}')::date) AS is_today
          FROM {s}.orders WHERE id=$1 AND channel='pos' FOR UPDATE`,
@@ -2689,16 +2713,21 @@ router.post('/sales/:id/cancel', async (req, res, next) => {
         [cancelText, id]
       );
       if (Number(row.branch_stock_applied)) await restoreBranchStockForCancelledSale(tx, row.service_branch_id || row.pickup_branch_id, row.items);
-      await insertSalesAudit(tx, req, {
+      const auditId = await insertSalesAudit(tx, req, {
         eventType: 'sale_cancelled', orderId: id, tableAccountId: row.table_account_id,
         sessionId: row.pos_session_id, branchId: row.service_branch_id || row.pickup_branch_id,
         amount: row.total, reason, authorizedBy,
         before: { status: row.status, total: n(row.total), paymentMethod: row.payment_method, items: parseJsonArray(row.items) },
         after: { status: 'cancelado' },
       });
-      return row;
+      return { ...row, auditId };
     });
 
+    notifyPosActivity(req, {
+      kind: 'pos_cancel', orderId: id, auditId: sale.auditId, total: sale.total,
+      branchId: sale.service_branch_id || sale.pickup_branch_id,
+      paymentMethod: sale.payment_method, paymentBreakdown: sale.payment_breakdown, reason, authorizedBy,
+    });
     const totals = sale.pos_session_id ? await getSessionTotals(req.tdb, sale.pos_session_id) : null;
     res.json({ ok: true, saleId: id, totals });
   } catch (e) {
@@ -2812,10 +2841,19 @@ router.put('/sales/:id/payment', (req, res, next) => (req.body?.pin ? paymentPin
         after: { paymentMethod: payment.method, paymentStatus: 'paid', paymentBreakdown: nextBreakdown, cashReceived: payment.cashReceived, cashChange: payment.cashChange },
       };
       if (settlingCredit) paymentAuditEvent.eventType = 'credit_sale_paid';
-      await insertSalesAudit(tx, req, paymentAuditEvent);
-      return { changed: true };
+      const auditId = await insertSalesAudit(tx, req, paymentAuditEvent);
+      return { changed: true, auditId, previous: current };
     });
     if (outcome.error) return res.status(outcome.status).json({ error: outcome.error });
+    // Cobrar un crédito es dinero que entra, no un cambio de pago: no se avisa como corrección.
+    if (outcome.changed && !settlingCredit) {
+      notifyPosActivity(req, {
+        kind: 'pos_payment_change', orderId: id, auditId: outcome.auditId, total: amountDue,
+        branchId: sale.service_branch_id, authorizedBy,
+        previousPaymentMethod: outcome.previous.payment_method, previousBreakdown: outcome.previous.payment_breakdown,
+        paymentMethod: payment.method, paymentBreakdown: nextBreakdown,
+      });
+    }
 
     const updated = await req.tdb.get(
       `SELECT id, total::float AS total, status, payment_status, payment_method, payment_breakdown,

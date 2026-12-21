@@ -539,7 +539,8 @@ router.get('/expenses', requireModules('gastos'), async (req, res, next) => {
          SELECT e.id, 'manual'::text AS source, 'expense'::text AS movement_kind, e.expense_date,
                 e.branch_id, COALESCE(NULLIF(e.branch_name, ''), b.name, 'Sin sucursal') AS branch_name,
                 e.concept, e.amount::float AS amount, e.notes, e.created_by, e.category_id, e.category_name,
-                to_char(e.created_at AT TIME ZONE '${req.timezone}', 'DD/MM/YYYY HH24:MI') AS created_at
+                to_char(e.created_at AT TIME ZONE '${req.timezone}', 'DD/MM/YYYY HH24:MI') AS created_at,
+                e.created_at AS created_at_iso
          FROM {s}.business_expenses e
          LEFT JOIN {s}.branches b ON b.id = e.branch_id
          WHERE TRUE
@@ -551,7 +552,8 @@ router.get('/expenses', requireModules('gastos'), async (req, res, next) => {
                 ps.branch_id, COALESCE(NULLIF(ps.branch_name, ''), b.name, 'Sin sucursal') AS branch_name,
                 COALESCE(NULLIF(m.note, ''), CASE WHEN m.kind='withdrawal' THEN 'Retiro de caja' ELSE 'Gasto de caja' END) AS concept,
                 m.amount::float AS amount, ''::text AS notes, m.created_by, m.category_id, m.category_name,
-                to_char(m.created_at AT TIME ZONE '${req.timezone}', 'DD/MM/YYYY HH24:MI') AS created_at
+                to_char(m.created_at AT TIME ZONE '${req.timezone}', 'DD/MM/YYYY HH24:MI') AS created_at,
+                m.created_at AS created_at_iso
          FROM {s}.pos_cash_movements m
          JOIN {s}.pos_sessions ps ON ps.id = m.session_id
          LEFT JOIN {s}.branches b ON b.id = ps.branch_id
@@ -559,7 +561,7 @@ router.get('/expenses', requireModules('gastos'), async (req, res, next) => {
            ${posDates}
            ${posBranch}
        ) expenses
-       ORDER BY expense_date DESC, id DESC`,
+       ORDER BY expense_date DESC, created_at_iso DESC, id DESC`,
       params
     ), req.tdb.all(
       branchRestricted

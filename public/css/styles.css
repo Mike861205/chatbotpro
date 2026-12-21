@@ -11794,6 +11794,46 @@ kbd {
 .costing-expense-pagination label, .costing-expense-pagination > div { display:flex; align-items:center; gap:8px; }
 .costing-expense-pagination select { min-width:72px; padding:7px 9px; }
 .costing-expense-pagination .btn { padding:7px 12px; }
+/* Gastos del día: hora de captura bien visible y filtros en una sola fila */
+.exp-day-toolbar [hidden] { display:none !important; }
+.exp-day-toolbar .expense-report-period select { min-width:200px; }
+.exp-day-table .exp-day-time { white-space:nowrap; }
+.exp-day-table .exp-day-time b { display:block; font-size:15px; font-variant-numeric:tabular-nums; }
+.exp-day-table .exp-day-time small { display:block; margin-top:2px; color:var(--muted); font-size:11px; }
+
+/* Ventas: subpestañas y "Ventas por sucursal" con gastos externos */
+.sales-view-tabs { margin:0 0 16px; }
+.sales-view-tabs button { min-width:180px; }
+.sales-view-tabs [aria-selected="true"] { font-weight:800; }
+.sales-report-tabs[hidden], #view-ventas [data-sales-panel][hidden], .sbr-external-card[hidden] { display:none !important; }
+.sales-report-stats.is-refreshing { opacity:.55; pointer-events:none; transition:opacity .15s ease; }
+.sbr-toolbar { flex-wrap:wrap; }
+.sbr-branch-field { min-width:210px; margin:0; }
+.sales-pnl-flow.is-wide { grid-template-columns:minmax(0,1.1fr) auto minmax(0,1fr) auto minmax(0,1fr) auto minmax(0,1fr) auto minmax(0,1.1fr) auto minmax(0,1fr) auto minmax(0,1.15fr); }
+.sales-pnl-step.tone-operating { --tone:#0d9488; }
+.sales-pnl-step.tone-external { --tone:#f97316; }
+.sbr-table-card { margin-bottom:16px; }
+.sbr-branch-table { min-width:1320px; }
+.sbr-branch-table tr.sbr-general-row td { background:#fffbeb; }
+.sbr-external-table td small { display:block; margin-top:3px; color:var(--muted); font-size:11px; }
+.sbr-origin { display:inline-flex; padding:3px 9px; border-radius:999px; font-size:11px; font-weight:800; white-space:nowrap; }
+.sbr-origin-bancos { background:#eff6ff; color:#1d4ed8; }
+.sbr-origin-manual { background:#fef3c7; color:#b45309; }
+.sbr-external-actions { text-align:right; white-space:nowrap; }
+.sbr-external-actions .btn { padding:6px 9px; }
+.sbr-external-actions .ph-lock-simple { color:#94a3b8; font-size:16px; }
+.costing-expense-history-head p.sbr-bancos-status { max-width:780px; margin-top:6px; color:var(--muted); font-size:12px; font-weight:600; }
+.modal.external-expense-modal { max-width:660px; }
+.modal.external-expense-modal > .hint { margin:-4px 0 14px; }
+@media (max-width:1600px) {
+  .sales-pnl-flow.is-wide { grid-template-columns:repeat(4, minmax(0,1fr)); }
+  .sales-pnl-flow.is-wide .sales-pnl-op { display:none; }
+}
+@media (max-width:820px) {
+  .sales-pnl-flow.is-wide { grid-template-columns:repeat(2, minmax(0,1fr)); }
+  .sbr-branch-field { min-width:0; }
+  .sales-view-tabs button { min-width:0; flex:1; }
+}
 /* Medición de gastos */
 .exp-measure-check { display:flex; align-items:center; gap:7px; min-height:41px; font-size:13px; color:var(--ink); cursor:pointer; }
 .exp-measure-scope { margin:0 0 12px; }

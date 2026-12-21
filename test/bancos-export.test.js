@@ -123,12 +123,21 @@ test('los ids y fechas de la consulta se validan', () => {
   assert.equal(be.isIsoDate('01/12/2026'), false);
 });
 
-test('la integración es de sólo lectura y usa el mismo cálculo del corte', () => {
+test('la integración sólo lee datos de caja (su única escritura son los gastos externos) y usa el mismo cálculo del corte', () => {
   const routes = read('src/routes/integrations.js');
   assert.match(routes, /getSessionTotals/);
   const machine = routes.slice(routes.indexOf('const machine'));
-  assert.doesNotMatch(machine, /machine\.(post|put|patch|delete)\(/);
+  // La única escritura permitida: la foto de gastos externos que manda Bancos, en su propia tabla.
+  const writes = machine.match(/machine\.(post|put|patch|delete)\(/g) || [];
+  assert.deepEqual(writes, ['machine.put(']);
+  const putStart = machine.indexOf("machine.put('/external-expenses'");
+  assert.ok(putStart > 0);
+  const putHandler = machine.slice(putStart, machine.indexOf('\n});', putStart));
+  assert.match(putHandler, /replaceBancosExpenses\(tx, snapshot\.rows\)/);
+  assert.doesNotMatch(putHandler, /\{s\}\.(orders|pos_|business_expenses)/);
   assert.doesNotMatch(machine, /\b(INSERT|UPDATE|DELETE)\s/i);
+  // El reemplazo sólo toca las filas que vinieron de Bancos, nunca las manuales.
+  assert.match(read('src/utils/externalExpenses.js'), /DELETE FROM \{s\}\.external_expenses WHERE source = 'bancos'/);
   assert.match(read('src/routes/pos.js'), /router\.getSessionTotals = getSessionTotals;/);
   assert.match(read('server.js'), /app\.use\('\/api\/integrations', require\('\.\/src\/routes\/integrations'\)\)/);
   // Sólo el dueño administra la clave.

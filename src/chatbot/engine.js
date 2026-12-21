@@ -4097,6 +4097,8 @@ Referencia: ${branch.reference}` : ''}`.trim()];
         items: state.cart.map(i => `${i.qty}x ${i.name}`).join(', '),
         summary: orderText,
         businessName,
+        branchId: Number(serviceBranchId) || null,
+        paymentMethod: state.customer.paymentMethodLabel || state.customer.paymentMethod || '',
         scheduledFor: state.customer.scheduledFor || null,
         scheduledForLabel: state.customer.scheduledForLabel || '',
       }).catch(() => {});

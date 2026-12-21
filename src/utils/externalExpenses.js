@@ -1,0 +1,179 @@
+'use strict';
+
+/* Gastos externos: lo que el negocio paga fuera de las cajas y del módulo Gastos
+   (contador, IMSS, impuestos, publicidad, comisiones bancarias…).
+
+   Una sola tabla con dos orígenes:
+   - 'manual': se capturan en Ventas → Ventas por sucursal.
+   - 'bancos': Bancos (FinControl) envía los gastos que se capturaron A MANO en Bancos y las
+     comisiones de "Conciliar depósitos". Lo que Bancos recibió de ChatbotPro (cortes y gastos)
+     NO viene: ya está aquí y se contaría dos veces. Tampoco los pagos de mercancía (categorías
+     de costo de ventas): su costo ya está en el costo de ventas de las recetas.
+     Bancos manda la foto completa desde su fecha "Importar desde" y aquí se reemplaza tal cual,
+     así lo que se edita o borra en Bancos se refleja en el siguiente envío.
+
+   Sólo restan en la subpestaña "Ventas por sucursal" (Utilidad operativa − Gastos externos =
+   Utilidad final); el estado de resultados principal de Ventas no los incluye. */
+
+const crypto = require('crypto');
+const { money } = require('./costing');
+
+const ensuredSchemas = new Set();
+const MAX_BANCOS_ROWS = 3000;
+const KINDS = new Set(['expense', 'commission']);
+const ORIGINS = new Set(['movement', 'foreign', 'statement', 'reconciliation']);
+const PAYMENT_METHODS = { transfer: 'Transferencia', card: 'Tarjeta', cash: 'Efectivo', other: 'Otro' };
+const SETTINGS = {
+  hash: 'bancos_external_hash',
+  syncedAt: 'bancos_external_synced_at',
+  count: 'bancos_external_count',
+  from: 'bancos_external_from',
+};
+const REF_PATTERN = /^[a-z]{2,4}:[A-Za-z0-9_-]{1,64}$/;
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+async function ensureExternalExpensesSchema(t) {
+  if (!t?.schema || ensuredSchemas.has(t.schema)) return;
+  await t.run(`
+    CREATE TABLE IF NOT EXISTS {s}.external_expenses (
+      id SERIAL PRIMARY KEY,
+      source TEXT NOT NULL DEFAULT 'manual',
+      source_ref TEXT,
+      kind TEXT NOT NULL DEFAULT 'expense',
+      origin TEXT NOT NULL DEFAULT '',
+      branch_id INTEGER,
+      branch_name TEXT NOT NULL DEFAULT '',
+      expense_date DATE NOT NULL,
+      concept TEXT NOT NULL,
+      category_name TEXT NOT NULL DEFAULT '',
+      payment_method TEXT NOT NULL DEFAULT '',
+      account_name TEXT NOT NULL DEFAULT '',
+      amount NUMERIC(14,2) NOT NULL CHECK (amount > 0),
+      notes TEXT NOT NULL DEFAULT '',
+      created_by TEXT NOT NULL DEFAULT '',
+      request_id TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS idx_external_expenses_date ON {s}.external_expenses(expense_date);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_external_expenses_ref ON {s}.external_expenses(source, source_ref) WHERE source_ref IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_external_expenses_request ON {s}.external_expenses(request_id) WHERE request_id IS NOT NULL;
+  `);
+  ensuredSchemas.add(t.schema);
+}
+
+function isIsoDate(value) {
+  if (!ISO_DATE.test(String(value || ''))) return false;
+  const date = new Date(`${value}T12:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function cleanText(value, max) {
+  return String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+/**
+ * Valida la foto que manda Bancos. `branchIds`: ids de sucursales que existen en ChatbotPro.
+ * Un renglón inválido se descarta (se cuenta en `skipped`) para no frenar los demás.
+ * Devuelve `{ error }` sólo si la foto completa no se puede aceptar.
+ */
+function normalizeBancosSnapshot(body, branchIds) {
+  const from = String(body?.from || '');
+  if (!isIsoDate(from)) return { error: 'Indica la fecha de inicio (from) como AAAA-MM-DD' };
+  const list = Array.isArray(body?.expenses) ? body.expenses : null;
+  if (!list) return { error: 'Falta la lista de gastos (expenses)' };
+  if (list.length > MAX_BANCOS_ROWS) return { error: `Máximo ${MAX_BANCOS_ROWS} gastos por envío` };
+  const byRef = new Map();
+  let skipped = 0;
+  for (const raw of list) {
+    const ref = String(raw?.ref || '');
+    const date = String(raw?.date || '');
+    const amount = money(Number(raw?.amount));
+    if (!REF_PATTERN.test(ref) || !isIsoDate(date) || date < from || !(amount > 0) || amount > 1e10) { skipped++; continue; }
+    const branchKey = Number.parseInt(String(raw?.branchKey ?? ''), 10);
+    const branchId = Number.isSafeInteger(branchKey) && branchKey > 0 && branchIds.has(branchKey) ? branchKey : null;
+    const category = cleanText(raw?.category, 80);
+    const kind = KINDS.has(raw?.kind) ? raw.kind : 'expense';
+    byRef.set(ref, {
+      ref,
+      date,
+      branchId,
+      branchName: branchId ? cleanText(raw?.branchName, 120) : '',
+      concept: cleanText(raw?.concept, 160) || category || (kind === 'commission' ? 'Comisiones' : 'Gasto registrado en Bancos'),
+      category,
+      account: cleanText(raw?.account, 120),
+      kind,
+      origin: ORIGINS.has(raw?.origin) ? raw.origin : 'movement',
+      amount,
+      notes: cleanText(raw?.notes, 240),
+    });
+  }
+  const rows = [...byRef.values()].sort((a, b) => (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0));
+  return { from, rows, skipped };
+}
+
+/** Huella de la foto: si Bancos manda lo mismo que la vez anterior no se reescribe nada. */
+function snapshotHash(from, rows) {
+  return crypto.createHash('sha256').update(JSON.stringify([from, rows])).digest('hex');
+}
+
+/** Reemplaza todos los gastos de Bancos por la foto recibida (dentro de la transacción `tx`). */
+async function replaceBancosExpenses(tx, rows) {
+  await tx.run("DELETE FROM {s}.external_expenses WHERE source = 'bancos'");
+  for (let i = 0; i < rows.length; i += 500) {
+    const batch = rows.slice(i, i + 500);
+    const column = (key) => batch.map((row) => row[key]);
+    await tx.run(
+      `INSERT INTO {s}.external_expenses
+         (source, source_ref, kind, origin, branch_id, branch_name, expense_date, concept, category_name,
+          payment_method, account_name, amount, notes, created_by)
+       SELECT 'bancos', ref, kind, origin, branch_id, branch_name, expense_date, concept, category,
+              '', account, amount, notes, 'Bancos'
+       FROM unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::text[], $6::date[], $7::text[], $8::text[],
+                   $9::text[], $10::numeric[], $11::text[])
+         AS x(ref, kind, origin, branch_id, branch_name, expense_date, concept, category, account, amount, notes)`,
+      [
+        column('ref'), column('kind'), column('origin'), column('branchId'), column('branchName'), column('date'),
+        column('concept'), column('category'), column('account'), column('amount'), column('notes'),
+      ]
+    );
+  }
+}
+
+/** Datos del formulario manual. Devuelve `{ error }` o el gasto limpio. */
+function parseManualExternalExpense(body = {}) {
+  const date = String(body.date || '');
+  if (!isIsoDate(date)) return { error: 'Selecciona una fecha válida' };
+  const concept = cleanText(body.concept, 160);
+  if (concept.length < 2) return { error: 'Escribe el concepto del gasto' };
+  const amount = money(Number(body.amount));
+  if (!(amount > 0) || amount > 1e10) return { error: 'El gasto debe ser mayor a cero' };
+  const branchRaw = String(body.branch ?? 'general').trim().toLowerCase();
+  let branchId = null;
+  if (branchRaw && branchRaw !== 'general') {
+    branchId = Number.parseInt(branchRaw, 10);
+    if (!Number.isSafeInteger(branchId) || branchId <= 0) return { error: 'La sucursal no es válida' };
+  }
+  const paymentMethod = Object.hasOwn(PAYMENT_METHODS, body.paymentMethod) ? body.paymentMethod : 'transfer';
+  return {
+    date,
+    concept,
+    amount,
+    branchId,
+    category: cleanText(body.category, 80),
+    paymentMethod,
+    notes: cleanText(body.notes, 240),
+  };
+}
+
+module.exports = {
+  MAX_BANCOS_ROWS,
+  PAYMENT_METHODS,
+  SETTINGS,
+  ensureExternalExpensesSchema,
+  normalizeBancosSnapshot,
+  snapshotHash,
+  replaceBancosExpenses,
+  parseManualExternalExpense,
+  isIsoDate,
+};

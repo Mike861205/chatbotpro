@@ -44,7 +44,28 @@ self.addEventListener('push', (e) => {
   } catch {}
 
   const isChat = data.event === 'whatsapp_message';
-  const options = isChat
+  // Actividad de caja para el dueño: cada venta avisa sin quedarse fija; cambios de pago,
+  // cancelaciones y reimpresiones se quedan hasta que el dueño las vea.
+  const isPos = /^pos_/.test(String(data.event || ''));
+  const isSale = data.event === 'pos_sale';
+  const options = isPos
+    ? {
+      body: data.body,
+      icon: '/static/icons/icon-192.png',
+      badge: '/static/icons/badge-72.png',
+      tag: data.tag || `${data.event}-${data.orderId || Date.now()}`,
+      renotify: true,
+      requireInteraction: !isSale,
+      silent: false,
+      timestamp: Date.now(),
+      vibrate: isSale ? [120] : [200, 100, 200, 100, 400],
+      data: { url: data.url || '/notificaciones', slug: data.slug, orderId: data.orderId, event: data.event },
+      actions: [
+        { action: 'open', title: 'Ver actividad' },
+        { action: 'dismiss', title: 'Cerrar' },
+      ],
+    }
+    : isChat
     ? {
       body: data.body,
       icon: '/static/icons/icon-192.png',
@@ -74,9 +95,10 @@ self.addEventListener('push', (e) => {
 
   e.waitUntil((async () => {
     // With the inbox open and visible the page already alerts the user.
-    if (isChat) {
+    if (isChat || isPos) {
+      const page = isChat ? '/bandeja' : '/notificaciones';
       const open = await clients.matchAll({ type: 'window', includeUncontrolled: true });
-      if (open.some((client) => client.visibilityState === 'visible' && new URL(client.url).pathname === '/bandeja')) return;
+      if (open.some((client) => client.visibilityState === 'visible' && new URL(client.url).pathname === page)) return;
     }
     await self.registration.showNotification(data.title, options);
   })());

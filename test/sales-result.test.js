@@ -110,9 +110,10 @@ test('el panel muestra la cascada ventas − costo − gastos − nómina y rent
   assert.doesNotMatch(appJs, /Resultado de efectivo/);
   assert.doesNotMatch(appJs, /Resultado efectivo/);
   assert.doesNotMatch(appJs, /cashResult/);
-  // la tabla por sucursal ya no trae Compras ni Resultado efectivo
-  const table = appJs.slice(appJs.indexOf('function renderSalesBranchBreakdown'), appJs.indexOf('function renderSalesMonthly'));
-  assert.match(table, /<th>Gastos<\/th><th>Nómina y renta<\/th><th>Utilidad \/ pérdida<\/th>/);
+  // la tabla por sucursal (subpestaña Ventas por sucursal) no trae Compras ni Resultado efectivo;
+  // a la utilidad operativa se le restan aparte los gastos externos
+  const table = appJs.slice(appJs.indexOf('function renderSbrTable'), appJs.indexOf('function sbrBancosStatusText'));
+  assert.match(table, /<th>Gastos<\/th><th>Nómina y renta<\/th><th>Utilidad operativa<\/th><th>Gastos externos<\/th><th>Utilidad final<\/th>/);
   assert.doesNotMatch(table, /<th>Compras<\/th>/);
   // nómina y renta del detalle (modal, impresión, Excel y PDF) van aparte de los gastos
   assert.match(appJs, /row\.kind !== 'operating'/);

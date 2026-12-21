@@ -9,6 +9,11 @@ const { productDisplayUnit, normalizeSupplyCategory } = require('../utils/recipe
 const { loadResaleMarks } = require('../utils/recipeResale');
 const { getSetting } = require('../db');
 const {
+  PAYMENT_METHODS: EXTERNAL_PAYMENT_METHODS, SETTINGS: EXTERNAL_SETTINGS, ensureExternalExpensesSchema, parseManualExternalExpense,
+} = require('../utils/externalExpenses');
+const { DUPLICATE_WINDOW_SECONDS, cleanRequestId, lockSubmission, duplicateMessage } = require('../utils/submissionGuard');
+const { SETTINGS: BANCOS_KEY_SETTINGS } = require('../utils/bancosExport');
+const {
   PLATFORM_PROVIDERS,
   parseCustomPaymentMethods,
   isCustomPaymentMethod,
@@ -23,7 +28,8 @@ router.use(requireModules('ventas', 'ventas-productos', 'plataformas', 'cortes',
 router.use(requireOwner);
 
 // Una caja entra aquí sólo al reporte que el dueño le abrió y sólo con los datos de su sucursal.
-const CASHIER_SALES_MODULE = { '/report': 'ventas', '/detail': 'ventas', '/by-product': 'ventas-productos', '/platforms': 'plataformas' };
+// Los gastos externos (/external-expenses) son del dueño: una caja no los ve ni los captura.
+const CASHIER_SALES_MODULE = { '/report': 'ventas', '/detail': 'ventas', '/range': 'ventas', '/by-product': 'ventas-productos', '/platforms': 'plataformas' };
 router.use((req, res, next) => {
   if (req.user.role !== 'cashier') return next();
   const needed = CASHIER_SALES_MODULE[req.path];
@@ -104,21 +110,9 @@ function branchSql(rawBranch, params) {
   };
 }
 
-router.get('/report', async (req, res, next) => {
-  try {
-    const TZ = req.timezone;
-    const now = new Date();
-    const year = parseInteger(req.query.year, now.getFullYear(), 2000, 2100);
-    const month = parseInteger(req.query.month, now.getMonth() + 1, 1, 12);
-    const params = [year, month];
-    const branchFilter = branchSql(scopedBranch(req), params);
-
-    // Costo de ventas = unidades × costo ACTUAL de la receta (ver utils/liveCosts). Los
-    // costos vigentes viajan como un parámetro jsonb extra, sólo para las consultas de ventas.
-    const costParams = [...params, liveCostsJson(await loadLiveCosts(req.tdb))];
-    const liveCostRef = `$${costParams.length}`;
-
-    const costedOrdersCte = `costed_orders AS (
+/** Pedidos con su costo de ventas (receta vigente) y lo cobrado por forma de pago. */
+function costedOrdersCteSql(liveCostRef) {
+  return `costed_orders AS (
       SELECT o.*,
               COALESCE(o.credit_paid_at, o.created_at) AS financial_at,
              CASE WHEN item_cost.lines > 0 THEN item_cost.cogs ELSE COALESCE(o.cogs_total, 0) END::numeric AS calculated_cogs,
@@ -163,6 +157,39 @@ router.get('/report', async (req, res, next) => {
           ON p.id = COALESCE(NULLIF(item->>'id', '')::int, NULLIF(item->>'product_id', '')::int)
       ) item_cost ON TRUE
     )`;
+}
+
+/** Gastos del módulo Gastos y gastos de caja, con su categoría para separar nómina y renta. */
+function expenseEventsCteSql(TZ) {
+  return `expense_events AS (
+      SELECT e.expense_date AS event_date, e.amount::numeric AS amount, e.branch_id,
+             COALESCE(e.category_name, '') AS category_name, COALESCE(e.concept, '') AS concept
+      FROM {s}.business_expenses e
+      UNION ALL
+      SELECT (m.created_at AT TIME ZONE '${TZ}')::date AS event_date,
+             m.amount::numeric AS amount, ps.branch_id,
+             COALESCE(m.category_name, '') AS category_name, COALESCE(m.note, '') AS concept
+      FROM {s}.pos_cash_movements m
+      JOIN {s}.pos_sessions ps ON ps.id = m.session_id
+      WHERE m.kind = 'expense'
+    )`;
+}
+
+router.get('/report', async (req, res, next) => {
+  try {
+    const TZ = req.timezone;
+    const now = new Date();
+    const year = parseInteger(req.query.year, now.getFullYear(), 2000, 2100);
+    const month = parseInteger(req.query.month, now.getMonth() + 1, 1, 12);
+    const params = [year, month];
+    const branchFilter = branchSql(scopedBranch(req), params);
+
+    // Costo de ventas = unidades × costo ACTUAL de la receta (ver utils/liveCosts). Los
+    // costos vigentes viajan como un parámetro jsonb extra, sólo para las consultas de ventas.
+    const costParams = [...params, liveCostsJson(await loadLiveCosts(req.tdb))];
+    const liveCostRef = `$${costParams.length}`;
+
+    const costedOrdersCte = costedOrdersCteSql(liveCostRef);
 
     const dailySql = `
       WITH input AS (
@@ -255,18 +282,7 @@ router.get('/report', async (req, res, next) => {
 
     // Gastos del año con su categoría: se clasifican (gasto / nómina / renta) con la misma regla
     // que ya reconoce los adelantos de nómina y se reparten por día, mes y sucursal.
-    const expenseEventsCte = `expense_events AS (
-      SELECT e.expense_date AS event_date, e.amount::numeric AS amount, e.branch_id,
-             COALESCE(e.category_name, '') AS category_name, COALESCE(e.concept, '') AS concept
-      FROM {s}.business_expenses e
-      UNION ALL
-      SELECT (m.created_at AT TIME ZONE '${TZ}')::date AS event_date,
-             m.amount::numeric AS amount, ps.branch_id,
-             COALESCE(m.category_name, '') AS category_name, COALESCE(m.note, '') AS concept
-      FROM {s}.pos_cash_movements m
-      JOIN {s}.pos_sessions ps ON ps.id = m.session_id
-      WHERE m.kind = 'expense'
-    )`;
+    const expenseEventsCte = expenseEventsCteSql(TZ);
 
     const yearExpensesSql = `
       WITH input AS (SELECT $1::int AS report_year, $2::int AS report_month), ${expenseEventsCte}
@@ -745,6 +761,367 @@ router.get('/detail', async (req, res, next) => {
       purchases,
       products,
     });
+  } catch (error) {
+    next(error);
+  }
+});
+
+const PAY_KEYS = ['cash', 'card', 'transfer', 'platform', 'other'];
+const BRANCH_SUM_KEYS = ['sales', 'cogs', ...PAY_KEYS, 'tickets'];
+const GENERAL_LABEL = 'Sin sucursal · gastos generales';
+
+function parseDateRange(query) {
+  const startDate = parseIsoDate(query.startDate);
+  const endDate = parseIsoDate(query.endDate);
+  if (!startDate || !endDate) return { error: 'Selecciona un rango de fechas válido' };
+  if (startDate > endDate) return { error: 'La fecha inicial no puede ser posterior a la final' };
+  const rangeDays = Math.floor((new Date(`${endDate}T12:00:00Z`) - new Date(`${startDate}T12:00:00Z`)) / 86400000) + 1;
+  if (rangeDays > 731) return { error: 'El rango máximo es de 24 meses' };
+  return { startDate, endDate, rangeDays };
+}
+
+function externalBranchClause(branchKey, paramIndex) {
+  if (branchKey === 'general') return 'AND COALESCE(e.branch_id, 0) = 0';
+  if (branchKey !== 'all') return `AND e.branch_id = $${paramIndex}`;
+  return '';
+}
+
+function externalRowView(row) {
+  return {
+    id: Number(row.id),
+    source: row.source,
+    kind: row.kind,
+    origin: row.origin || '',
+    date: row.expense_date,
+    branchKey: Number(row.branch_id) > 0 ? String(Number(row.branch_id)) : 'general',
+    branchName: Number(row.branch_id) > 0 ? (row.branch_name || 'Sucursal') : 'Sin sucursal',
+    concept: row.concept,
+    categoryName: row.category_name || '',
+    paymentMethod: row.payment_method || '',
+    paymentLabel: EXTERNAL_PAYMENT_METHODS[row.payment_method] || '',
+    accountName: row.account_name || '',
+    amount: money(row.amount),
+    notes: row.notes || '',
+    createdBy: row.created_by || '',
+    createdAt: row.created_at_label || '',
+    editable: row.source === 'manual',
+  };
+}
+
+// Resultado de cualquier rango (día, semana, mes o personalizado) por sucursal, con los gastos
+// externos aparte: Utilidad operativa − Gastos externos = Utilidad final. Una caja recibe sólo su
+// sucursal y nunca los gastos externos.
+router.get('/range', async (req, res, next) => {
+  try {
+    const TZ = req.timezone;
+    res.set('Cache-Control', 'no-store');
+    const range = parseDateRange(req.query);
+    if (range.error) return res.status(400).json({ error: range.error });
+    const { startDate, endDate, rangeDays } = range;
+    const params = [startDate, endDate];
+    const branchFilter = branchSql(scopedBranch(req), params);
+    const costParams = [...params, liveCostsJson(await loadLiveCosts(req.tdb))];
+    const liveCostRef = `$${costParams.length}`;
+    const includeExternal = req.user.role !== 'cashier';
+    if (includeExternal) await ensureExternalExpensesSchema(req.tdb);
+
+    const salesSql = `
+      WITH ${costedOrdersCteSql(liveCostRef)}
+      SELECT COALESCE(COALESCE(o.service_branch_id, o.pickup_branch_id)::text, 'general') AS key,
+             MAX(COALESCE(b.name, NULLIF(o.service_branch_name, ''), NULLIF(o.pickup_branch_name, ''), 'Sin sucursal')) AS name,
+             COALESCE(SUM(o.total), 0)::float AS sales,
+             COALESCE(SUM(o.calculated_cogs), 0)::float AS cogs,
+             COALESCE(SUM(o.payment_cash), 0)::float AS cash,
+             COALESCE(SUM(o.payment_card), 0)::float AS card,
+             COALESCE(SUM(o.payment_transfer), 0)::float AS transfer,
+             COALESCE(SUM(o.payment_platform), 0)::float AS platform,
+             COALESCE(SUM(o.payment_other), 0)::float AS other,
+             COUNT(o.id)::int AS tickets
+      FROM costed_orders o
+      LEFT JOIN {s}.branches b ON b.id = COALESCE(o.service_branch_id, o.pickup_branch_id)
+      WHERE (o.financial_at AT TIME ZONE '${TZ}')::date BETWEEN $1::date AND $2::date
+        AND o.status != 'cancelado'
+        AND COALESCE(o.payment_status, 'paid') = 'paid'
+        ${branchFilter.orderClause}
+      GROUP BY COALESCE(o.service_branch_id, o.pickup_branch_id)`;
+
+    const expensesSql = `
+      WITH ${expenseEventsCteSql(TZ)}
+      SELECT COALESCE(NULLIF(x.branch_id, 0)::text, 'general') AS branch_key,
+             MAX(COALESCE(b.name, 'Sin sucursal')) AS branch_name,
+             x.category_name, x.concept, COALESCE(SUM(x.amount), 0)::float AS amount
+      FROM expense_events x
+      LEFT JOIN {s}.branches b ON b.id = x.branch_id
+      WHERE x.event_date BETWEEN $1::date AND $2::date
+        ${branchFilter.expenseClause}
+      GROUP BY NULLIF(x.branch_id, 0), x.category_name, x.concept`;
+
+    const purchaseClause = branchFilter.key === 'general'
+      ? 'AND COALESCE(po.branch_id, 0) = 0'
+      : branchFilter.key !== 'all' ? `AND po.branch_id = $${params.length}` : '';
+    const purchasesSql = `
+      SELECT COALESCE(NULLIF(po.branch_id, 0)::text, 'general') AS key,
+             MAX(COALESCE(b.name, NULLIF(po.branch_name, ''), 'Sin sucursal')) AS name,
+             COALESCE(SUM(po.total), 0)::float AS purchases
+      FROM {s}.purchase_orders po
+      LEFT JOIN {s}.branches b ON b.id = po.branch_id
+      WHERE po.status = 'received'
+        AND (po.received_at AT TIME ZONE '${TZ}')::date BETWEEN $1::date AND $2::date
+        ${purchaseClause}
+      GROUP BY NULLIF(po.branch_id, 0)`;
+
+    const customPaymentsSql = `
+      SELECT o.payment_method AS id, COUNT(*)::int AS tickets, COALESCE(SUM(o.total), 0)::float AS total,
+             MAX(CASE WHEN o.payment_breakdown ~ '^\\s*\\{.*\\}\\s*$'
+               THEN NULLIF(o.payment_breakdown::jsonb ->> 'customLabel', '') ELSE NULL END) AS stored_label
+      FROM {s}.orders o
+      WHERE (COALESCE(o.credit_paid_at, o.created_at) AT TIME ZONE '${TZ}')::date BETWEEN $1::date AND $2::date
+        AND o.status != 'cancelado'
+        AND COALESCE(o.payment_status, 'paid') = 'paid'
+        AND o.payment_method LIKE 'custom\\_%' ESCAPE '\\'
+        ${branchFilter.orderClause}
+      GROUP BY o.payment_method`;
+
+    const externalClause = externalBranchClause(branchFilter.key, params.length);
+    const externalTotalsSql = `
+      SELECT COALESCE(NULLIF(e.branch_id, 0)::text, 'general') AS key,
+             MAX(COALESCE(b.name, NULLIF(e.branch_name, ''), 'Sin sucursal')) AS name,
+             COALESCE(SUM(e.amount) FILTER (WHERE e.kind = 'commission'), 0)::float AS commissions,
+             COALESCE(SUM(e.amount) FILTER (WHERE e.kind <> 'commission'), 0)::float AS expenses,
+             COUNT(*)::int AS count
+      FROM {s}.external_expenses e
+      LEFT JOIN {s}.branches b ON b.id = e.branch_id
+      WHERE e.expense_date BETWEEN $1::date AND $2::date
+        ${externalClause}
+      GROUP BY NULLIF(e.branch_id, 0)`;
+    const externalListSql = `
+      SELECT e.id, e.source, e.kind, e.origin, e.branch_id,
+             COALESCE(b.name, NULLIF(e.branch_name, ''), '') AS branch_name,
+             to_char(e.expense_date, 'YYYY-MM-DD') AS expense_date, e.concept, e.category_name,
+             e.payment_method, e.account_name, e.amount::float AS amount, e.notes, e.created_by,
+             to_char(e.created_at AT TIME ZONE '${TZ}', 'DD/MM/YYYY HH24:MI') AS created_at_label
+      FROM {s}.external_expenses e
+      LEFT JOIN {s}.branches b ON b.id = e.branch_id
+      WHERE e.expense_date BETWEEN $1::date AND $2::date
+        ${externalClause}
+      ORDER BY e.expense_date DESC, e.created_at DESC, e.id DESC
+      LIMIT 3001`;
+
+    const [salesRows, expenseRows, purchaseRows, customRows, branches, customMethodsRaw, externalTotals, externalList, bancosState] = await Promise.all([
+      req.tdb.all(salesSql, costParams),
+      req.tdb.all(expensesSql, params),
+      req.tdb.all(purchasesSql, params),
+      req.tdb.all(customPaymentsSql, params),
+      req.tdb.all('SELECT id, name, active FROM {s}.branches ORDER BY active DESC, name ASC'),
+      getSetting(req.tdb, 'custom_payment_methods_json', '[]'),
+      includeExternal ? req.tdb.all(externalTotalsSql, params) : [],
+      includeExternal ? req.tdb.all(externalListSql, params) : [],
+      includeExternal ? Promise.all([
+        getSetting(req.tdb, BANCOS_KEY_SETTINGS.hash, ''),
+        getSetting(req.tdb, EXTERNAL_SETTINGS.syncedAt, ''),
+        getSetting(req.tdb, EXTERNAL_SETTINGS.from, ''),
+      ]) : [],
+    ]);
+
+    const blank = (key, name) => ({
+      key, name, sales: 0, cogs: 0, cash: 0, card: 0, transfer: 0, platform: 0, other: 0, tickets: 0,
+      expenses: 0, payroll: 0, rent: 0, purchases: 0, externalExpenses: 0, externalCommissions: 0, externalCount: 0,
+    });
+    const map = new Map();
+    const entry = (key, name) => {
+      if (!map.has(key)) map.set(key, blank(key, name || 'Sin sucursal'));
+      return map.get(key);
+    };
+    for (const row of salesRows) {
+      const current = entry(row.key, row.name);
+      for (const key of BRANCH_SUM_KEYS) current[key] += Number(row[key] || 0);
+    }
+    for (const row of expenseRows) {
+      const kind = expenseKind({ categoryName: row.category_name, concept: row.concept });
+      const current = entry(row.branch_key, row.branch_name);
+      const bucket = kind === 'payroll' ? 'payroll' : kind === 'rent' ? 'rent' : 'expenses';
+      current[bucket] += Number(row.amount || 0);
+    }
+    for (const row of purchaseRows) entry(row.key, row.name).purchases += Number(row.purchases || 0);
+    for (const row of externalTotals) {
+      const current = entry(row.key, row.name);
+      current.externalExpenses += Number(row.expenses || 0);
+      current.externalCommissions += Number(row.commissions || 0);
+      current.externalCount += Number(row.count || 0);
+    }
+
+    const finish = (row) => {
+      const result = salesResult(row);
+      const external = money(row.externalExpenses + row.externalCommissions);
+      const finalProfit = money(result.netProfit - external);
+      return {
+        ...row,
+        ...result,
+        sales: money(row.sales),
+        cogs: money(row.cogs),
+        cash: money(row.cash), card: money(row.card), transfer: money(row.transfer), platform: money(row.platform), other: money(row.other),
+        purchases: money(row.purchases),
+        externalExpenses: money(row.externalExpenses),
+        externalCommissions: money(row.externalCommissions),
+        external,
+        finalProfit,
+        finalMarginPercent: row.sales ? Number(((finalProfit / row.sales) * 100).toFixed(2)) : 0,
+      };
+    };
+    const rows = [...map.values()].map((row) => {
+      const done = finish(row);
+      if (row.key === 'general') done.name = includeExternal && row.externalCount ? GENERAL_LABEL : 'Sin sucursal';
+      return done;
+    }).sort((a, b) => (a.key === 'general') - (b.key === 'general') || b.sales - a.sales || a.name.localeCompare(b.name));
+
+    const totals = blank('total', 'Total');
+    for (const row of map.values()) {
+      for (const key of [...BRANCH_SUM_KEYS, 'expenses', 'payroll', 'rent', 'purchases', 'externalExpenses', 'externalCommissions', 'externalCount']) {
+        totals[key] += Number(row[key] || 0);
+      }
+    }
+    const summary = finish(totals);
+
+    const configuredCustom = parseCustomPaymentMethods(customMethodsRaw);
+    const customIds = [...new Set([...configuredCustom.filter((m) => m.active).map((m) => m.id), ...customRows.map((r) => r.id)])];
+    const custom = customIds.map((id) => {
+      const row = customRows.find((item) => item.id === id);
+      const configured = configuredCustom.find((method) => method.id === id);
+      return {
+        id,
+        label: configured?.label || row?.stored_label || 'Medio personalizado',
+        total: money(row?.total || 0),
+        tickets: Number(row?.tickets || 0),
+      };
+    });
+
+    const [keyHash, syncedAt, syncFrom] = bancosState;
+    res.json({
+      filters: { startDate, endDate, branch: branchFilter.key, rangeDays },
+      branches: ownBranchOnly(req, branches, (row) => row.id).map((row) => ({ id: Number(row.id), name: row.name, active: Number(row.active) })),
+      summary: {
+        sales: summary.sales,
+        tickets: summary.tickets,
+        averageTicket: summary.tickets ? money(summary.sales / summary.tickets) : 0,
+        cogs: summary.cogs,
+        purchases: summary.purchases,
+        expenses: summary.expenses,
+        payroll: summary.payroll,
+        rent: summary.rent,
+        fixedCosts: summary.fixedCosts,
+        grossProfit: summary.grossProfit,
+        netProfit: summary.netProfit,
+        marginPercent: summary.marginPercent,
+        externalExpenses: summary.externalExpenses,
+        externalCommissions: summary.externalCommissions,
+        external: summary.external,
+        finalProfit: summary.finalProfit,
+        finalMarginPercent: summary.finalMarginPercent,
+      },
+      payments: {
+        cash: summary.cash, card: summary.card, transfer: summary.transfer, platform: summary.platform, other: summary.other,
+        custom,
+      },
+      branchBreakdown: rows,
+      external: includeExternal ? {
+        rows: externalList.slice(0, 3000).map(externalRowView),
+        truncated: externalList.length > 3000,
+        bancos: { connected: Boolean(keyHash), syncedAt: syncedAt || null, syncFrom: syncFrom || null },
+      } : null,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// ───────────── Gastos externos capturados a mano en ChatbotPro ─────────────
+
+async function manualExternalBranch(t, branchId) {
+  if (!branchId) return { name: '' };
+  const branch = await t.get('SELECT id, name FROM {s}.branches WHERE id = $1', [branchId]);
+  return branch ? { name: branch.name } : null;
+}
+
+// Sólo el dueño o quien lo capturó puede corregirlo o borrarlo; los de Bancos se corrigen en Bancos.
+async function editableExternal(req, res) {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id <= 0) { res.status(400).json({ error: 'Gasto inválido' }); return null; }
+  const row = await req.tdb.get('SELECT id, source, created_by FROM {s}.external_expenses WHERE id = $1', [id]);
+  if (!row) { res.status(404).json({ error: 'El gasto ya no existe' }); return null; }
+  if (row.source !== 'manual') { res.status(409).json({ error: 'Este gasto viene de Bancos: corrígelo o bórralo allá y se actualizará aquí en la siguiente sincronización.' }); return null; }
+  if (req.user.role !== 'owner' && row.created_by !== req.user.username) { res.status(403).json({ error: 'Sólo el dueño o quien lo capturó puede modificar este gasto' }); return null; }
+  return row;
+}
+
+router.post('/external-expenses', requireModules('ventas'), async (req, res, next) => {
+  try {
+    await ensureExternalExpensesSchema(req.tdb);
+    const input = parseManualExternalExpense(req.body);
+    if (input.error) return res.status(400).json({ error: input.error });
+    const branch = await manualExternalBranch(req.tdb, input.branchId);
+    if (!branch) return res.status(400).json({ error: 'La sucursal no es válida' });
+    const requestId = cleanRequestId(req.body?.requestId);
+    const outcome = await req.tdb.tx(async (tx) => {
+      await lockSubmission(tx, ['external-expense', tx.schema, req.user.username, input.branchId || 0, input.date, input.amount, input.concept.toLowerCase()]);
+      if (requestId) {
+        const same = await tx.get('SELECT id FROM {s}.external_expenses WHERE request_id = $1', [requestId]);
+        if (same) return { id: Number(same.id), duplicate: true };
+      }
+      const recent = await tx.get(
+        `SELECT id, EXTRACT(EPOCH FROM (now() - created_at)) AS age
+           FROM {s}.external_expenses
+          WHERE source = 'manual' AND created_by = $1 AND COALESCE(branch_id, 0) = $2 AND expense_date = $3::date
+            AND amount = $4 AND lower(concept) = lower($5)
+            AND created_at > now() - ($6 * interval '1 second')
+          ORDER BY id DESC LIMIT 1`,
+        [req.user.username, input.branchId || 0, input.date, input.amount, input.concept, DUPLICATE_WINDOW_SECONDS]
+      );
+      if (recent) return { blocked: true, age: Number(recent.age) };
+      const created = await tx.get(
+        `INSERT INTO {s}.external_expenses
+           (source, kind, origin, branch_id, branch_name, expense_date, concept, category_name, payment_method, amount, notes, created_by, request_id)
+         VALUES ('manual', 'expense', 'manual', $1, $2, $3::date, $4, $5, $6, $7, $8, $9, $10)
+         RETURNING id`,
+        [input.branchId, branch.name, input.date, input.concept, input.category, input.paymentMethod, input.amount, input.notes, req.user.username, requestId]
+      );
+      return { id: Number(created.id), duplicate: false };
+    });
+    if (outcome.blocked) return res.status(409).json({ error: duplicateMessage('este gasto externo', outcome.age), duplicate: true });
+    res.json({ ok: true, id: outcome.id, duplicate: outcome.duplicate });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.put('/external-expenses/:id', requireModules('ventas'), async (req, res, next) => {
+  try {
+    await ensureExternalExpensesSchema(req.tdb);
+    const row = await editableExternal(req, res);
+    if (!row) return;
+    const input = parseManualExternalExpense(req.body);
+    if (input.error) return res.status(400).json({ error: input.error });
+    const branch = await manualExternalBranch(req.tdb, input.branchId);
+    if (!branch) return res.status(400).json({ error: 'La sucursal no es válida' });
+    await req.tdb.run(
+      `UPDATE {s}.external_expenses
+          SET branch_id = $2, branch_name = $3, expense_date = $4::date, concept = $5, category_name = $6,
+              payment_method = $7, amount = $8, notes = $9, updated_at = now()
+        WHERE id = $1 AND source = 'manual'`,
+      [row.id, input.branchId, branch.name, input.date, input.concept, input.category, input.paymentMethod, input.amount, input.notes]
+    );
+    res.json({ ok: true, id: Number(row.id) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.delete('/external-expenses/:id', requireModules('ventas'), async (req, res, next) => {
+  try {
+    await ensureExternalExpensesSchema(req.tdb);
+    const row = await editableExternal(req, res);
+    if (!row) return;
+    await req.tdb.run("DELETE FROM {s}.external_expenses WHERE id = $1 AND source = 'manual'", [row.id]);
+    res.json({ ok: true });
   } catch (error) {
     next(error);
   }

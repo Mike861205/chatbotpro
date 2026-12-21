@@ -3,10 +3,41 @@
 const EventEmitter = require('events');
 const webpush = require('web-push');
 const config = require('./config');
-const { tdb } = require('./db');
+const db = require('./db');
+
+const { tdb } = db;
 
 const emitter = new EventEmitter();
 let _io = null;
+
+// Avisos que cada dispositivo puede silenciar desde Pedidos en vivo.
+const PUSH_EVENT_KINDS = Object.freeze(['new_order', 'pos_sale', 'pos_payment_change', 'pos_cancel', 'pos_reprint']);
+// Sala de socket sólo para sesiones del dueño: ahí viaja la actividad de caja de todas las sucursales.
+const ownerRoom = (slug) => `owner:${slug}`;
+
+// Rol del usuario que registró el dispositivo y avisos silenciados. Las columnas se agregan al
+// primer uso (no en createTenantSchema) para no re-migrar todos los negocios al desplegar.
+const pushPrefsReady = new Set();
+if (typeof db.onDataWrite === 'function') {
+  db.onDataWrite((change) => {
+    for (const schema of change.droppedSchemas || []) pushPrefsReady.delete(schema);
+  });
+}
+async function ensurePushPreferenceColumns(t) {
+  const key = t?.schema || '';
+  if (key && pushPrefsReady.has(key)) return;
+  const present = await t.get(
+    `SELECT COUNT(*)::int AS n FROM information_schema.columns
+     WHERE table_schema = $1 AND table_name = 'push_subscriptions' AND column_name IN ('user_role', 'muted_events')`,
+    [key]
+  );
+  if (Number(present?.n) < 2) {
+    await t.run(`ALTER TABLE {s}.push_subscriptions
+      ADD COLUMN IF NOT EXISTS user_role TEXT NOT NULL DEFAULT '',
+      ADD COLUMN IF NOT EXISTS muted_events TEXT[] NOT NULL DEFAULT '{}'::text[]`);
+  }
+  if (key) pushPrefsReady.add(key);
+}
 
 const sessionPushMarks = new Map();
 const SESSION_PUSH_TTL_MS = 30 * 60 * 1000;
@@ -40,7 +71,27 @@ async function sendTenantPush(slug, payload, options = {}) {
     const t = tdb(slug);
     // Devices subscribe to 'orders', 'whatsapp' or 'all'; each event only reaches its own audience.
     const topics = [options.topic || 'orders', 'all'];
-    const subscriptions = await t.all('SELECT endpoint, p256dh, auth FROM {s}.push_subscriptions WHERE topic = ANY($1)', [topics]);
+    let subscriptions;
+    if (options.kind) {
+      // Avisos con tipo: respetan lo que cada dispositivo silenció y, si son de caja, sólo van al dueño.
+      const audience = ['owners', 'non_owners'].includes(options.audience) ? options.audience : 'all';
+      try {
+        await ensurePushPreferenceColumns(t);
+      } catch (error) {
+        if (audience === 'owners') throw error;
+        console.error('[push] preferencias no disponibles:', error.message);
+      }
+      subscriptions = pushPrefsReady.has(t.schema || '')
+        ? await t.all(
+          `SELECT endpoint, p256dh, auth FROM {s}.push_subscriptions
+           WHERE topic = ANY($1) AND NOT ($2 = ANY(muted_events))
+             AND ($3 = 'all' OR ($3 = 'owners' AND user_role = 'owner') OR ($3 = 'non_owners' AND user_role <> 'owner'))`,
+          [topics, options.kind, audience]
+        )
+        : await t.all('SELECT endpoint, p256dh, auth FROM {s}.push_subscriptions WHERE topic = ANY($1)', [topics]);
+    } else {
+      subscriptions = await t.all('SELECT endpoint, p256dh, auth FROM {s}.push_subscriptions WHERE topic = ANY($1)', [topics]);
+    }
     if (!Array.isArray(subscriptions)) throw new TypeError('Resultado de suscripciones inválido');
     if (!subscriptions.length) return { sent: 0, skipped: 'no_subscriptions' };
 
@@ -126,7 +177,7 @@ function emitSessionUpdate(slug, sessionData) {
   maybePushSessionUpdate(slug, sessionData);
 }
 
-async function emitNewOrder(slug, order) {
+async function emitNewOrder(slug, order, options = {}) {
   if (_io) {
     _io.to(`tenant:${slug}`).emit('new_order', order);
   }
@@ -138,7 +189,26 @@ async function emitNewOrder(slug, order) {
     orderId: order.id,
     event: 'new_order',
     url: '/notificaciones',
-  }, { ttl: 300, urgency: 'high' });
+  }, { ttl: 300, urgency: 'high', kind: 'new_order', audience: options.audience });
+}
+
+/**
+ * Actividad del punto de venta (venta, cambio de pago, cancelación, reimpresión) para el dueño:
+ * llega en vivo a Pedidos en vivo y como aviso push a sus dispositivos que no la silenciaron.
+ */
+async function emitOwnerActivity(slug, activity) {
+  if (!slug || !activity?.kind) return { sent: 0, skipped: 'invalid' };
+  if (_io) _io.to(ownerRoom(slug)).emit('pos_activity', activity);
+  const alert = activity.kind !== 'pos_sale';
+  return sendTenantPush(slug, {
+    title: activity.title,
+    body: activity.body,
+    slug,
+    orderId: activity.orderId || null,
+    event: activity.kind,
+    tag: activity.key,
+    url: '/notificaciones',
+  }, { ttl: alert ? 3600 : 900, urgency: alert ? 'high' : 'normal', kind: activity.kind, audience: 'owners' });
 }
 
 function emitSelfServiceOrder(slug, order) {
@@ -157,4 +227,7 @@ function emitWhatsAppUpdate(slug, update) {
   if (_io) _io.to(`tenant:${slug}`).emit('whatsapp_update', update);
 }
 
-module.exports = { emitter, setIo, emitNewOrder, emitSessionUpdate, emitSelfServiceOrder, emitSelfServiceStatus, emitKdsUpdate, emitWhatsAppUpdate, sendTenantPush };
+module.exports = {
+  emitter, setIo, emitNewOrder, emitOwnerActivity, emitSessionUpdate, emitSelfServiceOrder, emitSelfServiceStatus,
+  emitKdsUpdate, emitWhatsAppUpdate, sendTenantPush, ensurePushPreferenceColumns, ownerRoom, PUSH_EVENT_KINDS,
+};

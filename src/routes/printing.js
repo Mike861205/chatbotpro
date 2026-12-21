@@ -4,6 +4,7 @@ const { requireAuth, requireModules } = require('../middleware/auth');
 const { createRateLimiter } = require('../middleware/security');
 const { signQzRequest } = require('../utils/qzSigning');
 const { requestTicketPrint } = require('../utils/ticketPrints');
+const { notifyPosActivity } = require('../utils/posActivity');
 
 const router = express.Router();
 const reprintPinLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 30, message: 'Demasiados intentos. Espera unos minutos.' });
@@ -18,7 +19,11 @@ router.post(
   (req, res, next) => (req.body?.pin ? reprintPinLimiter(req, res, next) : next()),
   async (req, res, next) => {
     try {
-      res.json({ ok: true, ...(await requestTicketPrint(req.tdb, req.user, req.body || {})) });
+      const grant = await requestTicketPrint(req.tdb, req.user, req.body || {}, {
+        // Cada copia autorizada le avisa al dueño en Pedidos en vivo (sucursal, monto, quién, NIP).
+        onReprint: (detail) => notifyPosActivity(req, { kind: 'pos_reprint', ...detail }),
+      });
+      res.json({ ok: true, ...grant });
     } catch (error) {
       if ([400, 403, 404, 409].includes(error.statusCode)) {
         return res.status(error.statusCode).json({ error: error.message, code: error.code, ...(error.details || {}) });

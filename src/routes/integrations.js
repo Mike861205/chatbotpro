@@ -1,9 +1,11 @@
 /**
- * Integración de sólo lectura con Bancos (FinControl Pro).
+ * Integración con Bancos (FinControl Pro).
  *
  * - El dueño genera o revoca la clave desde Mi negocio → Integraciones.
- * - Bancos consulta los cortes cerrados con esa clave (Authorization: Bearer).
- *   Sólo hay GET: nada de lo que hace Bancos modifica a ChatbotPro.
+ * - Bancos consulta los cortes cerrados y los gastos con esa clave (Authorization: Bearer).
+ * - Única escritura: Bancos deja sus gastos externos (los capturados a mano en Bancos y las
+ *   comisiones de conciliación) en `external_expenses` con origen 'bancos'. No toca ventas,
+ *   cortes, gastos de caja ni del módulo Gastos, ni lo capturado a mano en ChatbotPro.
  */
 const express = require('express');
 const { q, tdb, getSetting, setSetting } = require('../db');
@@ -13,6 +15,9 @@ const { normalizeTimeZone } = require('../utils/regional');
 const { ensureCostingSchema } = require('../utils/costing');
 const { parseCustomPaymentMethods } = require('../utils/paymentMethods');
 const { getSessionTotals } = require('./pos');
+const {
+  SETTINGS: EXTERNAL_SETTINGS, ensureExternalExpensesSchema, normalizeBancosSnapshot, snapshotHash, replaceBancosExpenses,
+} = require('../utils/externalExpenses');
 const {
   SETTINGS, PLATFORM_IDS, NO_CATEGORY, generateKey, hashKey, keyMatches, bearerToken, parseIds, isIsoDate, buildCutExport, buildExpenseExport,
 } = require('../utils/bancosExport');
@@ -232,6 +237,30 @@ machine.get('/expenses', async (req, res, next) => {
       truncated: rows.length > MAX_EXPENSES_LISTED,
       expenses: rows.slice(0, MAX_EXPENSES_LISTED).map(buildExpenseExport),
     });
+  } catch (error) { next(error); }
+});
+
+// Gastos externos que manda Bancos: la foto completa desde su "Importar desde". Reemplaza la anterior.
+machine.put('/external-expenses', async (req, res, next) => {
+  try {
+    const t = req.itdb;
+    await ensureExternalExpensesSchema(t);
+    const branches = await t.all('SELECT id FROM {s}.branches');
+    const snapshot = normalizeBancosSnapshot(req.body, new Set(branches.map((row) => Number(row.id))));
+    if (snapshot.error) return res.status(400).json({ error: snapshot.error });
+    const hash = snapshotHash(snapshot.from, snapshot.rows);
+    const now = new Date().toISOString();
+    const unchanged = hash === await getSetting(t, EXTERNAL_SETTINGS.hash, '');
+    await t.tx(async (tx) => {
+      if (!unchanged) {
+        await replaceBancosExpenses(tx, snapshot.rows);
+        await setSetting(tx, EXTERNAL_SETTINGS.hash, hash);
+        await setSetting(tx, EXTERNAL_SETTINGS.count, String(snapshot.rows.length));
+        await setSetting(tx, EXTERNAL_SETTINGS.from, snapshot.from);
+      }
+      await setSetting(tx, EXTERNAL_SETTINGS.syncedAt, now);
+    });
+    res.json({ ok: true, unchanged, received: snapshot.rows.length, skipped: snapshot.skipped, syncedAt: now });
   } catch (error) { next(error); }
 });
 

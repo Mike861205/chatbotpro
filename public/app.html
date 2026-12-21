@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/fill/style.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/duotone/style.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="/static/css/styles.css?v=20261220-platforms-detail-prodsearch1" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261221-sbr1" />
   <link rel="stylesheet" href="/static/css/sar.css?v=20260929-tabs-1" />
   <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261220-cashier-progress" />
   <link rel="stylesheet" href="/static/css/cash-semaphore.css?v=20261217-semaforo1" />
@@ -490,6 +490,12 @@
           </div>
         </div>
 
+        <div class="segmented sales-view-tabs cashier-hidden" id="salesViewTabs" role="tablist" aria-label="Secciones de Ventas">
+          <button type="button" class="on" data-sales-view="summary" role="tab" aria-selected="true"><i class="ph-bold ph-chart-line-up"></i> Reporte general</button>
+          <button type="button" data-sales-view="branches" role="tab" aria-selected="false"><i class="ph-bold ph-storefront"></i> Ventas por sucursal</button>
+        </div>
+
+        <div data-sales-panel="summary">
         <div class="card sales-report-filters">
           <div class="field sales-report-branch-field cashier-hidden">
             <label for="salesBranchFilter">Sucursal</label>
@@ -515,16 +521,16 @@
         </div>
 
         <div class="card sales-detail-toolbar">
-          <div class="sales-detail-toolbar-copy"><i class="ph-bold ph-file-text"></i><div><b>Detalle y exportación</b><span>Consulta, imprime o descarga cualquier periodo.</span></div></div>
+          <div class="sales-detail-toolbar-copy"><i class="ph-bold ph-file-text"></i><div><b>Periodo y exportación</b><span>El estado de resultados, el detalle y las descargas usan este periodo.</span></div></div>
           <div class="segmented" id="salesDetailQuickRange">
-            <button type="button" class="on" data-sales-range="day">Hoy</button>
+            <button type="button" data-sales-range="day">Hoy</button>
             <button type="button" data-sales-range="week">Semana</button>
-            <button type="button" data-sales-range="month">Mes</button>
+            <button type="button" class="on" data-sales-range="month">Mes</button>
             <button type="button" data-sales-range="custom">Rango</button>
           </div>
           <div class="sales-detail-dates">
-            <div class="field"><label>Desde</label><input type="date" id="salesDetailStartDate" /></div>
-            <div class="field"><label>Hasta</label><input type="date" id="salesDetailEndDate" /></div>
+            <div class="field"><label for="salesDetailStartDate">Desde</label><input type="date" id="salesDetailStartDate" /></div>
+            <div class="field"><label for="salesDetailEndDate">Hasta</label><input type="date" id="salesDetailEndDate" /></div>
           </div>
           <div class="sales-detail-actions">
             <button class="btn btn-primary" type="button" id="salesDetailViewBtn"><i class="ph-bold ph-eye"></i> Ver detalle</button>
@@ -557,10 +563,6 @@
               <h3><i class="ph-bold ph-trend-up"></i> Tendencia diaria</h3>
               <div class="sales-chart-wrap"><canvas id="salesDailyChart"></canvas></div>
             </div>
-            <div class="card">
-              <h3><i class="ph-bold ph-storefront"></i> Ventas por sucursal</h3>
-              <div class="table-wrap" id="salesBranchBreakdown"></div>
-            </div>
           </div>
         </div>
 
@@ -573,6 +575,49 @@
             <div class="sales-chart-wrap sales-chart-wrap-year"><canvas id="salesMonthlyChart"></canvas></div>
           </div>
           <div class="sales-month-grid" id="salesMonthGrid"></div>
+        </div>
+        </div>
+
+        <div data-sales-panel="branches" hidden>
+          <div class="card sales-detail-toolbar sbr-toolbar">
+            <div class="sales-detail-toolbar-copy"><i class="ph-bold ph-storefront"></i><div><b>Utilidad por sucursal</b><span>Con los gastos externos: los de Bancos y los que captures aquí.</span></div></div>
+            <div class="segmented" id="sbrQuickRange" aria-label="Periodo de ventas por sucursal">
+              <button type="button" data-sbr-range="day">Hoy</button>
+              <button type="button" data-sbr-range="week">Semana</button>
+              <button type="button" class="on" data-sbr-range="month">Mes</button>
+              <button type="button" data-sbr-range="custom">Rango</button>
+            </div>
+            <div class="sales-detail-dates">
+              <div class="field"><label for="sbrStartDate">Desde</label><input type="date" id="sbrStartDate" /></div>
+              <div class="field"><label for="sbrEndDate">Hasta</label><input type="date" id="sbrEndDate" /></div>
+            </div>
+            <div class="field sbr-branch-field"><label for="sbrBranch">Sucursal</label><select id="sbrBranch"><option value="all">Todas las sucursales</option></select></div>
+            <div class="sales-detail-actions">
+              <button class="btn btn-primary" type="button" id="sbrRefreshBtn"><i class="ph-bold ph-arrows-clockwise"></i> Actualizar</button>
+            </div>
+          </div>
+
+          <div class="sales-report-stats" id="sbrSummary"></div>
+
+          <div class="card sbr-table-card">
+            <div class="sales-panel-heading">
+              <div><h3><i class="ph-bold ph-storefront"></i> <span id="sbrTableTitle">Ventas por sucursal</span></h3><p>Utilidad operativa = ventas − costo − gastos de caja y del módulo Gastos − nómina y renta. Utilidad final = utilidad operativa − gastos externos.</p></div>
+            </div>
+            <div class="table-wrap" id="sbrTable"></div>
+          </div>
+
+          <div class="card costing-expense-history sbr-external-card">
+            <div class="costing-expense-history-head">
+              <div>
+                <h3><i class="ph-bold ph-bank"></i> Gastos externos</h3>
+                <p id="sbrExternalSummary" aria-live="polite">Cargando gastos externos…</p>
+                <p class="hint sbr-bancos-status" id="sbrBancosStatus"></p>
+              </div>
+              <button class="btn btn-primary" type="button" id="sbrAddExternalBtn"><i class="ph-bold ph-plus-circle"></i> Agregar gasto externo</button>
+            </div>
+            <div class="table-wrap" id="sbrExternalTable"></div>
+            <div class="costing-expense-pagination"><label for="sbrExtPageSize">Mostrar <select id="sbrExtPageSize"><option value="10">10</option><option value="25">25</option><option value="50">50</option></select> gastos</label><span id="sbrExtPageInfo" aria-live="polite"></span><div><button type="button" class="btn btn-ghost" id="sbrExtPrev">Anterior</button><button type="button" class="btn btn-ghost" id="sbrExtNext">Siguiente</button></div></div>
+          </div>
         </div>
       </section>
 
@@ -1437,10 +1482,34 @@
           </div>
         </div>
         <div class="segmented expense-tabs" role="tablist" aria-label="Secciones de gastos">
-          <button type="button" class="on" data-expense-tab="reports" role="tab" aria-selected="true">Reportes</button>
+          <button type="button" class="on" data-expense-tab="today" role="tab" aria-selected="true">Gastos del día</button>
+          <button type="button" data-expense-tab="reports" role="tab" aria-selected="false">Reportes</button>
           <button type="button" data-expense-tab="categories" role="tab" aria-selected="false">Categorías</button>
           <button type="button" data-expense-tab="register" role="tab" aria-selected="false">Registrar gasto</button>
           <button type="button" data-expense-tab="measure" role="tab" aria-selected="false">Medición</button>
+        </div>
+        <div data-expense-panel="today">
+          <div class="card expense-report-toolbar exp-day-toolbar">
+            <div class="expense-quick-period" id="expDayPeriods" role="group" aria-label="Periodo de los gastos">
+              <button class="btn btn-ghost on" type="button" data-exp-day-period="day">Hoy</button>
+              <button class="btn btn-ghost" type="button" data-exp-day-period="week">Semana</button>
+              <button class="btn btn-ghost" type="button" data-exp-day-period="month">Mes</button>
+              <button class="btn btn-ghost" type="button" data-exp-day-period="custom">Personalizado</button>
+            </div>
+            <div class="expense-report-period">
+              <div class="field" id="expDayFromField" hidden><label for="expDayFrom">Desde</label><input type="date" id="expDayFrom" /></div>
+              <div class="field" id="expDayToField" hidden><label for="expDayTo">Hasta</label><input type="date" id="expDayTo" /></div>
+              <div class="field" id="expDayBranchField"><label for="expDayBranch">Sucursal</label><select id="expDayBranch"><option value="all">Todas las sucursales</option><option value="general">Sin sucursal</option></select></div>
+              <button class="btn btn-ghost" id="expDayRefresh" type="button" aria-label="Actualizar gastos del día"><i class="ph-bold ph-arrows-clockwise"></i></button>
+            </div>
+          </div>
+          <div class="card costing-expense-history">
+            <div class="costing-expense-history-head">
+              <div><h3 id="expDayTitle"><i class="ph-bold ph-calendar-check"></i> Gastos de hoy</h3><p id="expDaySummary" aria-live="polite">Cargando gastos…</p></div>
+            </div>
+            <div class="table-wrap" id="expDayTable"></div>
+            <div class="costing-expense-pagination"><label for="expDayPageSize">Mostrar <select id="expDayPageSize"><option value="10">10</option><option value="25">25</option><option value="50">50</option></select> movimientos</label><span id="expDayPageInfo" aria-live="polite"></span><div><button type="button" class="btn btn-ghost" id="expDayPrev">Anterior</button><button type="button" class="btn btn-ghost" id="expDayNext">Siguiente</button></div></div>
+          </div>
         </div>
         <div data-expense-panel="measure" hidden>
           <div class="card expense-report-toolbar">
@@ -1486,7 +1555,7 @@
             <div id="expenseCategoriesList" class="table-wrap"></div>
           </div>
         </div>
-        <div data-expense-panel="reports">
+        <div data-expense-panel="reports" hidden>
           <div class="card expense-report-toolbar">
             <div class="expense-quick-period"><button class="btn btn-ghost" type="button" data-expense-period="day">Día</button><button class="btn btn-ghost" type="button" data-expense-period="week">Semana</button><button class="btn btn-ghost" type="button" data-expense-period="month">Mes</button><button class="btn btn-ghost" type="button" data-expense-period="custom">Personalizado</button></div>
             <div class="expense-report-period">
@@ -3223,8 +3292,8 @@
                 <div class="cfg-group" data-owner-only>
                   <h4>Reimpresión de tickets</h4>
                   <div class="cfg-pair">
-                    <div class="toggle-row" data-owner-only><div class="t-info"><i class="ph-bold ph-printer"></i><div><b>Permitir reimprimir tickets</b><span>Apagado: cada ticket, comanda y ronda se imprime una sola vez. Encendido: se permiten copias y quedan registradas.</span></div></div><label class="switch"><input type="checkbox" id="cfgReprintEnabled" /><span class="track"></span></label></div>
-                    <div class="toggle-row" data-depends-on="cfgReprintEnabled" data-owner-only><div class="t-info"><i class="ph-bold ph-password"></i><div><b>Solicitar NIP para reimprimir</b><span>Exige autorización para cada copia en Punto de venta, Pedidos e historial de ventas.</span><em class="cfg-inactive-note">Sin efecto mientras la opción principal esté apagada.</em></div></div><label class="switch"><input type="checkbox" id="cfgReprintRequirePin" /><span class="track"></span></label></div>
+                    <div class="toggle-row" data-owner-only><div class="t-info"><i class="ph-bold ph-printer"></i><div><b>Permitir reimprimir tickets</b><span>Encendido: las cajas sacan copias sin pedir autorización. Apagado: cada ticket, comanda y ronda se imprime una vez, salvo que pidas NIP (opción de la derecha).</span></div></div><label class="switch"><input type="checkbox" id="cfgReprintEnabled" /><span class="track"></span></label></div>
+                    <div class="toggle-row" data-owner-only><div class="t-info"><i class="ph-bold ph-password"></i><div><b>Solicitar NIP para reimprimir</b><span>Cada copia en Punto de venta, Pedidos e historial de ventas sale sólo con el NIP, aunque la opción de la izquierda esté apagada. La copia dice REIMPRESIÓN y queda en el kárdex.</span></div></div><label class="switch"><input type="checkbox" id="cfgReprintRequirePin" /><span class="track"></span></label></div>
                   </div>
                 </div>
                 <div class="cfg-group" data-owner-only>
@@ -3892,6 +3961,35 @@
         <button class="btn btn-ghost" type="button" id="salesDetailModalExcelBtn"><i class="ph-bold ph-file-xls"></i> Descargar Excel</button>
       </div>
       <div id="salesDetailContent"></div>
+    </div>
+  </div>
+
+  <!-- Modal: gasto externo capturado a mano (Ventas → Ventas por sucursal) -->
+  <div class="modal-bg" id="externalExpenseModal">
+    <div class="modal external-expense-modal">
+      <h3><i class="ph-bold ph-bank"></i> <span id="externalExpenseModalTitle">Agregar gasto externo</span></h3>
+      <p class="hint">Pagos que no salen de la caja: contador, IMSS, impuestos, publicidad, mantenimiento… Si ya lo registraste en Bancos no lo captures aquí: llega solo y se contaría dos veces.</p>
+      <form id="externalExpenseForm">
+        <input type="hidden" id="externalExpenseId" />
+        <div class="row-2">
+          <div class="field"><label for="externalExpenseDate">Fecha *</label><input type="date" id="externalExpenseDate" required /></div>
+          <div class="field"><label for="externalExpenseBranch">Sucursal</label><select id="externalExpenseBranch"><option value="general">Sin sucursal (gasto general)</option></select></div>
+          <div class="field"><label for="externalExpenseConcept">Concepto *</label><input id="externalExpenseConcept" maxlength="160" placeholder="Ej. Honorarios del contador" required /></div>
+          <div class="field"><label for="externalExpenseCategory">Categoría</label><input id="externalExpenseCategory" maxlength="80" list="externalExpenseCategories" placeholder="Ej. Contador, IMSS, Impuestos" /></div>
+          <div class="field"><label for="externalExpensePayment">Forma de pago</label><select id="externalExpensePayment"><option value="transfer">Transferencia</option><option value="card">Tarjeta</option><option value="cash">Efectivo</option><option value="other">Otro</option></select></div>
+          <div class="field"><label for="externalExpenseAmount">Monto *</label><input type="number" id="externalExpenseAmount" min="0.01" step="0.01" placeholder="0.00" required /></div>
+        </div>
+        <div class="field"><label for="externalExpenseNotes">Notas</label><input id="externalExpenseNotes" maxlength="240" placeholder="Opcional" /></div>
+        <datalist id="externalExpenseCategories">
+          <option value="Contador"></option><option value="IMSS"></option><option value="Impuestos"></option><option value="Nómina"></option>
+          <option value="Publicidad"></option><option value="Mantenimiento"></option><option value="Servicios"></option><option value="Software"></option>
+          <option value="Comisiones bancarias"></option><option value="Otros"></option>
+        </datalist>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" type="button" id="externalExpenseCancel">Cancelar</button>
+          <button class="btn btn-primary" type="submit" id="externalExpenseSubmit"><i class="ph-bold ph-floppy-disk"></i> Guardar gasto</button>
+        </div>
+      </form>
     </div>
   </div>
 
@@ -6110,7 +6208,7 @@
   <script src="/static/vendor/qz-tray.js?v=2.3.0"></script>
   <script src="/static/js/whatsapp.js?v=20261009-whatsapp-inbox-app"></script>
   <script src="/static/js/whatsapp-bot.js?v=20261101-activity-inbox-1"></script>
-  <script src="/static/js/app.js?v=20261220-prodsearch1-onceclick"></script>
+  <script src="/static/js/app.js?v=20261221-ordersrace1-sbr1"></script>
   <script src="/static/js/insumos.js?v=20261216-rb-ai"></script>
   <script src="/static/js/recipe-bulk.js?v=20261216-rb-resale2"></script>
   <script src="/static/js/sales-products.js?v=20261218-livecost"></script>

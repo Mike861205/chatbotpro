@@ -7,7 +7,7 @@ const multer = require('multer');
 const config = require('./src/config');
 const { initMaster, refreshTenantBillingStatuses, q, tdb, pool, onDataWrite, slugForSchema } = require('./src/db');
 const { measureRequest, startPerformanceLogging } = require('./src/utils/performanceMetrics');
-const { setIo, emitKdsUpdate } = require('./src/notifications');
+const { setIo, emitKdsUpdate, ownerRoom } = require('./src/notifications');
 const { startKdsLiveUpdates } = require('./src/utils/kdsLiveUpdates');
 const { verifyNotificationMailer } = require('./src/utils/mailer');
 const jwt = require('jsonwebtoken');
@@ -301,6 +301,7 @@ initMaster({
         }
         socket.tenantSlug = tenantSlug;
         socket.clientType = scope;
+        socket.sessionRole = sessionRole;
         next();
       } catch {
         next(new Error('auth'));
@@ -309,6 +310,8 @@ initMaster({
 
     io.on('connection', (socket) => {
       socket.join(`tenant:${socket.tenantSlug}`);
+      // La actividad de caja de todas las sucursales (ventas, cancelaciones…) sólo llega al dueño.
+      if (socket.sessionRole === 'owner') socket.join(ownerRoom(socket.tenantSlug));
       console.log(`[ws] ${socket.tenantSlug}/${socket.clientType} conectado (${socket.id})`);
       socket.on('disconnect', () => {
         console.log(`[ws] ${socket.tenantSlug}/${socket.clientType} desconectado (${socket.id})`);

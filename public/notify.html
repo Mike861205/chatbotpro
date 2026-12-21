@@ -19,15 +19,18 @@
       --bg:     #111827;
       --hdr:    #1f2937;
       --card:   #1e1b4b;
+      --panel:  #172033;
       --border: #374151;
       --text:   #f9fafb;
       --muted:  #9ca3af;
       --green:  #22c55e;
       --red:    #ef4444;
       --yellow: #f59e0b;
+      --blue:   #60a5fa;
     }
     html, body { height: 100%; overflow: hidden; }
     body { background: var(--bg); color: var(--text); font-family: 'Segoe UI', system-ui, sans-serif; display: flex; flex-direction: column; }
+    button { font-family: inherit; }
 
     /* ── HEADER ── */
     .hdr {
@@ -68,11 +71,45 @@
     /* ── STATS ── */
     .stats {
       background: rgba(108,71,255,.08); border-bottom: 1px solid rgba(108,71,255,.2);
-      padding: 7px 20px; display: flex; gap: 24px; flex-shrink: 0;
+      padding: 7px 20px; display: flex; gap: 24px; flex-shrink: 0; align-items: center;
     }
-    .st { text-align: center; }
-    .stn { font-size: 17px; font-weight: 800; color: var(--brand2); }
-    .stl { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
+    .st { text-align: center; background: none; border: 0; color: inherit; cursor: default; }
+    .st.click { cursor: pointer; }
+    .stn { display: block; font-size: 17px; font-weight: 800; color: var(--brand2); }
+    .st-alerts { display: none; }
+    body.is-owner .st-alerts { display: block; }
+    .stn.alert { color: #fca5a5; }
+    .stl { display: block; font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
+    .st-scope { margin-left: auto; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    /* ── SUCURSALES (resumen y filtro) ── */
+    .owner-only { display: none; }
+    body.is-owner .owner-only { display: flex; }
+    .branch-strip { gap: 8px; padding: 10px 16px 4px; overflow-x: auto; flex-shrink: 0; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+    .branch-strip::-webkit-scrollbar { height: 4px; }
+    .branch-strip::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+    .bcard {
+      flex: 0 0 auto; min-width: 150px; text-align: left; cursor: pointer;
+      background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 8px 11px; color: var(--text);
+      transition: border-color .15s, background .15s;
+    }
+    .bcard:hover { border-color: color-mix(in srgb, var(--brand) 60%, var(--border)); }
+    .bcard.on { border-color: var(--brand); background: color-mix(in srgb, var(--brand) 16%, var(--panel)); }
+    .bcard .bn { font-size: 11px; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: .4px; white-space: nowrap; }
+    .bcard .bt { font-size: 17px; font-weight: 800; margin-top: 2px; }
+    .bcard .bs { font-size: 11px; color: var(--muted); margin-top: 1px; }
+    .bcard .ba { display: flex; gap: 6px; margin-top: 5px; min-height: 18px; }
+    .badge { font-size: 10px; font-weight: 800; padding: 1px 6px; border-radius: 999px; white-space: nowrap; }
+    .badge.cancel { background: rgba(239,68,68,.16); color: #fca5a5; }
+    .badge.pay { background: rgba(245,158,11,.16); color: #fcd34d; }
+    .badge.reprint { background: rgba(96,165,250,.16); color: #93c5fd; }
+    .badge.ok { background: rgba(34,197,94,.12); color: #86efac; }
+    .type-chips { gap: 6px; padding: 6px 16px 2px; flex-shrink: 0; overflow-x: auto; }
+    .chip {
+      flex: 0 0 auto; border: 1px solid var(--border); background: transparent; color: var(--muted);
+      border-radius: 999px; padding: 5px 12px; font-size: 12px; font-weight: 700; cursor: pointer;
+    }
+    .chip.on { background: var(--brand); border-color: var(--brand); color: #fff; }
 
     /* ── BANNERS ── */
     .banner {
@@ -96,9 +133,10 @@
       margin: 12px 16px 4px; padding: 14px; border: 1px solid color-mix(in srgb, var(--brand) 38%, var(--border));
       border-radius: 12px; background: linear-gradient(135deg, rgba(255,255,255,.055), var(--brand-soft));
       display: grid; grid-template-columns: minmax(220px, 1fr) minmax(280px, 1.35fr); gap: 14px;
-      flex-shrink: 0; box-shadow: 0 14px 32px rgba(0,0,0,.18);
+      flex-shrink: 0; box-shadow: 0 14px 32px rgba(0,0,0,.18); position: relative;
     }
     .install-guide.hidden { display: none; }
+    .install-guide .bclose { position: absolute; top: 6px; right: 8px; }
     .install-main { display: flex; gap: 12px; align-items: flex-start; min-width: 0; }
     .install-logo {
       width: 44px; height: 44px; border-radius: 12px; background: linear-gradient(135deg, var(--brand), var(--brand2));
@@ -176,7 +214,7 @@
     .sess-total { font-size: 13px; font-weight: 800; color: var(--green); margin-top: 3px; }
     .sess-age  { font-size: 10px; color: var(--muted); margin-top: 4px; }
 
-    /* ── FEED PEDIDOS ── */
+    /* ── FEED ── */
     #feed {
       flex: 1; overflow-y: auto; padding: 12px 16px;
       display: flex; flex-direction: column; gap: 10px;
@@ -192,13 +230,14 @@
     .empty-feed .ico { font-size: 48px; opacity: .2; }
     .empty-feed p { font-size: 13px; color: var(--muted); line-height: 1.6; }
 
-    /* Burbuja de pedido */
+    /* Burbuja de pedido del chatbot */
     .order-bubble { max-width: 90%; align-self: flex-start; animation: popIn .3s ease; }
-    .bub-meta { display: flex; align-items: center; gap: 7px; margin-bottom: 3px; padding-left: 2px; }
+    .bub-meta { display: flex; align-items: center; gap: 7px; margin-bottom: 3px; padding-left: 2px; flex-wrap: wrap; }
     .bub-num  { font-size: 11px; font-weight: 700; color: var(--brand2); }
     .bub-tag  { font-size: 9px; font-weight: 700; padding: 2px 7px; border-radius: 10px; text-transform: uppercase; letter-spacing: .4px; }
     .tag-dom  { background: rgba(34,197,94,.12); color: #4ade80; border: 1px solid rgba(34,197,94,.25); }
     .tag-rec  { background: rgba(168,139,250,.12); color: var(--brand2); border: 1px solid rgba(168,139,250,.25); }
+    .tag-branch { background: rgba(255,255,255,.06); color: #e5e7eb; border: 1px solid var(--border); }
     .bub-time { font-size: 10px; color: var(--muted); margin-left: auto; }
 
     .bub-body {
@@ -219,6 +258,30 @@
     .btn-ok { background: rgba(255,255,255,.07); color: var(--muted); }
     .btn-wa { background: #25d366; color: #fff; }
 
+    /* Actividad de caja */
+    .act {
+      max-width: 92%; align-self: flex-start; animation: popIn .3s ease; width: 100%;
+      background: var(--panel); border: 1px solid var(--border); border-left: 4px solid var(--green);
+      border-radius: 6px 14px 14px 14px; padding: 9px 12px; cursor: default;
+    }
+    .act.k-pos_payment_change { border-left-color: var(--yellow); }
+    .act.k-pos_cancel { border-left-color: var(--red); background: color-mix(in srgb, var(--red) 7%, var(--panel)); }
+    .act.k-pos_reprint { border-left-color: var(--blue); }
+    .act.glow { box-shadow: 0 0 16px color-mix(in srgb, var(--brand) 40%, transparent); border-color: var(--brand); }
+    .act-top { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    .act-kind { font-size: 12px; font-weight: 800; }
+    .act-time { font-size: 10px; color: var(--muted); margin-left: auto; }
+    .act-mid { display: flex; align-items: baseline; gap: 10px; margin-top: 5px; flex-wrap: wrap; }
+    .act-amt { font-size: 19px; font-weight: 800; }
+    .act.cancelled .act-amt { text-decoration: line-through; color: var(--muted); }
+    .act-pay { font-size: 12px; font-weight: 700; color: #d1fae5; background: rgba(34,197,94,.1); border: 1px solid rgba(34,197,94,.22); border-radius: 7px; padding: 2px 8px; }
+    .act.k-pos_payment_change .act-pay { color: #fde68a; background: rgba(245,158,11,.1); border-color: rgba(245,158,11,.25); }
+    .act-line { font-size: 12px; color: #d1d5db; margin-top: 4px; line-height: 1.4; overflow-wrap: anywhere; }
+    .act-line.muted { color: var(--muted); }
+    .act-line b { color: var(--text); }
+    .pin-tag { font-size: 10px; font-weight: 800; color: #c4b5fd; background: rgba(167,139,250,.14); border-radius: 6px; padding: 1px 6px; }
+    .cancel-tag { font-size: 10px; font-weight: 800; color: #fca5a5; background: rgba(239,68,68,.16); border-radius: 6px; padding: 1px 6px; text-transform: uppercase; }
+
     /* ── BOTTOM ── */
     .bottom { background: var(--hdr); border-top: 1px solid var(--border); padding: 10px 16px; display: flex; gap: 8px; flex-shrink: 0; }
     #pushBtn {
@@ -228,11 +291,29 @@
     }
     #pushBtn:hover { background: #5333e0; }
     #pushBtn.active { background: rgba(255,255,255,.06); color: var(--muted); border: 1px solid var(--border); cursor: default; }
-    #testPushBtn {
+    #testPushBtn, #prefsBtn {
       background: rgba(255,255,255,.06); color: var(--text); border: 1px solid var(--border);
       border-radius: 10px; padding: 10px 12px; font-size: 12px; font-weight: 700; cursor: pointer;
     }
-    #testPushBtn:hover { border-color: var(--brand); color: var(--brand2); }
+    #testPushBtn:hover, #prefsBtn:hover { border-color: var(--brand); color: var(--brand2); }
+
+    /* ── PREFERENCIAS ── */
+    .sheet { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none; align-items: flex-end; justify-content: center; z-index: 300; }
+    .sheet.show { display: flex; }
+    .sheet-card {
+      width: min(460px, 100%); background: var(--hdr); border: 1px solid var(--border); border-radius: 18px 18px 0 0;
+      padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); box-shadow: 0 -10px 40px rgba(0,0,0,.5);
+    }
+    @media (min-width: 600px) { .sheet { align-items: center; } .sheet-card { border-radius: 18px; } }
+    .sheet-card h2 { font-size: 15px; margin-bottom: 4px; }
+    .sheet-card > p { font-size: 12px; color: var(--muted); line-height: 1.5; margin-bottom: 10px; }
+    .pref-row { display: flex; align-items: center; gap: 10px; padding: 9px 2px; border-top: 1px solid rgba(255,255,255,.06); cursor: pointer; }
+    .pref-row span { flex: 1; font-size: 13px; }
+    .pref-row small { display: block; font-size: 11px; color: var(--muted); margin-top: 1px; }
+    .pref-row input { width: 20px; height: 20px; accent-color: var(--brand); }
+    .sheet-actions { display: flex; gap: 8px; margin-top: 12px; }
+    .sheet-actions button { flex: 1; border-radius: 10px; padding: 10px; font-weight: 800; font-size: 13px; cursor: pointer; border: 1px solid var(--border); background: transparent; color: var(--text); }
+    .sheet-actions button.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
 
     /* ── TOAST ── */
     #toast {
@@ -268,6 +349,10 @@
     @media (max-width: 560px) {
       .hdr { padding: 9px 10px; }
       .stats { padding: 7px 12px; justify-content: space-between; gap: 8px; }
+      .st-scope { display: none; }
+      .branch-strip { padding: 8px 10px 2px; }
+      .bcard { min-width: 132px; }
+      .type-chips { padding: 6px 10px 2px; }
       .install-guide { max-height: 240px; overflow-y: auto; }
       .install-note { display: none; }
       .domain-box { flex-direction: column; align-items: stretch; }
@@ -275,8 +360,9 @@
       .copy-btn { width: 100%; }
       .banner { padding: 9px 10px; }
       #feed { padding: 10px; }
-      .order-bubble { max-width: 100%; }
+      .order-bubble, .act { max-width: 100%; }
       .bottom { padding: 8px 10px; }
+      #testPushBtn { display: none; }
     }
   </style>
 </head>
@@ -291,16 +377,28 @@
   </div>
   <div class="hdr-btns">
     <button class="ibtn" id="soundBtn" title="Sonido" onclick="toggleSound()">🔔</button>
-    <button class="ibtn" title="Pedido de prueba" onclick="injectTest()">🧪</button>
+    <button class="ibtn" type="button" title="Avisos de este dispositivo" onclick="openPrefs()">⚙️</button>
+    <button class="ibtn" title="Aviso de prueba" onclick="injectTest()">🧪</button>
     <a class="ibtn" href="/app" title="Panel">↗</a>
   </div>
 </div>
 
 <!-- STATS -->
 <div class="stats">
-  <div class="st"><div class="stn" id="sTot">0</div><div class="stl">Hoy</div></div>
-  <div class="st"><div class="stn" id="sNew">0</div><div class="stl">Sin leer</div></div>
-  <div class="st"><div class="stn" id="sAmt">$0</div><div class="stl">Acumulado</div></div>
+  <div class="st"><div class="stn" id="sTot">0</div><div class="stl" id="sTotLbl">Hoy</div></div>
+  <button class="st click" type="button" title="Marcar todo como leído" onclick="markAllRead()"><span class="stn" id="sNew">0</span><span class="stl">Sin leer</span></button>
+  <div class="st"><div class="stn" id="sAmt">$0</div><div class="stl" id="sAmtLbl">Acumulado</div></div>
+  <div class="st st-alerts"><div class="stn alert" id="sAlerts">0</div><div class="stl">Alertas</div></div>
+  <div class="st-scope" id="sScope"></div>
+</div>
+
+<!-- SUCURSALES: resumen del día y filtro (sólo dueño) -->
+<div class="branch-strip owner-only" id="branchStrip"></div>
+<div class="type-chips owner-only" id="typeChips">
+  <button class="chip on" type="button" data-type="all">Todo</button>
+  <button class="chip" type="button" data-type="sales">💵 Ventas</button>
+  <button class="chip" type="button" data-type="chatbot">🛒 Chatbot</button>
+  <button class="chip" type="button" data-type="alerts">⚠️ Alertas</button>
 </div>
 
 <!-- Android install banner -->
@@ -312,6 +410,7 @@
 
 <!-- Installation guide for desktop and mobile -->
 <section id="installGuide" class="install-guide">
+  <button class="bclose" type="button" title="Ocultar" onclick="hideInstallGuide()">✕</button>
   <div class="install-main">
     <div class="install-logo" id="installLogo"><span>🛒</span><img id="installLogoImg" alt=""></div>
     <div>
@@ -369,24 +468,38 @@
   <div id="noSessions">Sin clientes activos en este momento.</div>
 </div>
 
-<!-- SECCIÓN PEDIDOS -->
-<div class="section-hdr">🛒 Pedidos recibidos hoy</div>
+<!-- ACTIVIDAD DEL DÍA -->
+<div class="section-hdr" id="feedTitle">🛒 Pedidos recibidos hoy</div>
 <div id="feed">
   <div class="empty-feed" id="emptyFeed">
     <div class="ico">🧾</div>
-    <p>Aquí aparecerán los pedidos al instante,<br>como mensajes de texto.</p>
+    <p id="emptyText">Aquí aparecerán los pedidos al instante,<br>como mensajes de texto.</p>
   </div>
 </div>
 
 <!-- BOTTOM -->
 <div class="bottom">
   <button id="pushBtn" onclick="subscribePush()">🔔 Activar notificaciones en segundo plano</button>
+  <button id="prefsBtn" type="button" onclick="openPrefs()">⚙️ Avisos</button>
   <button id="testPushBtn" onclick="testPush()">Probar push</button>
+</div>
+
+<!-- PREFERENCIAS DE AVISOS (por dispositivo) -->
+<div class="sheet" id="prefsSheet" onclick="if(event.target===this)closePrefs()">
+  <div class="sheet-card" role="dialog" aria-modal="true" aria-labelledby="prefsTitle">
+    <h2 id="prefsTitle">Avisos en este dispositivo</h2>
+    <p>Elige qué te suena y te llega como notificación en este celular. Lo que apagues se sigue viendo en la lista.</p>
+    <div id="prefsList"></div>
+    <div class="sheet-actions">
+      <button type="button" onclick="closePrefs()">Cancelar</button>
+      <button type="button" class="primary" id="prefsSave" onclick="savePrefs()">Guardar</button>
+    </div>
+  </div>
 </div>
 
 <!-- TOAST -->
 <div id="toast">
-  <span class="ti">🛒</span>
+  <span class="ti" id="tIcon">🛒</span>
   <div><h3 id="tTitle"></h3><p id="tBody"></p></div>
 </div>
 
@@ -394,7 +507,7 @@
 <script>
 'use strict';
 const $  = id => document.getElementById(id);
-const esc = s => String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const esc = s => String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 let installUrl = `${location.origin}/notificaciones`;
 
 // ── Labels de paso del chatbot ───────────────────────────────────────────
@@ -417,11 +530,30 @@ const STEP_LABELS = {
 };
 function stepLabel(s) { return STEP_LABELS[s] || ('⏳ ' + (s||'…')); }
 
+// Tipos de aviso. Los de caja (ventas, cambios de pago, cancelaciones, reimpresiones) sólo los ve el dueño.
+const KINDS = {
+  new_order:          { icon:'🛒', label:'Pedidos del chatbot', hint:'Cada pedido nuevo del chatbot o WhatsApp.', owner:false, group:'chatbot' },
+  pos_sale:           { icon:'💵', label:'Ventas del punto de venta', hint:'Cada cobro en caja: monto, medio de pago y sucursal.', owner:true, group:'sales' },
+  pos_payment_change: { icon:'🔁', label:'Cambios de pago', hint:'Cuando una caja cambia el medio de pago de una venta.', owner:true, group:'alerts' },
+  pos_cancel:         { icon:'⛔', label:'Cancelaciones', hint:'Ventas canceladas, con motivo y quién la canceló.', owner:true, group:'alerts' },
+  pos_reprint:        { icon:'🖨', label:'Reimpresiones', hint:'Copias de tickets, comandas o rondas (con NIP).', owner:true, group:'alerts' },
+};
+const METHOD_LABELS = { cash:'Efectivo', efectivo:'Efectivo', card:'Tarjeta', tarjeta:'Tarjeta', transfer:'Transferencia', transferencia:'Transferencia', platform:'Plataforma', mixed:'Pago mixto', credit:'Crédito' };
+
 // ── Estado ───────────────────────────────────────────────────────────────
 let soundOn = true, audioCx = null, deferPrompt = null, toastTimer = null;
 let statTot = 0, statNew = 0, statAmt = 0;
+let OWNER = false, BRANCHES = [], SUMMARY = null, CURRENCY = 'MXN';
+let branchFilter = 'all', typeFilter = 'all';
+const FEED = new Map();               // key → evento (en orden de llegada)
+const UNREAD = new Set();             // keys sin leer
 const sessions = new Map(); // sessionId → { ts, step, ... }
 const SESSION_TTL = 10 * 60 * 1000; // 10 min sin actividad → remover
+const FEED_MAX = 200;
+let muted = new Set();
+let pushEndpoint = '';
+let summaryTimer = null;
+try { muted = new Set(JSON.parse(localStorage.getItem('cbp_notify_muted') || '[]')); } catch {}
 
 // ── Cookie JWT ───────────────────────────────────────────────────────────
 // La cookie cbp_owner_token es httpOnly — no se puede leer con JS.
@@ -436,23 +568,94 @@ function setStatus(s) {
   ld.classList.toggle('on',live);
 }
 
+// ── Dinero ───────────────────────────────────────────────────────────────
+function money(v, digits = 2) {
+  try { return new Intl.NumberFormat('es-MX', { style:'currency', currency: CURRENCY || 'MXN', minimumFractionDigits: digits, maximumFractionDigits: digits }).format(Number(v)||0); }
+  catch { return '$' + (Number(v)||0).toLocaleString('es-MX', { maximumFractionDigits: digits }); }
+}
+
 // ── Stats ─────────────────────────────────────────────────────────────────
+function scopedSummary() {
+  if (!SUMMARY) return null;
+  const rows = branchFilter === 'all' ? SUMMARY : SUMMARY.filter(r => String(r.id) === String(branchFilter));
+  return rows.reduce((acc, r) => ({
+    salesCount: acc.salesCount + r.salesCount, salesTotal: acc.salesTotal + r.salesTotal,
+    alerts: acc.alerts + r.cancellations + r.paymentChanges + r.reprints,
+  }), { salesCount: 0, salesTotal: 0, alerts: 0 });
+}
+
 function refreshStats() {
+  $('sNew').textContent = OWNER ? UNREAD.size : statNew;
+  const scoped = OWNER ? scopedSummary() : null;
+  if (scoped) {
+    $('sTot').textContent = scoped.salesCount;
+    $('sTotLbl').textContent = 'Tickets';
+    $('sAmt').textContent = money(scoped.salesTotal, 0);
+    $('sAmtLbl').textContent = 'Vendido hoy';
+    $('sAlerts').textContent = scoped.alerts;
+    const branch = BRANCHES.find(b => String(b.id) === String(branchFilter));
+    $('sScope').textContent = branchFilter === 'all' ? 'Todas las sucursales' : (branch?.name || 'Sin sucursal');
+    return;
+  }
   $('sTot').textContent = statTot;
-  $('sNew').textContent = statNew;
   $('sAmt').textContent = '$'+statAmt.toLocaleString('es-MX',{maximumFractionDigits:0});
 }
 
+function markAllRead() {
+  UNREAD.clear(); statNew = 0;
+  document.querySelectorAll('.glow').forEach(el => el.classList.remove('glow'));
+  refreshStats();
+}
+
+// ── Resumen por sucursal (también es el filtro) ─────────────────────────
+function renderBranchStrip() {
+  const strip = $('branchStrip');
+  if (!OWNER || !SUMMARY) { strip.innerHTML = ''; return; }
+  const all = SUMMARY.reduce((acc, r) => ({
+    salesCount: acc.salesCount + r.salesCount, salesTotal: acc.salesTotal + r.salesTotal,
+    cancellations: acc.cancellations + r.cancellations, paymentChanges: acc.paymentChanges + r.paymentChanges, reprints: acc.reprints + r.reprints,
+  }), { salesCount: 0, salesTotal: 0, cancellations: 0, paymentChanges: 0, reprints: 0 });
+  const card = (id, name, r) => {
+    const badges = [
+      r.cancellations ? `<span class="badge cancel" title="Cancelaciones">⛔ ${r.cancellations}</span>` : '',
+      r.paymentChanges ? `<span class="badge pay" title="Cambios de pago">🔁 ${r.paymentChanges}</span>` : '',
+      r.reprints ? `<span class="badge reprint" title="Reimpresiones">🖨 ${r.reprints}</span>` : '',
+    ].join('') || '<span class="badge ok">Sin alertas</span>';
+    return `<button type="button" class="bcard${String(branchFilter) === String(id) ? ' on' : ''}" data-branch="${esc(id)}">
+      <div class="bn">${esc(name)}</div>
+      <div class="bt">${esc(money(r.salesTotal, 0))}</div>
+      <div class="bs">${r.salesCount} ticket${r.salesCount === 1 ? '' : 's'} hoy</div>
+      <div class="ba">${badges}</div>
+    </button>`;
+  };
+  strip.innerHTML = card('all', SUMMARY.length > 1 ? 'Todas las sucursales' : 'Hoy', all)
+    + (SUMMARY.length > 1 ? SUMMARY.map(r => card(r.id, r.name, r)).join('') : '');
+}
+
+$('branchStrip').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-branch]');
+  if (!btn) return;
+  branchFilter = btn.dataset.branch;
+  renderBranchStrip(); renderFeed(true); refreshStats();
+});
+$('typeChips').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-type]');
+  if (!btn) return;
+  typeFilter = btn.dataset.type;
+  document.querySelectorAll('#typeChips .chip').forEach(c => c.classList.toggle('on', c === btn));
+  renderFeed(true);
+});
+
 // ── Sound ─────────────────────────────────────────────────────────────────
 function toggleSound() { soundOn=!soundOn; $('soundBtn').textContent=soundOn?'🔔':'🔕'; }
-function chime(freq=[880,1100,1320]) {
+function chime(freq=[880,1100,1320], type='sine') {
   if (!soundOn) return;
   try {
     if (!audioCx) audioCx=new AudioContext();
     freq.forEach((f,i)=>{
       const o=audioCx.createOscillator(), g=audioCx.createGain();
       o.connect(g); g.connect(audioCx.destination);
-      o.frequency.value=f; o.type='sine';
+      o.frequency.value=f; o.type=type;
       const s=audioCx.currentTime+i*.12;
       g.gain.setValueAtTime(.22,s); g.gain.exponentialRampToValueAtTime(.001,s+.25);
       o.start(s); o.stop(s+.25);
@@ -460,10 +663,17 @@ function chime(freq=[880,1100,1320]) {
   } catch{}
 }
 function softBeep() { chime([660]); } // beep suave para actividad de sesión
+const KIND_SOUNDS = {
+  new_order: () => chime(),
+  pos_sale: () => chime([1046, 1318]),
+  pos_payment_change: () => chime([740, 587], 'triangle'),
+  pos_cancel: () => chime([523, 392, 330], 'square'),
+  pos_reprint: () => chime([880, 880], 'triangle'),
+};
 
 // ── Toast ─────────────────────────────────────────────────────────────────
-function showToast(title, body) {
-  $('tTitle').textContent=title; $('tBody').textContent=body;
+function showToast(title, body, icon='🛒') {
+  $('tIcon').textContent=icon; $('tTitle').textContent=title; $('tBody').textContent=body;
   const t=$('toast'); t.classList.add('show');
   clearTimeout(toastTimer); toastTimer=setTimeout(()=>t.classList.remove('show'),5000);
 }
@@ -505,10 +715,15 @@ function applyTenantBrand(cfg) {
 async function copyInstallLink() {
   try {
     await navigator.clipboard.writeText(installUrl);
-    showToast('Link copiado', 'Compártelo por WhatsApp con quien instalará la app.');
+    showToast('Link copiado', 'Compártelo por WhatsApp con quien instalará la app.', '🔗');
   } catch {
     prompt('Copia este link para instalar:', installUrl);
   }
+}
+
+function hideInstallGuide() {
+  $('installGuide')?.classList.add('hidden');
+  try { localStorage.setItem('cbp_notify_guide_hidden', '1'); } catch {}
 }
 
 // ── SESIONES ACTIVAS ──────────────────────────────────────────────────────
@@ -569,12 +784,21 @@ function renderSessions() {
 // Actualizar timestamps de sesiones cada 30s
 setInterval(renderSessions, 30000);
 
-// ── PEDIDOS ───────────────────────────────────────────────────────────────
+// ── ACTIVIDAD ─────────────────────────────────────────────────────────────
 function hhmm(ts) { return new Date(ts).toLocaleTimeString('es-MX',{hour:'2-digit',minute:'2-digit'}); }
+function branchName(ev) {
+  if (ev.branchName) return ev.branchName;
+  const found = BRANCHES.find(b => Number(b.id) === Number(ev.branchId));
+  return found?.name || '';
+}
 
-function renderOrder(order, isNew) {
-  $('emptyFeed')?.remove();
+function matchesFilters(ev) {
+  if (branchFilter !== 'all' && String(Number(ev.branchId) || 0) !== String(branchFilter)) return false;
+  if (typeFilter !== 'all' && KINDS[ev.kind]?.group !== typeFilter) return false;
+  return true;
+}
 
+function orderBubbleHtml(order, isNew) {
   let itemsHtml='';
   if(Array.isArray(order.cart)&&order.cart.length) {
     itemsHtml=order.cart.map(i=>`<li>${esc(i.qty||1)}x ${esc(i.name||'')}</li>`).join('');
@@ -582,21 +806,20 @@ function renderOrder(order, isNew) {
     const raw=(order.items||'').split(',').map(s=>s.trim()).filter(Boolean);
     itemsHtml=raw.map(s=>`<li>${esc(s)}</li>`).join('')||'<li>—</li>';
   }
-
   const isAddressDelivery=order.receivingModeBehavior==='delivery'||order.delivery==='domicilio';
   const receivingLabel=order.receivingModeLabel||(isAddressDelivery?'Domicilio':order.delivery==='comer_sucursal'?'Comer en sucursal':'Recoger');
   const tag=isAddressDelivery
     ?`<span class="bub-tag tag-dom">🚚 ${esc(receivingLabel)}</span>`
     :`<span class="bub-tag tag-rec">🏪 ${esc(receivingLabel)}</span>`;
-
+  const branch = branchName(order);
   const waBtn=order.whatsappLink
-    ?`<a class="btn-sm btn-wa" href="${esc(order.whatsappLink)}" target="_blank">💬 WhatsApp</a>`:'';
-
-  const w=document.createElement('div');
-  w.className='order-bubble'; w.id=`b-${order.id}`;
-  w.innerHTML=`
+    ?`<a class="btn-sm btn-wa" href="${esc(order.whatsappLink)}" target="_blank" rel="noopener">💬 WhatsApp</a>`:'';
+  const pay = order.paymentMethod ? (METHOD_LABELS[String(order.paymentMethod).toLowerCase()] || order.paymentMethod) : '';
+  return `
     <div class="bub-meta">
-      <span class="bub-num">Pedido #${order.id}</span>${tag}
+      <span class="bub-num">Pedido #${esc(order.id)}</span>${tag}
+      ${branch?`<span class="bub-tag tag-branch">${esc(branch)}</span>`:''}
+      ${order.cancelled?'<span class="cancel-tag">Cancelado</span>':''}
       <span class="bub-time">${hhmm(order.ts||Date.now())}</span>
     </div>
     <div class="bub-body${isNew?' glow':''}">
@@ -604,26 +827,220 @@ function renderOrder(order, isNew) {
       <ul class="items-ul">${itemsHtml}</ul>
       ${order.notes?`<div class="note-p">📝 ${esc(order.notes)}</div>`:''}
       <div class="bub-foot">
-        <span class="total-lbl">${esc(order.totalLabel||('$'+Number(order.total||0).toLocaleString('es-MX')))}</span>
-        ${order.paymentMethod?`<span class="pay-t">${esc(order.paymentMethod)}</span>`:''}
+        <span class="total-lbl">${esc(order.totalLabel||money(order.total))}</span>
+        ${pay?`<span class="pay-t">${esc(pay)}</span>`:''}
         <div class="act-row">
           ${waBtn}
-          <button class="btn-sm btn-ok" onclick="dismiss(${order.id})">✓ OK</button>
+          <button class="btn-sm btn-ok" type="button" data-dismiss="${esc(order.key)}">✓ OK</button>
         </div>
       </div>
     </div>`;
-
-  const feed=$('feed');
-  feed.appendChild(w);
-  feed.scrollTop=feed.scrollHeight;
-  if(isNew) setTimeout(()=>w.querySelector('.bub-body')?.classList.remove('glow'),10000);
 }
 
-function dismiss(id) {
-  const el=$(`b-${id}`);
-  if(!el) return;
-  el.style.cssText+='opacity:0;transform:scale(.92);transition:all .2s';
-  setTimeout(()=>{ el.remove(); statNew=Math.max(0,statNew-1); refreshStats(); },200);
+function activityHtml(ev, isNew) {
+  const meta = KINDS[ev.kind] || KINDS.pos_sale;
+  const branch = branchName(ev);
+  const pin = ev.authorizedBy ? '<span class="pin-tag">con NIP</span>' : '';
+  let title = '', amount = ev.totalLabel || money(ev.total), pay = '', lines = [];
+  if (ev.kind === 'pos_sale') {
+    title = `${meta.icon} Venta · Ticket #${esc(ev.orderId)}`;
+    pay = ev.paymentLabel;
+    if (ev.channelLabel || ev.user) lines.push(`${esc(ev.channelLabel||'')}${ev.channelLabel&&ev.user?' · ':''}${ev.user?`Cajero <b>${esc(ev.user)}</b>`:''}`);
+    if (ev.items) lines.push({ html: esc(ev.items), muted: true });
+  } else if (ev.kind === 'pos_payment_change') {
+    title = `${meta.icon} Cambio de pago · Venta #${esc(ev.orderId)}`;
+    pay = `${ev.previousPaymentLabel||'—'} → ${ev.paymentLabel||'—'}`;
+    lines.push(`Por <b>${esc(ev.user||'—')}</b> ${pin}`);
+  } else if (ev.kind === 'pos_cancel') {
+    title = `${meta.icon} Venta cancelada · Ticket #${esc(ev.orderId)}`;
+    if (ev.paymentLabel) lines.push(`Pago: ${esc(ev.paymentLabel)}`);
+    lines.push(`Motivo: <b>${esc(ev.reason||'sin motivo')}</b>`);
+    lines.push(`Por <b>${esc(ev.user||'—')}</b> ${pin}`);
+  } else {
+    title = `${meta.icon} Reimpresión · ${esc(ev.documentLabel||('Ticket #'+(ev.orderId||'')))} · copia ${esc(ev.copy||1)}`;
+    lines.push(`Por <b>${esc(ev.user||'—')}</b> ${pin}`);
+    if (ev.reason) lines.push(`Motivo: ${esc(ev.reason)}`);
+  }
+  return `
+    <div class="act-top">
+      <span class="act-kind">${title}</span>
+      ${branch?`<span class="bub-tag tag-branch">${esc(branch)}</span>`:''}
+      ${ev.cancelled?'<span class="cancel-tag">Cancelada</span>':''}
+      ${ev.credit?'<span class="pin-tag">Crédito</span>':''}
+      <span class="act-time">${hhmm(ev.ts||Date.now())}</span>
+    </div>
+    <div class="act-mid">
+      <span class="act-amt">${esc(amount)}</span>
+      ${pay?`<span class="act-pay">${esc(pay)}</span>`:''}
+    </div>
+    ${lines.map(l => typeof l === 'string' ? `<div class="act-line">${l}</div>` : `<div class="act-line${l.muted ? ' muted' : ''}">${l.html}</div>`).join('')}`;
+}
+
+function eventNode(ev) {
+  const isNew = UNREAD.has(ev.key);
+  const w = document.createElement('div');
+  w.dataset.key = ev.key;
+  if (ev.kind === 'new_order') {
+    w.className = 'order-bubble';
+    w.innerHTML = orderBubbleHtml(ev, isNew);
+  } else {
+    w.className = `act k-${ev.kind}${ev.cancelled ? ' cancelled' : ''}${isNew ? ' glow' : ''}`;
+    w.innerHTML = activityHtml(ev, isNew);
+  }
+  return w;
+}
+
+function emptyText() {
+  if (FEED.size) return 'Nada con este filtro todavía.';
+  return OWNER
+    ? 'Aquí aparecerán al instante los pedidos del chatbot<br>y las ventas, cambios de pago, cancelaciones y reimpresiones de tus cajas.'
+    : 'Aquí aparecerán los pedidos al instante,<br>como mensajes de texto.';
+}
+
+function renderFeed(stickToBottom = false) {
+  const feed = $('feed');
+  const nearBottom = stickToBottom || feed.scrollHeight - feed.scrollTop - feed.clientHeight < 120;
+  const list = [...FEED.values()].filter(matchesFilters);
+  feed.innerHTML = '';
+  if (!list.length) {
+    feed.innerHTML = `<div class="empty-feed" id="emptyFeed"><div class="ico">🧾</div><p id="emptyText">${emptyText()}</p></div>`;
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  list.forEach(ev => frag.appendChild(eventNode(ev)));
+  feed.appendChild(frag);
+  if (nearBottom) feed.scrollTop = feed.scrollHeight;
+}
+
+function trimFeed() {
+  while (FEED.size > FEED_MAX) {
+    const first = FEED.keys().next().value;
+    FEED.delete(first); UNREAD.delete(first);
+  }
+}
+
+function sortedFeed(entries) {
+  return new Map(entries.sort((a, b) => String(a[1].ts||'').localeCompare(String(b[1].ts||''))));
+}
+
+// Un aviso nuevo: se agrega una sola vez (aunque llegue en vivo y también en el historial).
+function addEvent(ev, live) {
+  if (!ev?.key || FEED.has(ev.key)) return false;
+  if (ev.kind === 'pos_cancel' && ev.orderId) {
+    const sale = FEED.get(`sale:${ev.orderId}`);
+    if (sale) sale.cancelled = true;
+  }
+  FEED.set(ev.key, ev);
+  if (live) UNREAD.add(ev.key);
+  trimFeed();
+  renderFeed(live);
+  if (live) {
+    statNew++;
+    if (!muted.has(ev.kind)) {
+      (KIND_SOUNDS[ev.kind] || chime)();
+      const meta = KINDS[ev.kind] || {};
+      if (ev.kind === 'new_order') {
+        showToast(`🛒 Pedido #${ev.id} — ${ev.totalLabel||''}`, (ev.customerName||'Cliente')+(ev.items?' · '+String(ev.items).split(',')[0]+'…':''), '🛒');
+      } else {
+        showToast(ev.title || meta.label || 'Actividad', ev.body || '', meta.icon || '🔔');
+      }
+      navigator.vibrate?.(ev.kind === 'pos_sale' ? [80] : [150,80,150]);
+    }
+    if (OWNER) scheduleSummaryRefresh();
+    else if (ev.kind === 'new_order') { statTot++; statAmt += Number(ev.total||0); }
+  }
+  refreshStats();
+  return true;
+}
+
+$('feed').addEventListener('click', (e) => {
+  const dismissBtn = e.target.closest('[data-dismiss]');
+  if (dismissBtn) {
+    const key = dismissBtn.dataset.dismiss;
+    const el = dismissBtn.closest('[data-key]');
+    UNREAD.delete(key);
+    statNew = Math.max(0, statNew - 1);
+    if (el) {
+      el.style.cssText += 'opacity:0;transform:scale(.92);transition:all .2s';
+      setTimeout(() => { FEED.delete(key); renderFeed(); refreshStats(); }, 200);
+    }
+    return;
+  }
+  const card = e.target.closest('.act');
+  if (card && UNREAD.delete(card.dataset.key)) {
+    card.classList.remove('glow');
+    statNew = Math.max(0, statNew - 1);
+    refreshStats();
+  }
+});
+
+function normalizeChatbotOrder(order) {
+  return {
+    ...order,
+    kind: 'new_order',
+    key: `order:${order.id}`,
+    branchId: order.branchId || null,
+    ts: order.ts || new Date().toISOString(),
+  };
+}
+
+async function loadActivity() {
+  try {
+    const res = await fetch('/api/notifications/activity', { cache: 'no-store' });
+    if (!res.ok) throw new Error('activity');
+    const data = await res.json();
+    OWNER = Boolean(data.owner);
+    document.body.classList.toggle('is-owner', OWNER);
+    CURRENCY = data.currency || 'MXN';
+    BRANCHES = Array.isArray(data.branches) ? data.branches : [];
+    SUMMARY = Array.isArray(data.summary) ? data.summary : null;
+    // El historial manda; lo que llegó en vivo mientras cargaba se conserva sin duplicarse.
+    const merged = new Map((data.events || []).map(ev => [ev.key, ev]));
+    for (const [key, ev] of FEED) if (!merged.has(key)) merged.set(key, ev);
+    for (const ev of merged.values()) {
+      if (ev.kind === 'pos_cancel' && ev.orderId && merged.has(`sale:${ev.orderId}`)) merged.get(`sale:${ev.orderId}`).cancelled = true;
+    }
+    FEED.clear();
+    for (const [key, ev] of sortedFeed([...merged.entries()])) FEED.set(key, ev);
+    trimFeed();
+    $('feedTitle').textContent = OWNER ? '📋 Actividad de hoy' : '🛒 Pedidos recibidos hoy';
+    if (!OWNER) {
+      const orders = [...FEED.values()].filter(ev => ev.kind === 'new_order');
+      statTot = orders.length;
+      statAmt = orders.filter(ev => !ev.cancelled).reduce((s, ev) => s + Number(ev.total||0), 0);
+    }
+    renderBranchStrip();
+    renderFeed(true);
+    refreshStats();
+    return true;
+  } catch {
+    // Sin historial (sesión sin permiso o servidor anterior): stats como antes.
+    try {
+      const orders=await fetch('/api/orders?todayOnly=1').then(r=>r.ok?r.json():[]);
+      if(Array.isArray(orders)) {
+        statTot=orders.length;
+        statAmt=orders.reduce((s,o)=>s+Number(o.total||0),0);
+        refreshStats();
+      }
+    } catch{}
+    return false;
+  }
+}
+
+function scheduleSummaryRefresh() {
+  clearTimeout(summaryTimer);
+  summaryTimer = setTimeout(async () => {
+    try {
+      const res = await fetch('/api/notifications/activity?summary=1', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.summary)) {
+        SUMMARY = data.summary;
+        renderBranchStrip();
+        refreshStats();
+      }
+    } catch {}
+  }, 4000);
 }
 
 // ── SOCKET.IO ─────────────────────────────────────────────────────────────
@@ -631,7 +1048,13 @@ function connectSocket() {
   // No pasamos token explícito: el browser envía la cookie httpOnly
   // automáticamente en la cabecera del WebSocket upgrade.
   const socket=io({reconnectionDelay:2000});
-  socket.on('connect',      ()=>setStatus('on'));
+  let connectedOnce = false;
+  socket.on('connect', ()=>{
+    setStatus('on');
+    // Al reconectar se recarga lo del día para no perder lo que pasó sin conexión.
+    if (connectedOnce) loadActivity();
+    connectedOnce = true;
+  });
   socket.on('disconnect',   ()=>setStatus('off'));
   socket.on('connect_error',()=>setStatus('off'));
 
@@ -651,21 +1074,59 @@ function connectSocket() {
     renderSessions();
   });
 
-  // Pedido completado
+  // Pedido completado (chatbot). El cobro de autoservicio le llega al dueño como venta de caja.
   socket.on('new_order', order=>{
-    order.ts=Date.now();
-    // Limpiar sesión activa (el cliente terminó)
-    for(const [id] of sessions) {
-      // No tenemos el sessionId exacto aquí, pero el customerName puede coincidir
-    }
-    renderOrder(order, true);
-    chime();
-    showToast(`🛒 Pedido #${order.id} — ${order.totalLabel||''}`,
-              (order.customerName||'Cliente')+(order.items?' · '+order.items.split(',')[0]+'…':''));
-    statNew++; statTot++; statAmt+=Number(order.total||0);
-    refreshStats();
-    navigator.vibrate?.([150,80,150]);
+    if (OWNER && order?.selfService) return;
+    addEvent(normalizeChatbotOrder(order), true);
   });
+
+  // Actividad de caja (sólo llega a sesiones del dueño)
+  socket.on('pos_activity', activity=>{
+    addEvent(activity, true);
+  });
+  return socket;
+}
+
+// ── PREFERENCIAS POR DISPOSITIVO ──────────────────────────────────────────
+function renderPrefs() {
+  $('prefsList').innerHTML = Object.entries(KINDS)
+    .filter(([, meta]) => OWNER || !meta.owner)
+    .map(([kind, meta]) => `<label class="pref-row">
+      <span>${meta.icon} ${esc(meta.label)}<small>${esc(meta.hint)}</small></span>
+      <input type="checkbox" data-kind="${kind}" ${muted.has(kind) ? '' : 'checked'}>
+    </label>`).join('');
+}
+function openPrefs() { renderPrefs(); $('prefsSheet').classList.add('show'); }
+function closePrefs() { $('prefsSheet').classList.remove('show'); }
+function applyMuted(list) {
+  muted = new Set((list || []).filter(k => KINDS[k]));
+  try { localStorage.setItem('cbp_notify_muted', JSON.stringify([...muted])); } catch {}
+}
+async function savePrefs() {
+  const next = [...document.querySelectorAll('#prefsList input[data-kind]')].filter(i => !i.checked).map(i => i.dataset.kind);
+  // Los tipos que esta sesión no ve conservan su valor anterior.
+  for (const kind of muted) if (!document.querySelector(`#prefsList input[data-kind="${kind}"]`)) next.push(kind);
+  const btn = $('prefsSave');
+  btn.disabled = true;
+  try {
+    if (pushEndpoint) {
+      const res = await fetch('/api/notifications/preferences', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ endpoint: pushEndpoint, muted: next }),
+      });
+      const data = await res.json().catch(()=>({}));
+      if (!res.ok) throw new Error(data.error || 'No se pudo guardar');
+      applyMuted(data.muted || next);
+    } else {
+      applyMuted(next);
+    }
+    closePrefs();
+    showToast('Avisos guardados', pushEndpoint ? 'Este dispositivo sólo recibirá lo que dejaste encendido.' : 'Activa las notificaciones para recibirlos con la app cerrada.', '⚙️');
+  } catch (e) {
+    alert('Error: ' + e.message);
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 // ── WEB PUSH ──────────────────────────────────────────────────────────────
@@ -682,7 +1143,19 @@ async function registerPushSubscription(sub) {
     body:JSON.stringify({endpoint:j.endpoint, keys:j.keys})
   });
   if (!res.ok) throw new Error('No se pudo registrar el dispositivo en el servidor');
-  return res.json().catch(()=>({ok:true}));
+  const data = await res.json().catch(()=>({ok:true}));
+  pushEndpoint = j.endpoint;
+  // Lo que el servidor guarda para este dispositivo manda (es lo que filtra los push).
+  if (Array.isArray(data.muted)) {
+    const local = [...muted];
+    if (!data.muted.length && local.length) {
+      // Dispositivo recién registrado: sube lo que ya se había elegido aquí.
+      fetch('/api/notifications/preferences', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ endpoint: j.endpoint, muted: local }) }).catch(()=>{});
+    } else {
+      applyMuted(data.muted);
+    }
+  }
+  return data;
 }
 
 async function subscribePush() {
@@ -712,10 +1185,10 @@ async function testPush() {
     const data = await res.json().catch(()=>({}));
     if (!res.ok) throw new Error(data.error || 'No se pudo enviar la prueba');
     if (!Number(data.sent || 0)) {
-      showToast('Sin dispositivos registrados', 'Activa notificaciones otra vez en este dispositivo.');
+      showToast('Sin dispositivos registrados', 'Activa notificaciones otra vez en este dispositivo.', '⚠️');
       return;
     }
-    showToast('Push enviado', 'Cierra la app o bloquea el celular para probar el aviso del sistema.');
+    showToast('Push enviado', 'Cierra la app o bloquea el celular para probar el aviso del sistema.', '📲');
   } catch(e) {
     alert('Error: '+e.message);
   }
@@ -725,7 +1198,9 @@ async function testPush() {
 const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent) && !/crios|fxios/i.test(navigator.userAgent);
 const isStandalone = ('standalone' in navigator && navigator.standalone) || window.matchMedia('(display-mode: standalone)').matches;
 
-if (isStandalone) $('installGuide')?.classList.add('hidden');
+let guideHidden = false;
+try { guideHidden = localStorage.getItem('cbp_notify_guide_hidden') === '1'; } catch {}
+if (isStandalone || guideHidden) $('installGuide')?.classList.add('hidden');
 
 if (isIos && !isStandalone) {
   $('iosBanner').classList.remove('hidden');
@@ -751,19 +1226,28 @@ window.addEventListener('appinstalled',()=>{
 // ── SERVICE WORKER ─────────────────────────────────────────────────────────
 if('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(()=>{});
 
-// ── PEDIDO DE PRUEBA ──────────────────────────────────────────────────────
+// ── AVISO DE PRUEBA (sólo en esta pantalla, no se guarda) ─────────────────
 function injectTest() {
   const id=Math.floor(Math.random()*9000+1000);
-  renderOrder({
+  const branch = BRANCHES[Math.floor(Math.random()*Math.max(1, BRANCHES.length))] || null;
+  if (OWNER) {
+    const total = 285;
+    addEvent({
+      kind:'pos_sale', key:`test:${id}`, orderId:id, total, totalLabel: money(total),
+      branchId: branch?.id || null, branchName: branch?.name || 'Sucursal de prueba',
+      paymentLabel:'Tarjeta · Débito', channelLabel:'Mostrador', user:'prueba', items:'2x Taco al pastor, 1x Agua de Jamaica',
+      title:`💵 Venta ${money(total)} · ${branch?.name || 'Sucursal de prueba'}`, body:'Aviso de prueba: no es una venta real.',
+      ts:new Date().toISOString(),
+    }, true);
+    return;
+  }
+  addEvent(normalizeChatbotOrder({
     id, total:285, totalLabel:'$285',
     delivery:Math.random()>.5?'domicilio':'recoger',
     customerName:'Prueba García',
     items:'2x Taco al pastor, 1x Agua de Jamaica',
-    paymentMethod:'efectivo', ts:Date.now()
-  }, true);
-  chime();
-  statNew++; statTot++; statAmt+=285; refreshStats();
-  navigator.vibrate?.([150,80,150]);
+    paymentMethod:'efectivo',
+  }), true);
 }
 
 // ── UTILS ─────────────────────────────────────────────────────────────────
@@ -809,17 +1293,12 @@ async function init() {
 
   // Nombre del negocio (ya tenemos cfg del check de sesión)
   if (cfg?.business_name) $('bizName').textContent = cfg.business_name;
+  if (cfg?.currency) CURRENCY = cfg.currency;
   applyTenantBrand(cfg);
 
-  // Stats iniciales del día
-  try {
-    const orders=await fetch('/api/orders?todayOnly=1').then(r=>r.ok?r.json():[]);
-    if(Array.isArray(orders)) {
-      statTot=orders.length;
-      statAmt=orders.reduce((s,o)=>s+Number(o.total||0),0);
-      refreshStats();
-    }
-  } catch{}
+  // El socket se conecta primero: lo que llegue mientras carga el historial no se pierde.
+  connectSocket();
+  await loadActivity();
 
   // ¿Push ya activo? — verificar tanto subscription real como localStorage
   if('serviceWorker' in navigator && 'PushManager' in window) {
@@ -843,8 +1322,6 @@ async function init() {
     $('pushBtn').textContent='⚠ Notifs requieren iOS 16.4+';
     $('pushBtn').classList.add('active'); $('pushBtn').onclick=null;
   }
-
-  connectSocket();
 }
 
 init();
