@@ -890,6 +890,114 @@ function moneySubmitErrorMessage(error, fallback, what = 'el gasto') {
   return error?.message || fallback;
 }
 
+/* ===== Adelantos de nómina vigilados =====
+   El dueño los configura en Reloj checador → Configurar. Cuando el servidor responde con `advance` el cajero ve:
+   - alerta: los adelantos acumulados de ese empleado en el periodo, y confirma;
+   - bloqueo: debe pedir autorización; el administrador la aprueba en el reloj checador y le dicta una clave.
+   La caja nunca recibe el sueldo ni el porcentaje, sólo los acumulados. */
+let ADVANCE_FLOW = null;
+const ADVANCE_POLL_MS = 4000;
+
+function advanceAuthUsable(flow) {
+  return Boolean(flow?.authId) && ['pending', 'approved'].includes(flow.authStatus || 'pending');
+}
+
+function renderPayrollAdvanceModal() {
+  const flow = ADVANCE_FLOW;
+  if (!flow) return;
+  const info = flow.advance;
+  const isAlert = info.status === 'alert';
+  const usable = advanceAuthUsable(flow);
+  $('#posAdvanceIcon').className = `pos-advance-icon ${isAlert ? 'is-alert' : 'is-locked'}`;
+  $('#posAdvanceIcon').innerHTML = `<i class="ph-bold ${isAlert ? 'ph-warning' : 'ph-lock-key'}"></i>`;
+  $('#posAdvanceTitle').textContent = isAlert ? 'Revisa este adelanto' : 'Se necesita autorización';
+  $('#posAdvanceText').textContent = isAlert
+    ? `Con este adelanto, los adelantos de ${info.employeeName} en ${info.periodName} suman ${fmtMoney(info.total)}. Avísale al administrador.`
+    : `Este adelanto de ${info.employeeName} necesita la autorización del administrador. Pídela aquí: él la ve en el reloj checador y te dicta una clave.`;
+  const before = info.count ? `${info.count} adelanto${info.count === 1 ? '' : 's'}` : 'Ninguno';
+  $('#posAdvanceFigures').innerHTML = `<div><span>Adelantos anteriores en ${esc(info.periodName)} (${before})</span><b>${fmtMoney(info.accumulated)}</b></div>
+    <div><span>Este adelanto</span><b>${fmtMoney(info.amount)}</b></div>
+    <div class="is-total"><span>Total con este adelanto</span><b>${fmtMoney(info.total)}</b></div>`;
+  const waits = {
+    pending: `Solicitud #${flow.authId} enviada. El administrador la ve en Reloj checador; cuando la autorice te dictará una clave de 6 dígitos.`,
+    approved: 'Autorizada. Pídele al administrador la clave de 6 dígitos y escríbela aquí.',
+    rejected: 'El administrador rechazó esta solicitud.',
+    expired: 'La solicitud venció. Pide una nueva autorización.',
+    used: 'Esa clave ya se usó. Pide una nueva autorización.',
+    replaced: 'Hiciste una solicitud más reciente para este empleado.',
+  };
+  const showAuth = !isAlert && Boolean(flow.authId);
+  $('#posAdvanceAuthBox').hidden = !showAuth;
+  $('#posAdvanceCodeField').hidden = !usable;
+  $('#posAdvanceWait').className = `pos-advance-wait is-${flow.authStatus || 'pending'}`;
+  $('#posAdvanceWait').textContent = waits[flow.authStatus || 'pending'] || waits.pending;
+  $('#posAdvanceConfirm').innerHTML = isAlert ? '<i class="ph-bold ph-check"></i> Registrar adelanto'
+    : usable ? '<i class="ph-bold ph-key"></i> Registrar con clave'
+      : flow.authId ? '<i class="ph-bold ph-paper-plane-tilt"></i> Pedir nueva autorización'
+        : '<i class="ph-bold ph-paper-plane-tilt"></i> Pedir autorización';
+}
+
+async function pollPayrollAdvanceRequest() {
+  const flow = ADVANCE_FLOW;
+  if (!flow?.authId || !advanceAuthUsable(flow)) return;
+  try {
+    const data = await api(`/api/pos/payroll-advance/request/${flow.authId}`);
+    if (ADVANCE_FLOW !== flow) return;
+    if (data.status !== flow.authStatus) {
+      flow.authStatus = data.status;
+      renderPayrollAdvanceModal();
+      if (data.status === 'approved') $('#posAdvanceCode')?.focus();
+    }
+  } catch { /* se reintenta en el siguiente ciclo */ }
+}
+
+function startPayrollAdvancePolling() {
+  const flow = ADVANCE_FLOW;
+  if (!flow) return;
+  clearInterval(flow.timer);
+  flow.timer = setInterval(pollPayrollAdvanceRequest, ADVANCE_POLL_MS);
+  pollPayrollAdvanceRequest();
+}
+
+function finishPayrollAdvance(decision) {
+  const flow = ADVANCE_FLOW;
+  if (!flow) return;
+  clearInterval(flow.timer);
+  ADVANCE_FLOW = null;
+  closeModal('posAdvanceModal');
+  flow.resolve(decision);
+}
+
+/** Muestra la alerta o el bloqueo. Resuelve con lo que hay que reenviar al servidor, o null si la caja cancela. */
+function askPayrollAdvance(advance, ctx) {
+  return new Promise((resolve) => {
+    if (ADVANCE_FLOW) { clearInterval(ADVANCE_FLOW.timer); ADVANCE_FLOW.resolve(null); }
+    ADVANCE_FLOW = { advance, ctx, resolve, authId: ctx.authId || null, authStatus: ctx.authId ? 'pending' : '', timer: null };
+    $('#posAdvanceCode').value = '';
+    renderPayrollAdvanceModal();
+    openModal('posAdvanceModal');
+    if (ADVANCE_FLOW.authId) startPayrollAdvancePolling();
+  });
+}
+
+/** Envía y, si el servidor pide revisar o autorizar un adelanto, pregunta y reintenta. `attempt(extra)` hace el envío. */
+async function sendWithAdvanceFlow(ctx, attempt) {
+  let extra = {};
+  for (let round = 0; round < 8; round += 1) {
+    try {
+      return await attempt(extra);
+    } catch (error) {
+      const advance = error?.data?.advance;
+      if (!advance) throw error;
+      if (advance.authError) toast(error.message, true);
+      const decision = await askPayrollAdvance(advance, { ...ctx, authId: extra.advanceAuthId || null });
+      if (!decision) return null; // la caja canceló: no se guardó nada
+      extra = decision;
+    }
+  }
+  throw new Error('No se pudo completar la autorización del adelanto. Intenta de nuevo.');
+}
+
 /* ===== Confirmación elegante (reemplaza confirm()) ===== */
 function askConfirm(title, msg, options = {}) {
   return new Promise((resolve) => {
@@ -963,6 +1071,38 @@ function askCancelReason(orderId, initialValue = '') {
     };
   });
 }
+
+/* Adelantos vigilados: enlaces del modal de la caja (las funciones viven arriba, junto al candado de envíos) */
+$('#posAdvanceCancel')?.addEventListener('click', () => finishPayrollAdvance(null));
+$('#posAdvanceModal')?.addEventListener('click', (event) => { if (event.target === event.currentTarget) finishPayrollAdvance(null); });
+$('#posAdvanceCode')?.addEventListener('input', (event) => { event.target.value = event.target.value.replace(/\D/g, '').slice(0, 6); });
+$('#posAdvanceCode')?.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); $('#posAdvanceConfirm').click(); } });
+$('#posAdvanceConfirm')?.addEventListener('click', async (event) => {
+  const flow = ADVANCE_FLOW;
+  if (!flow) return;
+  if (flow.advance.status === 'alert') { finishPayrollAdvance({ advanceAck: true }); return; }
+  if (advanceAuthUsable(flow)) {
+    const code = $('#posAdvanceCode').value.replace(/\D/g, '');
+    if (code.length !== 6) { toast('Escribe la clave de 6 dígitos que te dictó el administrador', true); return; }
+    finishPayrollAdvance({ advanceAuthId: flow.authId, advanceAuthCode: code });
+    return;
+  }
+  try {
+    const done = await runPosActionOnce('advance-request', [event.currentTarget], () => api('/api/pos/payroll-advance/request', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ employeeId: flow.ctx.employeeId, amount: flow.ctx.amount, date: flow.ctx.date || undefined }),
+    }));
+    if (!done || ADVANCE_FLOW !== flow) return;
+    flow.authId = done.id;
+    flow.authStatus = 'pending';
+    $('#posAdvanceCode').value = '';
+    renderPayrollAdvanceModal();
+    startPayrollAdvancePolling();
+    toast('Solicitud enviada al administrador');
+  } catch (error) {
+    toast(error.message || 'No se pudo pedir la autorización', true);
+  }
+});
 
 /* ===== Navegación ===== */
 const ONBOARDING_STEPS = [
@@ -3236,16 +3376,17 @@ function renderBancosAccounts() {
   const host = $('#bancosAccountsList');
   if (!host) return;
   if (!BANCOS_ACCOUNTS.rows.length) {
-    host.innerHTML = emptyHTML('ph-bank', 'Bancos todavía no manda gastos', 'Cuando llegue el primer gasto de una cuenta aparecerá aquí para que decidas si cuenta.');
+    host.innerHTML = emptyHTML('ph-bank', 'Bancos todavía no manda sus cuentas', 'Aparecen aquí en la siguiente sincronización de Bancos (corre cada hora, de 11 am a 10 pm) o al pulsar «Sincronizar ahora» en Bancos.');
     return;
   }
   host.innerHTML = BANCOS_ACCOUNTS.rows.map((account, index) => {
+    const kind = account.typeLabel ? `${esc(account.typeLabel)} · ` : '';
     const meta = account.count
-      ? `${account.count} gasto${account.count === 1 ? '' : 's'} · ${fmtMoney(account.amount)}${account.lastDate ? ` · último ${esc(sbrDateLabel(account.lastDate))}` : ''}`
-      : 'Sin gastos en lo que manda Bancos ahora';
+      ? `${kind}${account.count} gasto${account.count === 1 ? '' : 's'} · ${fmtMoney(account.amount)}${account.lastDate ? ` · último ${esc(sbrDateLabel(account.lastDate))}` : ''}`
+      : `${kind}Sin gastos en lo que manda Bancos ahora`;
     return `<div class="toggle-row bancos-account-row ${account.counts ? '' : 'is-off'}">
       <div class="t-info"><i class="ph-bold ${account.name ? 'ph-bank' : 'ph-globe-hemisphere-west'}"></i><div>
-        <b>${esc(account.label)}${account.decided ? '' : ' <small class="bancos-account-new">Nueva</small>'}</b>
+        <b>${esc(account.label)}${account.active === false ? ' <small class="bancos-account-new">Desactivada en Bancos</small>' : account.decided ? '' : ' <small class="bancos-account-new">Nueva</small>'}</b>
         <span>${meta}</span>
         <span class="bancos-account-state">${account.counts ? 'Sus gastos restan de la utilidad' : 'Sus gastos no restan aquí'}</span>
       </div></div>
@@ -4726,17 +4867,21 @@ $('#costingExpenseForm')?.addEventListener('submit', async (event) => {
     notes: $('#costingExpenseNotes').value,
   };
   let result;
+  const submitButtons = [event.submitter, event.currentTarget.querySelector('[type="submit"]')];
   try {
-    result = await submitMoneyOnce({
-      slot: 'costing-expense',
-      payload,
-      title: 'Procesando gasto…',
-      text: 'Estamos guardando tu gasto. No cierres esta ventana ni vuelvas a presionar el botón.',
-      slowText: 'Está tardando más de lo normal. Espera un poco: aunque la conexión esté lenta, el gasto no se duplicará.',
-      buttons: [event.submitter, event.currentTarget.querySelector('[type="submit"]')],
-      send: ({ requestId, signal }) => api('/api/costs/expenses', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal, body: JSON.stringify({ ...payload, requestId }),
-      }),
+    result = await sendWithAdvanceFlow({ employeeId: payload.employeeId, amount: payload.amount, date: payload.expenseDate }, (extra) => {
+      const body = { ...payload, ...extra };
+      return submitMoneyOnce({
+        slot: 'costing-expense',
+        payload: body,
+        title: 'Procesando gasto…',
+        text: 'Estamos guardando tu gasto. No cierres esta ventana ni vuelvas a presionar el botón.',
+        slowText: 'Está tardando más de lo normal. Espera un poco: aunque la conexión esté lenta, el gasto no se duplicará.',
+        buttons: submitButtons,
+        send: ({ requestId, signal }) => api('/api/costs/expenses', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, signal, body: JSON.stringify({ ...body, requestId }),
+        }),
+      });
     });
   } catch (error) {
     toast(moneySubmitErrorMessage(error, 'No se pudo registrar el gasto'), true);
@@ -11857,17 +12002,21 @@ $('#posMovementFormModal')?.addEventListener('submit', async (e) => {
     employeeId: $('#posMovementEmployeeWrap').hidden ? null : Number($('#posMovementEmployeeModal').value) || null,
   };
   let result;
+  const submitButtons = [e.submitter, e.currentTarget.querySelector('[type="submit"]')];
   try {
-    result = await submitMoneyOnce({
-      slot: 'pos-movement',
-      payload,
-      title: copy.title,
-      text: copy.text,
-      slowText: `Está tardando más de lo normal. Espera un poco: aunque la conexión esté lenta, ${copy.what} no se duplicará.`,
-      buttons: [e.submitter, e.currentTarget.querySelector('[type="submit"]')],
-      send: ({ requestId, signal }) => api('/api/pos/movements', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal, body: JSON.stringify({ ...payload, requestId }),
-      }),
+    result = await sendWithAdvanceFlow({ employeeId: payload.employeeId, amount: payload.amount }, (extra) => {
+      const body = { ...payload, ...extra };
+      return submitMoneyOnce({
+        slot: 'pos-movement',
+        payload: body,
+        title: copy.title,
+        text: copy.text,
+        slowText: `Está tardando más de lo normal. Espera un poco: aunque la conexión esté lenta, ${copy.what} no se duplicará.`,
+        buttons: submitButtons,
+        send: ({ requestId, signal }) => api('/api/pos/movements', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, signal, body: JSON.stringify({ ...body, requestId }),
+        }),
+      });
     });
   } catch (err) {
     toast(moneySubmitErrorMessage(err, 'No se pudo registrar el movimiento', copy.what), true);

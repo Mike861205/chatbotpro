@@ -242,3 +242,45 @@ test('pantalla: quitar/volver a contar gastos de Bancos, ver los que no cuentan 
   assert.match(appJs, /const rows = SBR\.showExcluded \? all : counted;/);
   assert.match(appJs, /En Bancos no se borra ni cambia nada/);
 });
+
+test('catálogo de cuentas de Bancos: se limpia, no se repite y un Bancos viejo (sin catálogo) no borra el que ya hay', () => {
+  const { normalizeAccountCatalog, parseAccountCatalog, accountCatalogJson, accountTypeLabel } = require('../src/utils/externalExpenses');
+  const withCatalog = normalizeBancosSnapshot({
+    from: '2026-12-21',
+    expenses: [row()],
+    accounts: [
+      { name: 'MIKE', type: 'CASH', active: true },
+      { name: '  Diana   Rodriguez ', type: 'BANK', active: true },
+      { name: 'diana rodriguez', type: 'BANK', active: true }, // repetida
+      { name: 'Flor de Sinai', type: 'BANK', active: false },
+      { name: 'Rara', type: 'OTRO' },
+      { name: '   ', type: 'BANK' },
+      null,
+    ],
+  }, new Set([2]));
+  assert.deepEqual(withCatalog.accounts.map((a) => a.name), ['diana rodriguez', 'Flor de Sinai', 'MIKE', 'Rara']);
+  assert.equal(withCatalog.accounts.find((a) => a.name === 'Flor de Sinai').active, false);
+  assert.equal(withCatalog.accounts.find((a) => a.name === 'Rara').type, '', 'un tipo desconocido se guarda vacío');
+  assert.equal(withCatalog.rows.length, 1);
+  // Sin `accounts` → null: no se toca el catálogo guardado.
+  assert.equal(normalizeBancosSnapshot({ from: '2026-12-21', expenses: [] }, new Set()).accounts, null);
+  // Ida y vuelta por la configuración guardada; un valor dañado = sin catálogo.
+  assert.deepEqual(parseAccountCatalog(accountCatalogJson(withCatalog.accounts)), withCatalog.accounts);
+  assert.deepEqual(parseAccountCatalog('no-json'), []);
+  assert.deepEqual(normalizeAccountCatalog([]), []);
+  assert.equal(accountTypeLabel('CASH'), 'Efectivo');
+  assert.equal(accountTypeLabel('BANK'), 'Banco');
+  assert.equal(accountTypeLabel('???'), '');
+});
+
+test('servidor: el catálogo se guarda aunque los gastos no cambien y el modal lista todas las cuentas', () => {
+  // Se guarda fuera del bloque "!unchanged" y sólo si cambió.
+  assert.match(integrationsJs, /catalogJson !== await getSetting\(t, EXTERNAL_SETTINGS\.catalog, ''\)/);
+  assert.match(integrationsJs, /if \(catalogChanged\) await setSetting\(tx, EXTERNAL_SETTINGS\.catalog, catalogJson\)/);
+  // El listado une catálogo + cuentas con gastos + cuentas con regla; una desactivada sólo si tiene gastos o regla.
+  assert.match(salesJs, /getSetting\(req\.tdb, EXTERNAL_SETTINGS\.catalog, ''\)/);
+  assert.match(salesJs, /if \(byKey\.has\(key\) \|\| !account\.active\) continue;/);
+  // El modal muestra el tipo de cuenta y avisa si está desactivada en Bancos.
+  assert.match(appJs, /Desactivada en Bancos/);
+  assert.match(appJs, /account\.typeLabel/);
+});

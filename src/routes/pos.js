@@ -17,7 +17,11 @@ const { ensureBranchStockSchema, initializeBranchStock, applyBranchSaleStock, re
 const { attachStockDeductionsToItems, loadDineInSkipIds } = require('../utils/recipes');
 const { loadLiveCosts } = require('../utils/liveCosts');
 const { DUPLICATE_WINDOW_SECONDS, cleanRequestId, lockSubmission, duplicateMessage } = require('../utils/submissionGuard');
-const { emitNewOrder, emitSelfServiceStatus } = require('../notifications');
+const { emitNewOrder, emitSelfServiceStatus, sendTenantPush } = require('../notifications');
+const {
+  ensureAdvanceAuthSchema, gateAdvance, markAuthorizationMovement, loadPolicy: loadAdvancePolicy, loadClockConfig,
+  advanceStanding, evaluateAdvance, createAuthorizationRequest, visibleStatus: advanceAuthStatus,
+} = require('../utils/advancePolicy');
 const { notifyPosActivity, saleChannelLabel } = require('../utils/posActivity');
 const {
   PLATFORM_PROVIDERS,
@@ -2155,6 +2159,61 @@ router.get('/payroll-employees', async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
+// La caja pide autorización para un adelanto que rebasa el límite que fijó el dueño en el reloj checador.
+// El dueño la ve allá, la aprueba y le dicta una clave de un solo uso. Aquí sólo nace la solicitud.
+router.post('/payroll-advance/request', async (req, res, next) => {
+  try {
+    if (req.user.role === 'owner') return res.status(400).json({ error: 'El administrador no necesita autorización' });
+    const amount = n(req.body?.amount);
+    if (amount <= 0) return res.status(400).json({ error: 'El monto debe ser mayor a cero' });
+    const resolved = await resolveAdvanceEmployee(req.tdb, req.body?.employeeId, { branchId: req.user.role === 'cashier' ? Number(req.user.branchId || 0) : 0 });
+    if (resolved.error || !resolved.employee) return res.status(400).json({ error: resolved.error || 'Selecciona al empleado que recibe el adelanto de nómina' });
+    const policy = await loadAdvancePolicy(req.tdb);
+    if (!policy.enabled) return res.status(409).json({ error: 'Los candados de adelantos no están activos' });
+    const standing = await advanceStanding(req.tdb, {
+      employeeId: resolved.employee.id, timezone: tenantTimeZone(req.tdb), policy, config: await loadClockConfig(req.tdb),
+      date: /^\d{4}-\d{2}-\d{2}$/.test(String(req.body?.date || '')) ? String(req.body.date) : null,
+    });
+    const verdict = evaluateAdvance({ policy, salary: standing.salary, accumulated: standing.accumulated, amount });
+    if (verdict.status !== 'blocked') return res.status(409).json({ error: 'Este adelanto no necesita autorización' });
+    const session = await getOpenSession(req.tdb, userSessionContext(req.user, req));
+    const branchId = Number(session?.branch_id || req.user.branchId || 0) || null;
+    const branch = session?.branch_name ? { name: session.branch_name }
+      : branchId ? await req.tdb.get('SELECT name FROM {s}.branches WHERE id = $1', [branchId]) : null;
+    await ensureAdvanceAuthSchema(req.tdb);
+    const created = await createAuthorizationRequest(req.tdb, {
+      employee: resolved.employee, amount, standing, policy, requestedBy: req.user.username,
+      session: { branch_id: branchId, branch_name: branch?.name || '' },
+    });
+    // Aviso al dueño; si el push falla la solicitud sigue ahí esperando en el reloj checador.
+    sendTenantPush(req.tenant.slug, {
+      title: 'Autoriza un adelanto de nómina',
+      body: `${branch?.name || 'Una caja'}: ${req.user.username} pide $${amount.toFixed(2)} para ${resolved.employee.name}`,
+      slug: req.tenant.slug, event: 'advance_auth', tag: `advance-auth-${created.id}`, url: '/app#checador',
+    }, { ttl: 3600, urgency: 'high', kind: 'advance_auth', audience: 'owners' }).catch(() => {});
+    res.json({ id: Number(created.id), status: 'pending', expiresAt: created.expires_at });
+  } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json({ error: error.message });
+    next(error);
+  }
+});
+
+// Estado de la solicitud (sin la clave): la caja sólo sabe si ya la autorizaron, rechazaron o venció.
+router.get('/payroll-advance/request/:id', async (req, res, next) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ error: 'Solicitud inválida' });
+    await ensureAdvanceAuthSchema(req.tdb);
+    const row = await req.tdb.get(
+      'SELECT id, status, expires_at FROM {s}.payroll_advance_authorizations WHERE id = $1 AND requested_by = $2',
+      [id, req.user.username]
+    );
+    if (!row) return res.status(404).json({ error: 'La solicitud no existe' });
+    res.json({ id: Number(row.id), status: advanceAuthStatus(row), expiresAt: row.expires_at });
+  } catch (error) { next(error); }
+});
+
 router.get('/payment-reconciliation/:method', async (req, res, next) => {
   try {
     const method = String(req.params.method || '').trim();
@@ -2241,6 +2300,7 @@ router.post('/movements', async (req, res, next) => {
     }
     const movementNote = employee ? advanceConcept(employee, note, 240) : note;
     const requestId = cleanRequestId(req.body?.requestId);
+    if (employee && req.body?.advanceAuthId) await ensureAdvanceAuthSchema(req.tdb);
     // Candado por huella + clave de idempotencia: un doble clic o un reintento por red lenta
     // no puede registrar dos veces el mismo gasto, retiro o ingreso (ver utils/submissionGuard).
     const outcome = await req.tdb.tx(async (tx) => {
@@ -2259,10 +2319,19 @@ router.post('/movements', async (req, res, next) => {
         [session.id, req.user.username, kind, amount, movementNote, category?.id || 0, DUPLICATE_WINDOW_SECONDS]
       );
       if (recent) return { blocked: true, age: Number(recent.age) };
+      // Candados de adelantos (reloj checador → Configurar): alerta de acumulado o autorización del administrador.
+      const gate = employee
+        ? await gateAdvance(tx, {
+          user: req.user, employee, amount, timezone: tenantTimeZone(req.tdb), branchId: session.branch_id,
+          ack: req.body?.advanceAck === true, authId: req.body?.advanceAuthId, authCode: req.body?.advanceAuthCode,
+        })
+        : { pass: true };
+      if (gate.stop) return { advanceStop: gate.stop };
       const movement = await tx.get(
         'INSERT INTO {s}.pos_cash_movements (session_id, kind, amount, note, created_by, category_id, category_name, request_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id',
         [session.id, kind, amount, movementNote, req.user.username, category?.id || null, category?.name || '', requestId]
       );
+      if (gate.authorizationId) await markAuthorizationMovement(tx, gate.authorizationId, Number(movement.id), 'pos');
       if (employee) {
         await recordAdvance(tx, {
           employee, amount, timezone: tenantTimeZone(req.tdb), branchId: session.branch_id, branchName: session.branch_name,
@@ -2271,6 +2340,7 @@ router.post('/movements', async (req, res, next) => {
       }
       return { duplicate: false };
     });
+    if (outcome.advanceStop) return res.status(outcome.advanceStop.status).json(outcome.advanceStop.body);
     if (outcome.blocked) {
       const label = kind === 'expense' ? 'este gasto' : kind === 'withdrawal' ? 'este retiro' : 'este ingreso';
       return res.status(409).json({ error: duplicateMessage(label, outcome.age), duplicate: true });

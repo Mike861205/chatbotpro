@@ -14459,3 +14459,19 @@ body.cashier-mode #view-checador .chk-panel:not(#chkPanelAttendance) { display: 
 .audit-detail-banner.expense{border-color:#d97706;color:#92400e;background:#fffbeb}
 @media(max-width:900px){.audit-summary-grid{grid-template-columns:1fr 1fr}.audit-table tbody tr.tone-expense{border-left-color:#d97706}}
 @media(max-width:560px){.audit-summary-grid{grid-template-columns:1fr}}
+
+/* ── Adelantos de nómina vigilados en caja: alerta de acumulado y autorización del administrador ── */
+.pos-advance-head { display:flex; align-items:center; gap:12px; margin-bottom:10px; }
+.pos-advance-head h3 { margin:0; }
+.pos-advance-icon { display:inline-flex; align-items:center; justify-content:center; width:42px; height:42px; border-radius:12px; font-size:22px; flex:none; background:var(--amber-soft); color:var(--amber); }
+.pos-advance-icon.is-locked { background:var(--red-soft); color:var(--red); }
+.pos-advance-text { margin:0 0 12px; color:var(--ink-2); line-height:1.5; }
+.pos-advance-figures { display:grid; gap:6px; padding:12px 14px; margin-bottom:12px; border:1px solid var(--line); border-radius:12px; background:var(--card); }
+.pos-advance-figures > div { display:flex; justify-content:space-between; gap:12px; font-size:13px; color:var(--ink-2); }
+.pos-advance-figures b { color:var(--ink); white-space:nowrap; }
+.pos-advance-figures .is-total { padding-top:8px; border-top:1px dashed var(--line); font-weight:700; color:var(--ink); }
+.pos-advance-figures .is-total b { font-size:16px; }
+.pos-advance-wait { margin-bottom:10px; padding:10px 12px; border-radius:10px; font-size:13px; line-height:1.45; background:var(--blue-soft); color:var(--blue); }
+.pos-advance-wait.is-approved { background:var(--green-soft); color:var(--green); font-weight:700; }
+.pos-advance-wait.is-rejected, .pos-advance-wait.is-expired, .pos-advance-wait.is-used, .pos-advance-wait.is-replaced { background:var(--red-soft); color:var(--red); }
+#posAdvanceCode { font-size:24px; letter-spacing:.35em; text-align:center; font-weight:800; }

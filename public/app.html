@@ -11,9 +11,9 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/fill/style.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/duotone/style.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="/static/css/styles.css?v=20261221-sbr4-xeaccounts-auditexp1-dinein" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261221-sbr4-xeaccounts-auditexp1-dinein-advguard1" />
   <link rel="stylesheet" href="/static/css/sar.css?v=20260929-tabs-1" />
-  <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261220-cashier-progress" />
+  <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261221-advguard1" />
   <link rel="stylesheet" href="/static/css/cash-semaphore.css?v=20261217-semaforo1" />
   <link rel="stylesheet" href="/static/css/hourly-sales.css?v=20261218-ventas-hora1" />
   <link rel="stylesheet" href="/static/css/channel-mix.css?v=20261218-canales1" />
@@ -1853,6 +1853,12 @@
 
         <div id="chkTrackingNotice" class="chk-measurement-note" role="status" data-owner-only hidden></div>
 
+        <div id="chkAdvAuthBanner" class="chk-adv-banner" role="status" data-owner-only hidden>
+          <span class="chk-adv-banner-icon" aria-hidden="true"><i class="ph-bold ph-hand-coins"></i></span>
+          <div><b id="chkAdvAuthBannerTitle">Solicitud de adelanto por autorizar</b><span>Una caja quiere dar un adelanto de nómina que rebasa el límite. Autorízalo y dicta la clave a la caja.</span></div>
+          <button type="button" class="btn btn-primary btn-sm" id="chkAdvAuthOpenBtn"><i class="ph-bold ph-key"></i> Ver solicitudes</button>
+        </div>
+
         <!-- ── Tablero ── -->
         <div class="chk-panel" id="chkPanelBoard">
           <div class="card">
@@ -1966,6 +1972,7 @@
             <div class="chk-card-head">
               <h3><i class="ph-bold ph-hand-coins"></i> Adelantos de nómina</h3>
               <span class="hint">Gastos de categoría NOMINA ligados a un empleado; se descuentan al guardar el periodo.</span>
+              <button class="btn btn-ghost btn-sm" type="button" id="chkAdvAuthBtn"><i class="ph-bold ph-key"></i> Autorizaciones <span class="chk-adv-count" id="chkAdvAuthCount" hidden></span></button>
             </div>
             <div class="table-wrap" id="chkPayrollAdvances"></div>
           </div>
@@ -2006,6 +2013,36 @@
               </div>
               <div class="hint" style="margin-bottom:14px">Vacaciones, permisos, incapacidades y días festivos. Determinan si el día se paga aunque no haya checada.</div>
               <div class="table-wrap" id="chkIncidenceTable"></div>
+            </div>
+
+            <div class="card chk-span" id="chkAdvPolicyCard">
+              <div class="chk-card-head">
+                <h3><i class="ph-bold ph-shield-check"></i> Adelantos de nómina en cajas</h3>
+                <button class="btn btn-primary btn-sm" type="button" id="chkAdvPolicySave"><i class="ph-bold ph-check"></i> Guardar candados</button>
+              </div>
+              <div class="hint" style="margin-bottom:14px">Aplica cuando una caja registra un gasto de nómina (adelanto) y elige al empleado. La caja nunca ve el sueldo: sólo los adelantos acumulados del periodo. El administrador no pasa por estos candados.</div>
+              <div class="chk-adv-policy">
+                <div class="toggle-row">
+                  <div class="t-info"><i class="ph-bold ph-lock-key"></i><div><b>Vigilar los adelantos de nómina en las cajas</b><span>Enciende la alerta y el límite de abajo. Apagado, las cajas dan adelantos como siempre.</span></div></div>
+                  <label class="switch"><input type="checkbox" id="chkAdvEnabled" /><span class="track"></span></label>
+                </div>
+                <div id="chkAdvFields" class="chk-adv-fields">
+                  <div class="field"><label for="chkAdvPeriod">Periodo que se vigila</label>
+                    <select id="chkAdvPeriod"><option value="biweekly">Quincena · del 1 al 15 y del 16 al fin de mes</option><option value="weekly">Semana</option><option value="monthly">Mes</option></select>
+                    <div class="hint">Los adelantos se suman dentro de este periodo y se comparan con el sueldo del mismo periodo (sueldo mensual ÷ 30 × 15 días para la quincena).</div></div>
+                  <div class="toggle-row">
+                    <div class="t-info"><i class="ph-bold ph-bell-ringing"></i><div><b>Avisar a la caja al llegar a un porcentaje</b><span>La caja ve «los adelantos de este empleado en la quincena suman $X» y confirma para registrarlo. Si el empleado gana 6,000 y avisas al 50 %, avisa desde los 3,000 acumulados; 8 adelantos de 100 no avisan.</span></div></div>
+                    <label class="switch"><input type="checkbox" id="chkAdvAlertOn" /><span class="track"></span></label>
+                  </div>
+                  <div class="field chk-adv-percent" id="chkAdvAlertField"><label for="chkAdvAlertPct">Avisar al llegar a (% del sueldo del periodo)</label><input type="number" id="chkAdvAlertPct" min="1" max="300" step="1" /></div>
+                  <div class="toggle-row">
+                    <div class="t-info"><i class="ph-bold ph-hand-palm"></i><div><b>Pedir autorización al rebasar el límite</b><span>Si el acumulado pasara de este porcentaje, la caja no puede registrarlo: pide autorización, tú la ves aquí en el checador, la apruebas y le dictas una clave de un solo uso (no es el NIP). Con la clave pasa aunque rebase el 100 %.</span></div></div>
+                    <label class="switch"><input type="checkbox" id="chkAdvLimitOn" /><span class="track"></span></label>
+                  </div>
+                  <div class="field chk-adv-percent" id="chkAdvLimitField"><label for="chkAdvLimitPct">Límite sin autorización (% del sueldo del periodo)</label><input type="number" id="chkAdvLimitPct" min="1" max="300" step="1" /></div>
+                  <p class="hint">Los empleados sin sueldo registrado en <b>Empleados</b> no se vigilan: no hay con qué compararlos.</p>
+                </div>
+              </div>
             </div>
 
             <div class="card chk-span">
@@ -4050,7 +4087,7 @@
         <span class="xe-head-icon" aria-hidden="true"><i class="ph-duotone ph-sliders-horizontal"></i></span>
         <div>
           <h3 id="bancosAccountsTitle">¿Qué cuentas de Bancos cuentan aquí?</h3>
-          <p class="hint">Los gastos que Bancos manda se restan de la utilidad sólo si salen de una cuenta encendida. Apaga la cuenta de las cajas (p. ej. EFECTIVO PRINCIPAL): lo que sale de ahí ya viene en los cortes. En Bancos no cambia nada.</p>
+          <p class="hint">Aquí salen todas las cuentas de Bancos. Los gastos que Bancos manda se restan de la utilidad sólo si salen de una cuenta encendida. Apaga la cuenta de las cajas (p. ej. EFECTIVO PRINCIPAL): lo que sale de ahí ya viene en los cortes. En Bancos no cambia nada.</p>
         </div>
       </div>
       <div class="bancos-accounts-list" id="bancosAccountsList"></div>
@@ -5408,6 +5445,28 @@
   </div>
 
   <!-- ════════ Modal cancelación de venta POS ════════ -->
+  <div class="modal-bg" id="posAdvanceModal" role="dialog" aria-modal="true" aria-labelledby="posAdvanceTitle">
+    <div class="modal pos-advance-modal" style="max-width:480px">
+      <div class="pos-advance-head">
+        <span class="pos-advance-icon" id="posAdvanceIcon" aria-hidden="true"><i class="ph-bold ph-warning"></i></span>
+        <h3 id="posAdvanceTitle">Revisa este adelanto</h3>
+      </div>
+      <p class="pos-advance-text" id="posAdvanceText"></p>
+      <div class="pos-advance-figures" id="posAdvanceFigures"></div>
+      <div id="posAdvanceAuthBox" hidden>
+        <div class="pos-advance-wait" id="posAdvanceWait" role="status"></div>
+        <div class="field" id="posAdvanceCodeField">
+          <label for="posAdvanceCode"><i class="ph-bold ph-key"></i> Clave que te dictó el administrador</label>
+          <input type="text" id="posAdvanceCode" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="000000" />
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="posAdvanceCancel">Cancelar</button>
+        <button type="button" class="btn btn-primary" id="posAdvanceConfirm">Registrar adelanto</button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-bg" id="posCancelSaleModal">
     <div class="modal" style="max-width:480px">
       <h3><i class="ph-bold ph-x-circle"></i> Cancelar venta POS</h3>
@@ -5878,6 +5937,20 @@
     </div>
   </div>
 
+  <div class="modal-bg" id="chkAdvAuthModal" role="dialog" aria-modal="true" aria-labelledby="chkAdvAuthTitle">
+    <div class="modal chk-adv-modal">
+      <h3 id="chkAdvAuthTitle"><i class="ph-bold ph-key"></i> Autorizaciones de adelantos</h3>
+      <p class="hint">Cuando una caja pide un adelanto que rebasa el límite aparece aquí. Al autorizar se genera una clave de un solo uso: díctasela a la caja.</p>
+      <div id="chkAdvAuthOpen" class="chk-adv-list"></div>
+      <h4 class="chk-adv-subtitle">Historial reciente</h4>
+      <div id="chkAdvAuthHistory" class="chk-adv-history"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="chkAdvAuthRefresh"><i class="ph-bold ph-arrows-clockwise"></i> Actualizar</button>
+        <button type="button" class="btn btn-primary" id="chkAdvAuthClose">Cerrar</button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-bg" id="chkLinkModal" role="dialog" aria-modal="true">
     <div class="modal" style="max-width:560px">
       <h3><i class="ph-bold ph-link"></i> Liga del checador</h3>
@@ -6280,14 +6353,14 @@
   <script src="/static/vendor/qz-tray.js?v=2.3.0"></script>
   <script src="/static/js/whatsapp.js?v=20261009-whatsapp-inbox-app"></script>
   <script src="/static/js/whatsapp-bot.js?v=20261101-activity-inbox-1"></script>
-  <script src="/static/js/app.js?v=20261221-sbr4-xeaccounts-auditexp1-dinein"></script>
+  <script src="/static/js/app.js?v=20261221-sbr4-xeaccounts-auditexp1-dinein-bkcat1-advguard2"></script>
   <script src="/static/js/insumos.js?v=20261221-dinein"></script>
   <script src="/static/js/recipe-bulk.js?v=20261216-rb-resale2"></script>
   <script src="/static/js/sales-products.js?v=20261218-livecost"></script>
   <script src="/static/js/cost-history.js?v=20261218-costhist1"></script>
   <script src="/static/js/platforms.js?v=20261220-platforms-detail"></script>
   <script src="/static/js/sar.js?v=20260929-tabs-1"></script>
-  <script src="/static/js/checador.js?v=20261220-cashier-progress"></script>
+  <script src="/static/js/checador.js?v=20261221-advguard1"></script>
   <script src="/static/js/hourly-sales.js?v=20261218-ventas-hora1"></script>
   <script src="/static/js/channel-mix.js?v=20261218-canales1"></script>
   <script src="/static/js/cash-semaphore.js?v=20261217-semaforo1"></script>

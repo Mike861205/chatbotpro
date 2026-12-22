@@ -11,7 +11,7 @@ const { getSetting, setSetting } = require('../db');
 const {
   PAYMENT_METHODS: EXTERNAL_PAYMENT_METHODS, SETTINGS: EXTERNAL_SETTINGS, ensureExternalExpensesSchema, parseManualExternalExpense,
   cleanText: cleanExternalText, accountKey, accountLabel, isBancosRef, parseAccountRules, normalizeAccountRules, accountCounts,
-  excludedAccountNames,
+  excludedAccountNames, parseAccountCatalog, accountTypeLabel,
 } = require('../utils/externalExpenses');
 const crypto = require('crypto');
 const { DUPLICATE_WINDOW_SECONDS, cleanRequestId, lockSubmission, duplicateMessage } = require('../utils/submissionGuard');
@@ -1176,12 +1176,14 @@ function requireExternalOwner(req, res) {
   return false;
 }
 
-// Cuentas de Bancos que han mandado gastos (y las que ya tienen regla), con si cuentan aquí.
+// Todas las cuentas de Bancos (el catálogo que manda con cada envío), las que han mandado gastos y las que
+// ya tienen regla, con si cuentan aquí. Una cuenta desactivada en Bancos sólo sale si tiene gastos o regla.
 router.get('/external-expenses/bancos/accounts', requireModules('ventas'), async (req, res, next) => {
   try {
     await ensureExternalExpensesSchema(req.tdb);
-    const [rulesRaw, rows] = await Promise.all([
+    const [rulesRaw, catalogRaw, rows] = await Promise.all([
       getSetting(req.tdb, EXTERNAL_SETTINGS.accounts, ''),
+      getSetting(req.tdb, EXTERNAL_SETTINGS.catalog, ''),
       req.tdb.all(`SELECT account_name, COUNT(*)::int AS count, COALESCE(SUM(amount), 0)::float AS amount,
                           to_char(MAX(expense_date), 'YYYY-MM-DD') AS last_date
                      FROM {s}.external_expenses WHERE source = 'bancos' GROUP BY account_name`),
@@ -1199,9 +1201,17 @@ router.get('/external-expenses/bancos/accounts', requireModules('ventas'), async
     for (const [key, rule] of rules) {
       if (!byKey.has(key)) byKey.set(key, { name: rule.name, count: 0, amount: 0, lastDate: null });
     }
+    const catalog = new Map(parseAccountCatalog(catalogRaw).map((account) => [accountKey(account.name), account]));
+    for (const [key, account] of catalog) {
+      if (byKey.has(key) || !account.active) continue;
+      byKey.set(key, { name: account.name, count: 0, amount: 0, lastDate: null });
+    }
     const accounts = [...byKey.entries()].map(([key, item]) => ({
       key,
       name: item.name,
+      type: catalog.get(key)?.type || '',
+      typeLabel: accountTypeLabel(catalog.get(key)?.type),
+      active: catalog.get(key)?.active !== false,
       label: accountLabel(item.name),
       counts: accountCounts(rules, item.name),
       decided: rules.has(key),

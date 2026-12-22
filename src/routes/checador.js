@@ -23,6 +23,10 @@ const { normalizeTimeZone } = require('../utils/regional');
 const { saveImageBuffer, deleteManagedUpload } = require('../utils/uploads');
 const { randomChallenge, rpIdFromHost, verifyAssertion, verifyRegistration } = require('../utils/webauthn');
 const { pendingAdvanceAdjustments } = require('../utils/payrollAdvances');
+const {
+  POLICY_KEY: ADVANCE_POLICY_KEY, CODE_TTL_MINUTES, MAX_CODE_ATTEMPTS, loadPolicy: loadAdvancePolicy, validatePolicyInput,
+  ensureAdvanceAuthSchema, approveAuthorization, rejectAuthorization, visibleStatus: advanceAuthStatus,
+} = require('../utils/advancePolicy');
 const { employeeBranchCondition, employeeBranchesSelect, employeeBranchValues, saveEmployeeBranches } = require('../utils/employeeBranches');
 const {
   INCIDENCE_TYPES,
@@ -1147,6 +1151,7 @@ router.get('/config', async (req, res, next) => {
       schedules,
       devices: devices.map(serializeDevice),
       incidence_types: Object.entries(INCIDENCE_TYPES).map(([key, meta]) => ({ key, ...meta })),
+      advance_policy: await loadAdvancePolicy(req.tdb),
       timezone: req.timezone,
       today: await businessToday(req.tdb, req.timezone),
     });
@@ -1177,6 +1182,97 @@ router.put('/config', async (req, res, next) => {
     }
     await setSetting(req.tdb, CONFIG_SETTING_KEY, JSON.stringify(merged));
     res.json({ ok: true, config: merged });
+  } catch (error) { next(error); }
+});
+
+/* ─────────────── Adelantos de nómina en cajas: reglas y autorizaciones ─────────────── */
+router.get('/advance-policy', async (req, res, next) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json({ policy: await loadAdvancePolicy(req.tdb) });
+  } catch (error) { next(error); }
+});
+
+router.put('/advance-policy', async (req, res, next) => {
+  try {
+    const result = validatePolicyInput({ ...(await loadAdvancePolicy(req.tdb)), ...(req.body || {}) });
+    if (result.error) return res.status(400).json({ error: result.error });
+    await setSetting(req.tdb, ADVANCE_POLICY_KEY, JSON.stringify(result.policy));
+    res.json({ ok: true, policy: result.policy });
+  } catch (error) { next(error); }
+});
+
+function serializeAuthorization(row) {
+  const status = advanceAuthStatus(row);
+  const salary = Number(row.salary) || 0;
+  const accumulated = Number(row.accumulated) || 0;
+  const amount = Number(row.amount) || 0;
+  return {
+    id: Number(row.id),
+    status,
+    employee_id: Number(row.employee_id),
+    employee_name: row.employee_name,
+    amount,
+    accumulated,
+    advance_count: Number(row.advance_count) || 0,
+    salary,
+    // Qué tanto del sueldo del periodo sería con este adelanto (sólo lo ve el dueño).
+    percent: salary > 0 ? Math.round(((accumulated + amount) / salary) * 1000) / 10 : null,
+    period_kind: row.period_kind,
+    period_from: row.period_from,
+    period_to: row.period_to,
+    branch_name: row.branch_name || '',
+    requested_by: row.requested_by,
+    requested_at: row.requested_at,
+    approved_by: row.approved_by || '',
+    approved_at: row.approved_at,
+    expires_at: row.expires_at,
+    used_at: row.used_at,
+    attempts: Number(row.attempts) || 0,
+  };
+}
+
+// Solicitudes de las cajas: las abiertas primero y el historial reciente. Sin claves (sólo existe su huella).
+router.get('/advance-authorizations', async (req, res, next) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    await ensureAdvanceAuthSchema(req.tdb);
+    const rows = await req.tdb.all(
+      `SELECT id, employee_id, employee_name, amount::float AS amount, accumulated::float AS accumulated, advance_count,
+              salary::float AS salary, period_kind, period_from::text AS period_from, period_to::text AS period_to,
+              branch_name, requested_by, requested_at, status, approved_by, approved_at, expires_at, attempts, used_at
+         FROM {s}.payroll_advance_authorizations
+        WHERE status <> 'replaced'
+        ORDER BY id DESC LIMIT 40`
+    );
+    const items = rows.map(serializeAuthorization);
+    res.json({
+      pending_count: items.filter((item) => item.status === 'pending').length,
+      items,
+      code_minutes: CODE_TTL_MINUTES,
+      max_attempts: MAX_CODE_ATTEMPTS,
+    });
+  } catch (error) { next(error); }
+});
+
+router.post('/advance-authorizations/:id/approve', requireNumericId, async (req, res, next) => {
+  try {
+    await ensureAdvanceAuthSchema(req.tdb);
+    const result = await approveAuthorization(req.tdb, Number(req.params.id), req.user.username || 'Dueño');
+    res.set('Cache-Control', 'no-store');
+    res.json({ ok: true, id: result.id, code: result.code, expires_at: result.expiresAt, code_minutes: CODE_TTL_MINUTES });
+  } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json({ error: error.message });
+    next(error);
+  }
+});
+
+router.post('/advance-authorizations/:id/reject', requireNumericId, async (req, res, next) => {
+  try {
+    await ensureAdvanceAuthSchema(req.tdb);
+    const done = await rejectAuthorization(req.tdb, Number(req.params.id), req.user.username || 'Dueño');
+    if (!done) return res.status(409).json({ error: 'La solicitud ya no está abierta' });
+    res.json({ ok: true });
   } catch (error) { next(error); }
 });
 

@@ -17,6 +17,7 @@ const { parseCustomPaymentMethods } = require('../utils/paymentMethods');
 const { getSessionTotals } = require('./pos');
 const {
   SETTINGS: EXTERNAL_SETTINGS, ensureExternalExpensesSchema, normalizeBancosSnapshot, snapshotHash, replaceBancosExpenses,
+  accountCatalogJson,
 } = require('../utils/externalExpenses');
 const {
   SETTINGS, PLATFORM_IDS, NO_CATEGORY, generateKey, hashKey, keyMatches, bearerToken, parseIds, isIsoDate, buildCutExport, buildExpenseExport,
@@ -251,6 +252,9 @@ machine.put('/external-expenses', async (req, res, next) => {
     const hash = snapshotHash(snapshot.from, snapshot.rows);
     const now = new Date().toISOString();
     const unchanged = hash === await getSetting(t, EXTERNAL_SETTINGS.hash, '');
+    // El catálogo de cuentas se guarda aunque los gastos no hayan cambiado (alta de una cuenta nueva).
+    const catalogJson = snapshot.accounts ? accountCatalogJson(snapshot.accounts) : null;
+    const catalogChanged = catalogJson !== null && catalogJson !== await getSetting(t, EXTERNAL_SETTINGS.catalog, '');
     await t.tx(async (tx) => {
       if (!unchanged) {
         await replaceBancosExpenses(tx, snapshot.rows);
@@ -258,9 +262,13 @@ machine.put('/external-expenses', async (req, res, next) => {
         await setSetting(tx, EXTERNAL_SETTINGS.count, String(snapshot.rows.length));
         await setSetting(tx, EXTERNAL_SETTINGS.from, snapshot.from);
       }
+      if (catalogChanged) await setSetting(tx, EXTERNAL_SETTINGS.catalog, catalogJson);
       await setSetting(tx, EXTERNAL_SETTINGS.syncedAt, now);
     });
-    res.json({ ok: true, unchanged, received: snapshot.rows.length, skipped: snapshot.skipped, syncedAt: now });
+    res.json({
+      ok: true, unchanged, received: snapshot.rows.length, skipped: snapshot.skipped, syncedAt: now,
+      accounts: snapshot.accounts ? snapshot.accounts.length : null,
+    });
   } catch (error) { next(error); }
 });
 

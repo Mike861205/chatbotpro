@@ -7,10 +7,12 @@
    - 'manual': se capturan en Ventas → Ventas por sucursal.
    - 'bancos': Bancos (FinControl) envía los gastos que se capturaron A MANO en Bancos y las
      comisiones de "Conciliar depósitos". Lo que Bancos recibió de ChatbotPro (cortes y gastos)
-     NO viene: ya está aquí y se contaría dos veces. Tampoco los pagos de mercancía (categorías
-     de costo de ventas): su costo ya está en el costo de ventas de las recetas.
+     NO viene: ya está aquí y se contaría dos veces. Las categorías que en Bancos se marcan como
+     "costo" SÍ vienen (casi todas lo están: Gastos generales, Publicidad, Telmex, Sigma…); qué cuenta
+     lo decide el dueño por cuenta o gasto por gasto, abajo.
      Bancos manda la foto completa desde su fecha "Importar desde" y aquí se reemplaza tal cual,
-     así lo que se edita o borra en Bancos se refleja en el siguiente envío.
+     así lo que se edita o borra en Bancos se refleja en el siguiente envío. Junto con ella manda el
+     catálogo de TODAS sus cuentas (aunque no tengan gastos) para poder decidir cuáles cuentan.
 
    Sólo restan en la subpestaña "Ventas por sucursal" (Utilidad operativa − Gastos externos =
    Utilidad final); el estado de resultados principal de Ventas no los incluye.
@@ -36,8 +38,11 @@ const SETTINGS = {
   count: 'bancos_external_count',
   from: 'bancos_external_from',
   accounts: 'bancos_external_accounts_json',
+  catalog: 'bancos_external_catalog_json',
 };
 const MAX_ACCOUNT_RULES = 200;
+const MAX_CATALOG_ACCOUNTS = 200;
+const ACCOUNT_TYPES = { CASH: 'Efectivo', BANK: 'Banco', CREDIT_CARD: 'Tarjeta de crédito' };
 const REF_PATTERN = /^[a-z]{2,4}:[A-Za-z0-9_-]{1,64}$/;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -112,6 +117,8 @@ function normalizeBancosSnapshot(body, branchIds) {
   if (list.length > MAX_BANCOS_ROWS) return { error: `Máximo ${MAX_BANCOS_ROWS} gastos por envío` };
   const byRef = new Map();
   let skipped = 0;
+  // El catálogo de cuentas es opcional: un Bancos viejo no lo manda y entonces no se toca el que ya hay.
+  const accounts = Array.isArray(body?.accounts) ? normalizeAccountCatalog(body.accounts) : null;
   for (const raw of list) {
     const ref = String(raw?.ref || '');
     const date = String(raw?.date || '');
@@ -136,7 +143,34 @@ function normalizeBancosSnapshot(body, branchIds) {
     });
   }
   const rows = [...byRef.values()].sort((a, b) => (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0));
-  return { from, rows, skipped };
+  return { from, rows, skipped, accounts };
+}
+
+/** Cuentas de Bancos tal como llegan → lista limpia sin repetidas (por nombre, sin mayúsculas ni espacios de más). */
+function normalizeAccountCatalog(list) {
+  const byKey = new Map();
+  for (const raw of list.slice(0, MAX_CATALOG_ACCOUNTS)) {
+    const name = cleanText(raw?.name, 120);
+    if (!name) continue;
+    const type = Object.hasOwn(ACCOUNT_TYPES, raw?.type) ? raw.type : '';
+    byKey.set(accountKey(name), { name, type, active: raw?.active !== false });
+  }
+  return [...byKey.values()].sort((a, b) => a.name.localeCompare(b.name, 'es'));
+}
+
+/** Catálogo guardado → lista de `{ name, type, active }`. Un valor dañado se toma como "sin catálogo". */
+function parseAccountCatalog(raw) {
+  let parsed;
+  try { parsed = typeof raw === 'string' ? JSON.parse(raw || '{}') : raw; } catch { return []; }
+  return normalizeAccountCatalog(Array.isArray(parsed?.accounts) ? parsed.accounts : []);
+}
+
+function accountCatalogJson(accounts) {
+  return JSON.stringify({ version: 1, accounts });
+}
+
+function accountTypeLabel(type) {
+  return ACCOUNT_TYPES[type] || '';
 }
 
 /** Huella de la foto: si Bancos manda lo mismo que la vez anterior no se reescribe nada. */
@@ -317,6 +351,10 @@ module.exports = {
   SETTINGS,
   ensureExternalExpensesSchema,
   normalizeBancosSnapshot,
+  normalizeAccountCatalog,
+  parseAccountCatalog,
+  accountCatalogJson,
+  accountTypeLabel,
   snapshotHash,
   replaceBancosExpenses,
   parseManualExternalExpense,

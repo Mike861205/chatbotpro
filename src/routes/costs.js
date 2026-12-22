@@ -11,6 +11,7 @@ const {
 } = require('../utils/recipes');
 const { getSetting } = require('../db');
 const { isPayrollCategoryName, listAdvanceEmployees, resolveAdvanceEmployee, advanceConcept, recordAdvance, releaseAdvance } = require('../utils/payrollAdvances');
+const { ensureAdvanceAuthSchema, gateAdvance, markAuthorizationMovement } = require('../utils/advancePolicy');
 const { createRateLimiter } = require('../middleware/security');
 const { DUPLICATE_WINDOW_SECONDS, cleanRequestId, lockSubmission, duplicateMessage } = require('../utils/submissionGuard');
 
@@ -681,6 +682,7 @@ router.post('/expenses', requireModules('gastos'), async (req, res, next) => {
     }
     const expenseConcept = employee ? advanceConcept(employee, concept, 120) : concept;
     const requestId = cleanRequestId(req.body?.requestId);
+    if (employee && req.body?.advanceAuthId) await ensureAdvanceAuthSchema(req.tdb);
     const insertExpense = (t) => t.get(
       `INSERT INTO {s}.business_expenses
        (branch_id, branch_name, expense_date, concept, amount, notes, created_by, category_id, category_name, request_id)
@@ -707,7 +709,16 @@ router.post('/expenses', requireModules('gastos'), async (req, res, next) => {
         [req.user.username, branchId || 0, expenseDate, categoryId, money(amount), expenseConcept, DUPLICATE_WINDOW_SECONDS]
       );
       if (recent) return { blocked: true, age: Number(recent.age) };
+      // Mismos candados de adelantos que en la caja (reloj checador → Configurar): el dueño no pasa por ellos.
+      const gate = employee
+        ? await gateAdvance(tx, {
+          user: req.user, employee, amount, timezone: req.timezone, branchId, date: expenseDate,
+          ack: req.body?.advanceAck === true, authId: req.body?.advanceAuthId, authCode: req.body?.advanceAuthCode,
+        })
+        : { pass: true };
+      if (gate.stop) return { advanceStop: gate.stop };
       const created = await insertExpense(tx);
+      if (gate.authorizationId) await markAuthorizationMovement(tx, gate.authorizationId, Number(created.id), 'expense');
       if (employee) {
         await recordAdvance(tx, {
           employee, amount, date: expenseDate, timezone: req.timezone, branchId, branchName,
@@ -716,6 +727,7 @@ router.post('/expenses', requireModules('gastos'), async (req, res, next) => {
       }
       return { id: Number(created.id), duplicate: false };
     });
+    if (outcome.advanceStop) return res.status(outcome.advanceStop.status).json(outcome.advanceStop.body);
     if (outcome.blocked) return res.status(409).json({ error: duplicateMessage('este gasto', outcome.age), duplicate: true });
     res.json({ ok: true, id: outcome.id, duplicate: outcome.duplicate });
   } catch (error) {

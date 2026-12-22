@@ -1205,6 +1205,170 @@
     toast('Reglas de cálculo guardadas');
   }
 
+
+  /* ═══════════ Adelantos de nómina en cajas: candados y autorizaciones ═══════════ */
+  let ADV_AUTH = { items: [], pending_count: 0, code_minutes: 30 };
+  const ADV_CODES = new Map();   // id → clave recién generada (sólo vive aquí, el servidor guarda su huella)
+  const ADV_SEEN = new Set();
+  let ADV_SEEN_READY = false;
+  let ADV_TIMER = null;
+  const ADV_PERIOD_WORD = { biweekly: 'quincena', weekly: 'semana', monthly: 'mes' };
+
+  function syncAdvanceVisibility() {
+    $c('#chkAdvFields').hidden = !$c('#chkAdvEnabled').checked;
+    $c('#chkAdvAlertField').hidden = !$c('#chkAdvAlertOn').checked;
+    $c('#chkAdvLimitField').hidden = !$c('#chkAdvLimitOn').checked;
+  }
+
+  function renderAdvancePolicy() {
+    const policy = BASE?.advance_policy || {};
+    $c('#chkAdvEnabled').checked = Boolean(policy.enabled);
+    $c('#chkAdvPeriod').value = policy.period || 'biweekly';
+    $c('#chkAdvAlertOn').checked = policy.alert_enabled !== false;
+    $c('#chkAdvAlertPct').value = policy.alert_percent ?? 50;
+    $c('#chkAdvLimitOn').checked = policy.limit_enabled !== false;
+    $c('#chkAdvLimitPct').value = policy.limit_percent ?? 100;
+    syncAdvanceVisibility();
+  }
+
+  async function saveAdvancePolicy() {
+    const alertOn = $c('#chkAdvAlertOn').checked;
+    const limitOn = $c('#chkAdvLimitOn').checked;
+    const payload = {
+      enabled: $c('#chkAdvEnabled').checked,
+      period: $c('#chkAdvPeriod').value,
+      alert_enabled: alertOn,
+      limit_enabled: limitOn,
+    };
+    if (alertOn) payload.alert_percent = Number($c('#chkAdvAlertPct').value);
+    if (limitOn) payload.limit_percent = Number($c('#chkAdvLimitPct').value);
+    const result = await api('/api/checador/advance-policy', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    BASE.advance_policy = result.policy;
+    renderAdvancePolicy();
+    toast(result.policy.enabled ? 'Candados de adelantos guardados: las cajas ya los usan' : 'Candados guardados (apagados): las cajas dan adelantos como siempre');
+  }
+
+  function advAgo(iso) {
+    const minutes = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
+    if (minutes < 1) return 'hace un momento';
+    if (minutes < 60) return `hace ${minutes} min`;
+    const hours = Math.round(minutes / 60);
+    return hours < 24 ? `hace ${hours} h` : new Date(iso).toLocaleDateString('es-MX', { day: 'numeric', month: 'short' });
+  }
+
+  function advClock(iso) {
+    return new Date(iso).toLocaleString('es-MX', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  }
+
+  function renderAdvAuthBanner() {
+    const pending = ADV_AUTH.items.filter((item) => item.status === 'pending');
+    const hidden = cashierMode() || employeeViewMode() || !pending.length;
+    $c('#chkAdvAuthBanner').hidden = hidden;
+    $c('#chkAdvAuthBannerTitle').textContent = pending.length === 1
+      ? 'Hay 1 solicitud de adelanto por autorizar'
+      : `Hay ${pending.length} solicitudes de adelanto por autorizar`;
+    const badge = $c('#chkAdvAuthCount');
+    badge.hidden = !pending.length;
+    badge.textContent = String(pending.length);
+  }
+
+  function advAuthCard(item) {
+    const approved = item.status === 'approved';
+    const period = ADV_PERIOD_WORD[item.period_kind] || 'periodo';
+    const code = ADV_CODES.get(item.id);
+    const codeBlock = !approved ? ''
+      : code
+        ? `<div class="chk-adv-code"><small>Clave para la caja</small><strong>${esc(code.slice(0, 3))} ${esc(code.slice(3))}</strong><span>Díctasela a ${esc(item.requested_by)}. Vale ${ADV_AUTH.code_minutes} min y se usa una sola vez.</span></div>`
+        : '<p class="hint">Ya está autorizada. La clave sólo se muestra al generarla: si no la anotaste, genera otra.</p>';
+    return `<article class="chk-adv-card ${approved ? 'is-approved' : ''}">
+      <div class="chk-adv-card-head">
+        <div><b>${esc(item.employee_name)}</b><span>${esc(item.branch_name || 'Sin sucursal')} · pide ${esc(item.requested_by)} · ${esc(advAgo(item.requested_at))}</span></div>
+        <strong class="chk-adv-amount">${currency(item.amount)}</strong>
+      </div>
+      <div class="chk-adv-facts">
+        <span>Adelantos de la ${period} (${item.advance_count}): <b>${currency(item.accumulated)}</b></span>
+        <span>Con este adelanto: <b>${currency(item.accumulated + item.amount)}</b></span>
+        <span>Sueldo de la ${period}: <b>${item.salary ? currency(item.salary) : '—'}</b>${item.percent !== null ? ` · <b>${item.percent} %</b>` : ''}</span>
+      </div>
+      ${codeBlock}
+      <div class="chk-adv-actions">
+        <button type="button" class="btn ${approved ? 'btn-ghost' : 'btn-primary'} btn-sm" data-adv-approve="${item.id}"><i class="ph-bold ph-key"></i> ${approved ? 'Generar otra clave' : 'Autorizar y ver clave'}</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-adv-reject="${item.id}"><i class="ph-bold ph-x"></i> Rechazar</button>
+      </div>
+    </article>`;
+  }
+
+  function renderAdvAuthModal() {
+    const open = ADV_AUTH.items.filter((item) => ['pending', 'approved'].includes(item.status));
+    const done = ADV_AUTH.items.filter((item) => !['pending', 'approved'].includes(item.status)).slice(0, 12);
+    $c('#chkAdvAuthOpen').innerHTML = open.length
+      ? open.map(advAuthCard).join('')
+      : emptyState('ph-check-circle', 'Sin solicitudes abiertas', 'Cuando una caja pida un adelanto que rebase el límite aparecerá aquí.');
+    const tags = {
+      used: '<span class="chk-tag ok">Usada</span>', rejected: '<span class="chk-tag bad">Rechazada</span>',
+      expired: '<span class="chk-tag rest">Venció</span>',
+    };
+    $c('#chkAdvAuthHistory').innerHTML = done.length
+      ? `<table class="chk-table"><thead><tr><th>Fecha</th><th>Empleado</th><th>Pidió</th><th class="num">Monto</th><th>Estado</th></tr></thead><tbody>${done.map((item) => `<tr>
+          <td>${esc(advClock(item.requested_at))}</td><td><b>${esc(item.employee_name)}</b></td>
+          <td>${esc(item.requested_by)}${item.branch_name ? `<small> ${esc(item.branch_name)}</small>` : ''}</td>
+          <td class="num">${currency(item.amount)}</td><td>${tags[item.status] || esc(item.status)}</td></tr>`).join('')}</tbody></table>`
+      : '<p class="hint">Todavía no hay solicitudes anteriores.</p>';
+  }
+
+  async function loadAdvAuth({ silent = false } = {}) {
+    if (cashierMode() || employeeViewMode()) return;
+    const data = await api('/api/checador/advance-authorizations');
+    const fresh = data.items.filter((item) => item.status === 'pending' && !ADV_SEEN.has(item.id));
+    data.items.forEach((item) => ADV_SEEN.add(item.id));
+    if (fresh.length && ADV_SEEN_READY && silent) toast(`Una caja pide autorizar un adelanto de ${fresh[0].employee_name}`);
+    ADV_SEEN_READY = true;
+    ADV_AUTH = data;
+    // Una clave mostrada se olvida cuando la solicitud ya no está autorizada (usada, vencida…).
+    for (const id of [...ADV_CODES.keys()]) {
+      if (!data.items.some((item) => item.id === id && item.status === 'approved')) ADV_CODES.delete(id);
+    }
+    renderAdvAuthBanner();
+    if ($c('#chkAdvAuthModal')?.classList.contains('show')) renderAdvAuthModal();
+  }
+
+  function startAdvAuthPolling() {
+    if (ADV_TIMER) return;
+    ADV_TIMER = setInterval(() => {
+      const visible = document.visibilityState === 'visible' && $c('#view-checador')?.classList.contains('active');
+      if (!visible || cashierMode() || employeeViewMode()) return;
+      loadAdvAuth({ silent: true }).catch(() => {});
+    }, 15000);
+  }
+
+  async function openAdvAuthModal() {
+    renderAdvAuthModal();
+    openModal('chkAdvAuthModal');
+    await loadAdvAuth();
+    renderAdvAuthModal();
+  }
+
+  async function approveAdvAuth(id) {
+    const result = await api(`/api/checador/advance-authorizations/${id}/approve`, { method: 'POST' });
+    ADV_CODES.set(id, String(result.code));
+    ADV_AUTH.code_minutes = result.code_minutes || ADV_AUTH.code_minutes;
+    await loadAdvAuth();
+    toast('Autorizado: díctale la clave a la caja');
+  }
+
+  async function rejectAdvAuth(id) {
+    const ok = await askConfirm('¿Rechazar el adelanto?', 'La caja verá que no se autorizó y no podrá registrarlo con esta solicitud.', { yesLabel: '<i class="ph-bold ph-x"></i> Sí, rechazar' });
+    if (!ok) return;
+    await api(`/api/checador/advance-authorizations/${id}/reject`, { method: 'POST' });
+    ADV_CODES.delete(id);
+    await loadAdvAuth();
+    toast('Solicitud rechazada');
+  }
+
   /* ═══════════ Modales: dispositivos ═══════════ */
   function openDeviceModal(device = null) {
     $c('#chkDeviceModalTitle').innerHTML = device
@@ -1773,6 +1937,7 @@
         renderDevices();
         renderSchedules();
         renderRules();
+        renderAdvancePolicy();
         await loadIncidences();
       }
     } catch (error) {
@@ -1921,6 +2086,9 @@
         $c('#chkIncidenceFactor').value = BASE.incidence_types?.[0]?.payFactor ?? 0;
       }
       await openTab(TAB);
+      // Solicitudes de adelantos de las cajas: se ven en todas las pestañas y se refrescan solas.
+      loadAdvAuth({ silent: true }).catch(() => {});
+      startAdvAuthPolling();
     } catch (error) {
       toast(error.message || 'No se pudo cargar el reloj checador', true);
     }
@@ -2566,12 +2734,24 @@
   $c('#chkOvertimeMode')?.addEventListener('change', syncRuleVisibility);
   $c('#chkLateMode')?.addEventListener('change', syncRuleVisibility);
   $c('#chkSaveRulesBtn')?.addEventListener('click', guard(saveRules));
+  $c('#chkAdvPolicySave')?.addEventListener('click', guard(saveAdvancePolicy));
+  ['#chkAdvEnabled', '#chkAdvAlertOn', '#chkAdvLimitOn'].forEach((selector) => $c(selector)?.addEventListener('change', syncAdvanceVisibility));
+  $c('#chkAdvAuthOpenBtn')?.addEventListener('click', guard(openAdvAuthModal));
+  $c('#chkAdvAuthBtn')?.addEventListener('click', guard(openAdvAuthModal));
+  $c('#chkAdvAuthRefresh')?.addEventListener('click', guard(async () => { await loadAdvAuth(); renderAdvAuthModal(); }));
+  $c('#chkAdvAuthClose')?.addEventListener('click', () => closeModal('chkAdvAuthModal'));
+  $c('#chkAdvAuthOpen')?.addEventListener('click', guard(async (event) => {
+    const approve = event.target.closest('[data-adv-approve]');
+    const reject = event.target.closest('[data-adv-reject]');
+    if (approve) await approveAdvAuth(Number(approve.dataset.advApprove));
+    else if (reject) await rejectAdvAuth(Number(reject.dataset.advReject));
+  }));
   $c('#chkRulesForm')?.addEventListener('submit', (event) => event.preventDefault());
 
   // Cerrar modales del módulo al tocar el fondo.
   [
     'chkDeviceModal', 'chkLinkModal', 'chkScheduleModal', 'chkEmployeeModal',
-    'chkBadgeModal', 'chkPunchModal', 'chkIncidenceModal', 'chkPayrollModal', 'chkAdjustModal',
+    'chkBadgeModal', 'chkPunchModal', 'chkIncidenceModal', 'chkPayrollModal', 'chkAdjustModal', 'chkAdvAuthModal',
   ].forEach((id) => {
     $c(`#${id}`)?.addEventListener('click', (event) => {
       if (event.target.id === id) closeModal(id);

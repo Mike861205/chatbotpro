@@ -461,3 +461,36 @@
   .chk-week-day { grid-column: 1 / -1; }
   .chk-period-actions { margin-left: 0; width: 100%; }
 }
+
+/* ── Adelantos de nómina en cajas: candados y autorizaciones del administrador ── */
+.chk-adv-banner[hidden] { display:none; }
+.chk-adv-banner { display:flex; align-items:center; gap:14px; padding:12px 16px; margin-bottom:16px; border:1px solid var(--amber); border-left-width:5px; border-radius:12px; background:var(--amber-soft); animation:chkAdvPulse 2.4s ease-in-out infinite; }
+.chk-adv-banner > div { flex:1; min-width:0; }
+.chk-adv-banner b { display:block; color:var(--ink); }
+.chk-adv-banner span:not(.chk-adv-banner-icon) { display:block; font-size:12px; color:var(--ink-2); }
+.chk-adv-banner-icon { display:inline-flex; align-items:center; justify-content:center; width:38px; height:38px; border-radius:10px; font-size:20px; color:var(--amber); background:#fff; flex:none; }
+@keyframes chkAdvPulse { 0%,100% { box-shadow:0 0 0 0 rgba(245,158,11,.0); } 50% { box-shadow:0 0 0 4px rgba(245,158,11,.18); } }
+@media (prefers-reduced-motion: reduce) { .chk-adv-banner { animation:none; } }
+.chk-adv-count { display:inline-flex; align-items:center; justify-content:center; min-width:18px; height:18px; padding:0 5px; margin-left:4px; border-radius:99px; background:var(--red); color:#fff; font-size:11px; font-weight:800; }
+.chk-adv-count[hidden] { display:none; }
+.chk-adv-policy { display:grid; gap:12px; }
+.chk-adv-fields { display:grid; gap:12px; }
+.chk-adv-fields[hidden], .chk-adv-percent[hidden] { display:none; }
+.chk-adv-percent { max-width:340px; margin-left:46px; }
+.chk-adv-modal { max-width:640px; width:100%; max-height:90vh; overflow:auto; }
+.chk-adv-list { display:grid; gap:12px; margin:12px 0 4px; }
+.chk-adv-subtitle { margin:18px 0 8px; font-size:13px; color:var(--ink-2); }
+.chk-adv-card { padding:14px 16px; border:1px solid var(--line); border-left:5px solid var(--amber); border-radius:12px; background:var(--card); }
+.chk-adv-card.is-approved { border-left-color:var(--green); }
+.chk-adv-card-head { display:flex; justify-content:space-between; gap:12px; align-items:flex-start; }
+.chk-adv-card-head b { display:block; font-size:15px; }
+.chk-adv-card-head span { display:block; font-size:12px; color:var(--ink-2); }
+.chk-adv-amount { font-size:20px; color:var(--red); white-space:nowrap; }
+.chk-adv-facts { display:grid; gap:2px; margin:10px 0; font-size:12.5px; color:var(--ink-2); }
+.chk-adv-facts b { color:var(--ink); }
+.chk-adv-code { display:grid; gap:2px; justify-items:center; padding:12px; margin:8px 0; border:2px dashed var(--green); border-radius:12px; background:var(--green-soft); }
+.chk-adv-code small { text-transform:uppercase; letter-spacing:.08em; font-size:10.5px; color:var(--green); font-weight:800; }
+.chk-adv-code strong { font-size:34px; letter-spacing:.18em; color:var(--ink); font-variant-numeric:tabular-nums; }
+.chk-adv-code span { font-size:12px; color:var(--ink-2); }
+.chk-adv-actions { display:flex; gap:8px; flex-wrap:wrap; }
+.chk-adv-history { max-height:220px; overflow:auto; }
