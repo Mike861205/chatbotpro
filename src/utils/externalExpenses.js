@@ -13,7 +13,14 @@
      así lo que se edita o borra en Bancos se refleja en el siguiente envío.
 
    Sólo restan en la subpestaña "Ventas por sucursal" (Utilidad operativa − Gastos externos =
-   Utilidad final); el estado de resultados principal de Ventas no los incluye. */
+   Utilidad final); el estado de resultados principal de Ventas no los incluye.
+
+   Qué cuenta de lo que manda Bancos lo decide el dueño AQUÍ, sin tocar Bancos:
+   - por cuenta de Bancos (settings `bancos_external_accounts_json`): p. ej. EFECTIVO PRINCIPAL es la
+     cuenta de las cajas y sus gastos no cuentan; MIKE y DIANA sí. Una cuenta sin decisión cuenta.
+   - gasto por gasto ("Quitar de ChatbotPro"): tabla `external_expense_exclusions`, ligada a la
+     referencia de Bancos (`source_ref`), así sobrevive a cada foto nueva (los ids cambian).
+   Lo que no cuenta se sigue guardando y se ve en la lista; sólo deja de restar. */
 
 const crypto = require('crypto');
 const { money } = require('./costing');
@@ -28,7 +35,9 @@ const SETTINGS = {
   syncedAt: 'bancos_external_synced_at',
   count: 'bancos_external_count',
   from: 'bancos_external_from',
+  accounts: 'bancos_external_accounts_json',
 };
+const MAX_ACCOUNT_RULES = 200;
 const REF_PATTERN = /^[a-z]{2,4}:[A-Za-z0-9_-]{1,64}$/;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -64,6 +73,18 @@ async function ensureExternalExpensesSchema(t) {
     ALTER TABLE {s}.external_expenses ADD COLUMN IF NOT EXISTS split_mode TEXT NOT NULL DEFAULT '';
     ALTER TABLE {s}.external_expenses ADD COLUMN IF NOT EXISTS split_total NUMERIC(14,2);
     CREATE INDEX IF NOT EXISTS idx_external_expenses_split ON {s}.external_expenses(split_group) WHERE split_group IS NOT NULL;
+    -- Gastos de Bancos que el dueño quitó de ChatbotPro. Va aparte porque cada foto de Bancos
+    -- borra y vuelve a crear sus renglones; la referencia de Bancos es lo que no cambia.
+    CREATE TABLE IF NOT EXISTS {s}.external_expense_exclusions (
+      source TEXT NOT NULL DEFAULT 'bancos',
+      source_ref TEXT NOT NULL,
+      concept TEXT NOT NULL DEFAULT '',
+      amount NUMERIC(14,2),
+      expense_date DATE,
+      excluded_by TEXT NOT NULL DEFAULT '',
+      excluded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY (source, source_ref)
+    );
   `);
   ensuredSchemas.add(t.schema);
 }
@@ -144,6 +165,65 @@ async function replaceBancosExpenses(tx, rows) {
       ]
     );
   }
+}
+
+/* ── Cuentas de Bancos que cuentan en ChatbotPro ──
+   La regla se guarda por nombre de cuenta (en Bancos el nombre es único por negocio). Los gastos
+   foráneos y las partidas del estado de resultados no tienen cuenta: su "cuenta" es '' (Sin cuenta)
+   y también se puede apagar. */
+const NO_ACCOUNT_LABEL = 'Sin cuenta (foráneos y estado de resultados)';
+
+/** Llave para comparar nombres de cuenta: sin espacios de más y sin distinguir mayúsculas. */
+function accountKey(name) {
+  return cleanText(name, 120).toLocaleUpperCase('es-MX');
+}
+
+function isBancosRef(ref) {
+  return REF_PATTERN.test(String(ref || ''));
+}
+
+/** Configuración guardada → Map(llave → { name, counts }). Un valor dañado se toma como "sin reglas". */
+function parseAccountRules(raw) {
+  const rules = new Map();
+  let parsed;
+  try { parsed = typeof raw === 'string' ? JSON.parse(raw || '{}') : raw; } catch { return rules; }
+  const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.accounts) ? parsed.accounts : [];
+  for (const item of list.slice(0, MAX_ACCOUNT_RULES)) {
+    if (!item || typeof item !== 'object' || typeof item.counts !== 'boolean') continue;
+    const name = cleanText(item.name, 120);
+    rules.set(accountKey(name), { name, counts: item.counts });
+  }
+  return rules;
+}
+
+/** Lo que manda el panel → `{ error }` o `{ rules, json }` listo para guardar. */
+function normalizeAccountRules(body) {
+  const list = Array.isArray(body?.accounts) ? body.accounts : null;
+  if (!list) return { error: 'Falta la lista de cuentas' };
+  if (list.length > MAX_ACCOUNT_RULES) return { error: `Máximo ${MAX_ACCOUNT_RULES} cuentas` };
+  const rules = new Map();
+  for (const item of list) {
+    if (typeof item?.counts !== 'boolean') return { error: 'Indica para cada cuenta si sus gastos cuentan o no' };
+    const name = cleanText(item.name, 120);
+    rules.set(accountKey(name), { name, counts: item.counts });
+  }
+  const accounts = [...rules.values()].sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  return { rules, json: JSON.stringify({ version: 1, accounts }) };
+}
+
+/** ¿Los gastos de esta cuenta restan aquí? Una cuenta sin decisión cuenta (como siempre). */
+function accountCounts(rules, name) {
+  const rule = rules.get(accountKey(name));
+  return rule ? rule.counts : true;
+}
+
+/** Nombres tal como están guardados cuyos gastos NO cuentan, para `account_name = ANY($n)`. */
+function excludedAccountNames(rules, names) {
+  return [...new Set(names.map((name) => String(name ?? '')))].filter((name) => !accountCounts(rules, name));
+}
+
+function accountLabel(name) {
+  return cleanText(name, 120) || NO_ACCOUNT_LABEL;
 }
 
 const MAX_SPLIT_BRANCHES = 50;
@@ -243,4 +323,12 @@ module.exports = {
   splitEqually,
   cleanText,
   isIsoDate,
+  NO_ACCOUNT_LABEL,
+  accountKey,
+  accountLabel,
+  isBancosRef,
+  parseAccountRules,
+  normalizeAccountRules,
+  accountCounts,
+  excludedAccountNames,
 };

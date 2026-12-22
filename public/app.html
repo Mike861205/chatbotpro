@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/fill/style.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/duotone/style.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="/static/css/styles.css?v=20261221-sbr3" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261221-sbr4-xeaccounts-auditexp1-dinein" />
   <link rel="stylesheet" href="/static/css/sar.css?v=20260929-tabs-1" />
   <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261220-cashier-progress" />
   <link rel="stylesheet" href="/static/css/cash-semaphore.css?v=20261217-semaforo1" />
@@ -613,8 +613,13 @@
                 <p id="sbrExternalSummary" aria-live="polite">Cargando gastos externos…</p>
                 <p class="hint sbr-bancos-status" id="sbrBancosStatus"></p>
               </div>
-              <button class="btn btn-primary" type="button" id="sbrAddExternalBtn"><i class="ph-bold ph-plus-circle"></i> Agregar gasto externo</button>
+              <div class="sbr-external-head-actions">
+                <button class="btn btn-ghost" type="button" id="sbrBancosAccountsBtn" hidden><i class="ph-bold ph-sliders-horizontal"></i> Cuentas de Bancos</button>
+                <button class="btn btn-primary" type="button" id="sbrAddExternalBtn"><i class="ph-bold ph-plus-circle"></i> Agregar gasto externo</button>
+              </div>
             </div>
+            <div class="sbr-bancos-notice" id="sbrBancosNotice" role="status" hidden></div>
+            <label class="sbr-excluded-toggle" id="sbrExcludedToggle" hidden><input type="checkbox" id="sbrShowExcluded" /> <span id="sbrExcludedToggleText">Ver también los gastos de Bancos que no cuentan</span></label>
             <div class="table-wrap" id="sbrExternalTable"></div>
             <div class="costing-expense-pagination"><label for="sbrExtPageSize">Mostrar <select id="sbrExtPageSize"><option value="10">10</option><option value="25">25</option><option value="50">50</option></select> gastos</label><span id="sbrExtPageInfo" aria-live="polite"></span><div><button type="button" class="btn btn-ghost" id="sbrExtPrev">Anterior</button><button type="button" class="btn btn-ghost" id="sbrExtNext">Siguiente</button></div></div>
           </div>
@@ -1233,7 +1238,7 @@
 
       <section class="section" id="view-cancelaciones">
         <div class="audit-hero">
-          <div><span><i class="ph-bold ph-shield-check"></i> Trazabilidad operativa</span><h2>Auditoría de ventas</h2><p>Revisa cada cancelación, corrección de mesa, cambio de pago y reimpresión con responsable y autorización.</p></div>
+          <div><span><i class="ph-bold ph-shield-check"></i> Trazabilidad operativa</span><h2>Auditoría de ventas</h2><p>Revisa cada cancelación, corrección de mesa, cambio de pago, reimpresión y gasto borrado con responsable y autorización.</p></div>
           <div class="audit-hero-mark"><i class="ph-duotone ph-file-magnifying-glass"></i></div>
         </div>
         <div class="audit-summary-grid" id="auditSummaryCards"></div>
@@ -1243,13 +1248,14 @@
             <button type="button" data-audit-tab="cancellations"><i class="ph-bold ph-x-circle"></i> Cancelaciones y correcciones <b>0</b></button>
             <button type="button" data-audit-tab="payments"><i class="ph-bold ph-credit-card"></i> Cambios de pago <b>0</b></button>
             <button type="button" data-audit-tab="reprints"><i class="ph-bold ph-printer"></i> Reimpresiones <b>0</b></button>
+            <button type="button" data-audit-tab="expenses"><i class="ph-bold ph-trash"></i> Gastos borrados <b>0</b></button>
           </div>
           <div class="audit-period-bar">
             <div class="segmented" id="auditPeriodFilter"><button type="button" data-audit-period="today">Hoy</button><button type="button" data-audit-period="week">Semana</button><button type="button" class="on" data-audit-period="month">Mes</button><button type="button" data-audit-period="custom">Rango</button></div>
             <div class="audit-custom-range" id="auditCustomRange" hidden><div class="field"><label for="auditStartDate">Desde</label><input type="date" id="auditStartDate" /></div><div class="field"><label for="auditEndDate">Hasta</label><input type="date" id="auditEndDate" /></div><button class="btn btn-primary" type="button" id="auditApplyRange"><i class="ph-bold ph-funnel"></i> Aplicar</button></div>
           </div>
           <div class="audit-toolbar">
-            <label class="audit-search" for="auditSearch"><i class="ph-bold ph-magnifying-glass"></i><input type="search" id="auditSearch" aria-label="Buscar evento, usuario, venta, mesa o motivo" placeholder="Buscar evento, usuario, venta, mesa o motivo" autocomplete="off" /></label>
+            <label class="audit-search" for="auditSearch"><i class="ph-bold ph-magnifying-glass"></i><input type="search" id="auditSearch" aria-label="Buscar evento, usuario, venta, mesa, gasto o motivo" placeholder="Buscar evento, usuario, venta, mesa, gasto o motivo" autocomplete="off" /></label>
             <div class="field"><label for="auditBranchFilter"><i class="ph-bold ph-storefront"></i> Sucursal</label><select id="auditBranchFilter"><option value="all">Todas las sucursales</option><option value="general">General</option></select></div>
             <div class="field"><label for="auditPageSize"><i class="ph-bold ph-list-numbers"></i> Mostrar</label><select id="auditPageSize"><option value="10">10 por página</option><option value="20">20 por página</option><option value="50">50 por página</option></select></div>
             <button class="btn btn-ghost" type="button" id="auditRefreshBtn"><i class="ph-bold ph-arrows-clockwise"></i> Actualizar</button>
@@ -4037,6 +4043,24 @@
     </div>
   </div>
 
+  <!-- Modal: cuentas de Bancos cuyos gastos restan en Ventas por sucursal -->
+  <div class="modal-bg" id="bancosAccountsModal">
+    <div class="modal bancos-accounts-modal" role="dialog" aria-modal="true" aria-labelledby="bancosAccountsTitle">
+      <div class="xe-head">
+        <span class="xe-head-icon" aria-hidden="true"><i class="ph-duotone ph-sliders-horizontal"></i></span>
+        <div>
+          <h3 id="bancosAccountsTitle">¿Qué cuentas de Bancos cuentan aquí?</h3>
+          <p class="hint">Los gastos que Bancos manda se restan de la utilidad sólo si salen de una cuenta encendida. Apaga la cuenta de las cajas (p. ej. EFECTIVO PRINCIPAL): lo que sale de ahí ya viene en los cortes. En Bancos no cambia nada.</p>
+        </div>
+      </div>
+      <div class="bancos-accounts-list" id="bancosAccountsList"></div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" type="button" id="bancosAccountsCancel">Cancelar</button>
+        <button class="btn btn-primary" type="button" id="bancosAccountsSave"><i class="ph-bold ph-floppy-disk"></i> Guardar</button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-bg" id="purchaseSupplierModal"><div class="modal" style="max-width:720px"><h3><i class="ph-bold ph-truck"></i> <span id="purchaseSupplierModalTitle">Nuevo proveedor</span></h3><form id="purchaseSupplierForm"><input type="hidden" id="purchaseSupplierId" /><div class="row-2"><div class="field"><label>Nombre *</label><input id="purchaseSupplierName" required maxlength="120" /></div><div class="field"><label>RFC / identificación fiscal</label><input id="purchaseSupplierTaxId" maxlength="30" /></div><div class="field"><label>Contacto</label><input id="purchaseSupplierContact" maxlength="100" /></div><div class="field"><label>Teléfono</label><input id="purchaseSupplierPhone" maxlength="30" /></div><div class="field"><label>Correo</label><input id="purchaseSupplierEmail" type="email" maxlength="120" /></div><div class="field"><label>Dirección</label><input id="purchaseSupplierAddress" maxlength="220" /></div></div><div class="field"><label>Notas</label><input id="purchaseSupplierNotes" maxlength="300" /></div><label class="purchase-active-check"><input id="purchaseSupplierActive" type="checkbox" checked /> Proveedor activo</label><div class="modal-actions"><button class="btn btn-ghost" type="button" onclick="closeModal('purchaseSupplierModal')">Cancelar</button><button class="btn btn-primary" type="submit"><i class="ph-bold ph-floppy-disk"></i> Guardar proveedor</button></div></form></div></div>
 
   <div class="modal-bg" id="purchaseOrderModal"><div class="modal purchase-order-modal"><h3><i class="ph-bold ph-shopping-cart-simple"></i> <span id="purchaseOrderModalTitle">Nueva orden de compra</span></h3><form id="purchaseOrderForm"><div class="purchase-order-head-fields"><div class="field"><label>Proveedor *</label><select id="purchaseOrderSupplier" required></select></div><div class="field"><label>Sucursal receptora *</label><select id="purchaseOrderBranch" required></select></div><div class="field"><label>Fecha de orden *</label><input type="date" id="purchaseOrderDate" required /></div><div class="field"><label>Entrega esperada</label><input type="date" id="purchaseExpectedDate" /></div></div><div class="purchase-items-head"><div><b>Productos de la orden</b><span>El costo configurado se carga automáticamente; puedes modificarlo para esta compra y se promediará al recibirla.</span></div><button class="btn btn-ghost btn-sm" type="button" id="purchaseAddOrderItem"><i class="ph-bold ph-plus"></i> Producto</button></div><div class="purchase-item-columns" aria-hidden="true"><span>Producto</span><span>Cantidad</span><span>Costo unitario</span><span>Importe</span><span></span></div><div id="purchaseOrderItems"></div><div class="purchase-order-total">Total de la orden <strong id="purchaseOrderTotal">$0.00</strong></div><div class="field"><label>Notas</label><input id="purchaseOrderNotes" maxlength="300" placeholder="Condiciones, factura, referencia…" /></div><div class="modal-actions"><button class="btn btn-ghost" type="button" onclick="closeModal('purchaseOrderModal')">Cancelar</button><button class="btn btn-primary" id="purchaseOrderSubmit" type="submit"><i class="ph-bold ph-check-circle"></i> Crear orden</button></div></form></div></div>
@@ -6143,6 +6167,10 @@
           <label for="supplyDesc"><i class="ph-bold ph-text-align-left"></i> Notas / presentación</label>
           <textarea id="supplyDesc" rows="2" maxlength="300" placeholder="Ej. Paquete de 50 piezas, bolsa de 2 kg congelada…"></textarea>
         </div>
+        <div class="toggle-row">
+          <div class="t-info"><i class="ph-bold ph-fork-knife"></i><div><b>No descontar al comer aquí</b><span>Vajilla que se presta en el local (platos, vasos…). En ventas con «Comer aquí» no baja inventario ni suma costo; en llevar y domicilio sí.</span></div></div>
+          <label class="switch"><input type="checkbox" id="supplySkipDineIn" /><span class="track"></span></label>
+        </div>
         <div class="toggle-row" style="margin-bottom:0">
           <div class="t-info"><i class="ph-bold ph-check-circle"></i><div><b>Insumo activo</b><span>Disponible para recetas, compras, traslados e inventarios</span></div></div>
           <label class="switch"><input type="checkbox" id="supplyActive" checked /><span class="track"></span></label>
@@ -6252,8 +6280,8 @@
   <script src="/static/vendor/qz-tray.js?v=2.3.0"></script>
   <script src="/static/js/whatsapp.js?v=20261009-whatsapp-inbox-app"></script>
   <script src="/static/js/whatsapp-bot.js?v=20261101-activity-inbox-1"></script>
-  <script src="/static/js/app.js?v=20261221-sbr3-xesplit2"></script>
-  <script src="/static/js/insumos.js?v=20261216-rb-ai"></script>
+  <script src="/static/js/app.js?v=20261221-sbr4-xeaccounts-auditexp1-dinein"></script>
+  <script src="/static/js/insumos.js?v=20261221-dinein"></script>
   <script src="/static/js/recipe-bulk.js?v=20261216-rb-resale2"></script>
   <script src="/static/js/sales-products.js?v=20261218-livecost"></script>
   <script src="/static/js/cost-history.js?v=20261218-costhist1"></script>

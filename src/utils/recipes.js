@@ -119,7 +119,27 @@ async function ensureSupplyRecipeSchema(t) {
   if (!hasDeductFull) {
     await t.run('ALTER TABLE {s}.product_recipe_items ADD COLUMN IF NOT EXISTS deduct_full SMALLINT NOT NULL DEFAULT 0');
   }
+  // "No descontar al comer aquí": vajilla (platos, vasos) que se presta en el local y no se entrega
+  // como insumo. Se agrega sola por negocio, sin migración previa.
+  const hasDineInSkip = await t.get(
+    `SELECT 1 AS ok FROM information_schema.columns
+     WHERE table_schema = $1 AND table_name = 'products' AND column_name = 'skip_stock_dine_in'`,
+    [t.schema]
+  );
+  if (!hasDineInSkip) {
+    await t.run('ALTER TABLE {s}.products ADD COLUMN IF NOT EXISTS skip_stock_dine_in SMALLINT NOT NULL DEFAULT 0');
+  }
   ensuredSchemas.add(t.schema);
+}
+
+/** Ids de los insumos marcados "no descontar al comer aquí" (Set vacío si no hay ninguno). */
+async function loadDineInSkipIds(t) {
+  await ensureSupplyRecipeSchema(t);
+  const rows = await t.all(
+    `SELECT id FROM {s}.products
+     WHERE COALESCE(item_type,'product') = 'supply' AND COALESCE(skip_stock_dine_in, 0) = 1`
+  );
+  return new Set(rows.map((row) => Number(row.id)));
 }
 
 /**
@@ -189,11 +209,14 @@ function detectRecipeCycle(graph, productId, nextComponents) {
 /**
  * Recursively expands a product's recipe into leaf stock deductions.
  * Returns null if the product has no recipe (meaning deduct the product itself).
+ * `skipIds` (optional Set): componentes que NO se descuentan (ni su sub-receta), p. ej. la vajilla
+ * al comer en el local. Con receta pero todo omitido devuelve [] (no null): no se descuenta nada.
  */
-function expandProductRecipe(productId, graph, maxDepth = 8) {
+function expandProductRecipe(productId, graph, maxDepth = 8, skipIds = null) {
   const rootId = Number(productId);
   const rootEdges = graph?.get(rootId);
   if (!rootEdges || !rootEdges.length) return null;
+  const skip = skipIds && skipIds.size ? skipIds : null;
 
   const totals = new Map();
   function walk(currentId, multiplier, depth, ancestors) {
@@ -206,6 +229,7 @@ function expandProductRecipe(productId, graph, maxDepth = 8) {
       const compId = Number(edge.componentId);
       const qty = n(edge.quantity);
       if (!compId || qty <= 0) continue;
+      if (skip && skip.has(compId)) continue;
       const nextMultiplier = n(multiplier * qty);
       if (nextMultiplier <= 0) continue;
       if (ancestors.has(compId)) {
@@ -241,7 +265,9 @@ function expandSaleItemsWithGraph(graph, items) {
     const soldQty = Math.max(0, n(item?.qty ?? item?.quantity ?? 0));
     if (soldQty <= 0) continue;
 
-    if (Array.isArray(item?.stockDeductions) && item.stockDeductions.length) {
+    // Una venta "comer aquí" cuyo renglón perdió todos sus componentes conserva su foto vacía:
+    // sin esta excepción se re-expandiría la receta viva y se descontaría la vajilla al vender/cancelar.
+    if (Array.isArray(item?.stockDeductions) && (item.stockDeductions.length || item.dineIn === true)) {
       for (const entry of item.stockDeductions) {
         const compId = Number(entry?.id ?? entry?.productId ?? entry?.componentId ?? 0);
         const perUnitQty = Math.max(0, n(entry?.qty ?? entry?.quantity ?? 0));
@@ -273,20 +299,25 @@ async function expandSaleItemsToStockDeltas(tOrGraph, items) {
 /**
  * Attaches immutable `stockDeductions` snapshots (per 1 sold unit) to order items
  * that have recipes, so future recipe edits do not corrupt cancellations or historical audits.
+ * Con `dineIn` (venta para comer en el local) los insumos marcados "no descontar al comer aquí"
+ * quedan fuera de la foto y cada renglón lleva `dineIn: true` (lo usan reportes y cancelaciones).
  */
-async function attachStockDeductionsToItems(t, items) {
+async function attachStockDeductionsToItems(t, items, { dineIn = false } = {}) {
   const list = parseItems(items);
   if (!list.length) return list;
+  const skipIds = dineIn ? await loadDineInSkipIds(t) : null;
+  const flag = (item) => (dineIn ? { ...item, dineIn: true } : item);
   const graph = await loadRecipeGraph(t);
-  if (!graph.size) return list;
+  if (!graph.size) return list.map(flag);
   return list.map((item) => {
     if (Array.isArray(item?.stockDeductions) && item.stockDeductions.length) return item;
     const productId = Number(item?.id ?? item?.product_id ?? 0);
-    if (!productId) return item;
-    const expanded = expandProductRecipe(productId, graph);
-    if (!expanded || !expanded.length) return item;
+    if (!productId) return flag(item);
+    const expanded = expandProductRecipe(productId, graph, 8, skipIds);
+    if (!expanded) return flag(item);
+    if (!expanded.length && !(skipIds && skipIds.size)) return flag(item);
     return {
-      ...item,
+      ...flag(item),
       stockDeductions: expanded.map((entry) => ({ id: entry.productId, qty: entry.quantity })),
     };
   });
@@ -638,6 +669,7 @@ module.exports = {
   normalizeSupplyCategory,
   productDisplayUnit,
   ensureSupplyRecipeSchema,
+  loadDineInSkipIds,
   activeInventoryProductWhere,
   loadRecipeGraph,
   detectRecipeCycle,

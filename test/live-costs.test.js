@@ -125,7 +125,7 @@ test('los tres reportes de ventas usan el costo vigente de la receta', () => {
   assert.match(sales, /req\.tdb\.all\(branchBreakdownSql, costParams\)/);
   assert.match(sales, /req\.tdb\.all\(ordersSql, orderParams\)/);
   // /by-product y producto del detalle: mismo criterio en JS
-  assert.equal((sales.match(/pickUnitCost\(liveCosts\.get\(productId\)/g) || []).length, 2);
+  assert.equal((sales.match(/pickUnitCost\(liveCostFor\(liveCosts, productId, item\)/g) || []).length, 2);
   // ya no se prefiere el cogs_total guardado en la orden cuando hay renglones
   assert.doesNotMatch(sales, /COALESCE\(o\.cogs_total, item_cost\.cogs, 0\)/);
 });

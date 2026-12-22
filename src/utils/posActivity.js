@@ -179,6 +179,7 @@ function saleChannelLabel({ delivery, tableNumber, selfService } = {}) {
   if (selfService) return 'Autoservicio';
   if (tableNumber) return `Mesa ${tableNumber}`;
   if (delivery === 'domicilio') return 'Domicilio';
+  if (delivery === 'comer_sucursal') return 'Comer aquí';
   return 'Mostrador';
 }
 

@@ -3,14 +3,15 @@ const { requireAuth, requireOwner, requireModules, allowCashierModules } = requi
 const { ensureCostingSchema, money } = require('../utils/costing');
 const { ensurePurchasingSchema } = require('../utils/purchasing');
 const { expenseKind, emptyCosts, groupExpenseRows, salesResult } = require('../utils/salesResult');
-const { loadLiveCosts, liveCostsJson, pickUnitCost, itemUnitCostSql } = require('../utils/liveCosts');
+const { loadLiveCosts, liveCostFor, liveCostsJson, pickUnitCost, itemUnitCostSql } = require('../utils/liveCosts');
 const { buildCostHistory } = require('../utils/costHistory');
 const { productDisplayUnit, normalizeSupplyCategory } = require('../utils/recipes');
 const { loadResaleMarks } = require('../utils/recipeResale');
-const { getSetting } = require('../db');
+const { getSetting, setSetting } = require('../db');
 const {
   PAYMENT_METHODS: EXTERNAL_PAYMENT_METHODS, SETTINGS: EXTERNAL_SETTINGS, ensureExternalExpensesSchema, parseManualExternalExpense,
-  cleanText: cleanExternalText,
+  cleanText: cleanExternalText, accountKey, accountLabel, isBancosRef, parseAccountRules, normalizeAccountRules, accountCounts,
+  excludedAccountNames,
 } = require('../utils/externalExpenses');
 const crypto = require('crypto');
 const { DUPLICATE_WINDOW_SECONDS, cleanRequestId, lockSubmission, duplicateMessage } = require('../utils/submissionGuard');
@@ -684,7 +685,7 @@ router.get('/detail', async (req, res, next) => {
           const name = String(item?.name || 'Producto');
           const qty = Math.max(0, Number(item?.qty || item?.quantity || 0));
           const price = Number(item?.price || 0);
-          const unitCost = pickUnitCost(liveCosts.get(productId), item?.unitCost ?? item?.unit_cost, costMap.get(productId));
+          const unitCost = pickUnitCost(liveCostFor(liveCosts, productId, item), item?.unitCost ?? item?.unit_cost, costMap.get(productId));
           const key = productId ? `id:${productId}` : `name:${name}`;
           const current = productMap.get(key) || { productId: productId || null, name, quantity: 0, sales: 0, cogs: 0 };
           current.quantity += qty;
@@ -807,6 +808,13 @@ function externalRowView(row) {
     createdBy: row.created_by || '',
     createdAt: row.created_at_label || '',
     editable: row.source === 'manual',
+    // De Bancos: su referencia (no cambia entre fotos) y si cuenta aquí. 'account' = su cuenta de
+    // Bancos está apagada; 'row' = el dueño lo quitó de ChatbotPro.
+    ref: row.source === 'bancos' ? (row.source_ref || '') : '',
+    counted: !row.excluded_reason,
+    excludedReason: row.excluded_reason || '',
+    excludedBy: row.excluded_by || '',
+    excludedAt: row.excluded_at_label || '',
     splitGroup: row.split_group || '',
     splitMode: row.split_mode || '',
     splitTotal: row.split_total == null ? null : money(row.split_total),
@@ -829,7 +837,20 @@ router.get('/range', async (req, res, next) => {
     const costParams = [...params, liveCostsJson(await loadLiveCosts(req.tdb))];
     const liveCostRef = `$${costParams.length}`;
     const includeExternal = req.user.role !== 'cashier';
-    if (includeExternal) await ensureExternalExpensesSchema(req.tdb);
+    // Gastos de Bancos que no cuentan: los de cuentas apagadas y los que el dueño quitó.
+    let excludedAccounts = [];
+    let undecidedAccounts = [];
+    if (includeExternal) {
+      await ensureExternalExpensesSchema(req.tdb);
+      const [rulesRaw, accountRows] = await Promise.all([
+        getSetting(req.tdb, EXTERNAL_SETTINGS.accounts, ''),
+        req.tdb.all("SELECT DISTINCT account_name FROM {s}.external_expenses WHERE source = 'bancos'"),
+      ]);
+      const rules = parseAccountRules(rulesRaw);
+      const names = accountRows.map((row) => row.account_name || '');
+      excludedAccounts = excludedAccountNames(rules, names);
+      undecidedAccounts = [...new Set(names.filter((name) => !rules.has(accountKey(name))).map(accountLabel))];
+    }
 
     const salesSql = `
       WITH ${costedOrdersCteSql(liveCostRef)}
@@ -889,6 +910,8 @@ router.get('/range', async (req, res, next) => {
       GROUP BY o.payment_method`;
 
     const externalClause = externalBranchClause(branchFilter.key, params.length);
+    const externalParams = [...params, excludedAccounts];
+    const excludedAccountsRef = `$${externalParams.length}::text[]`;
     const externalTotalsSql = `
       SELECT COALESCE(NULLIF(e.branch_id, 0)::text, 'general') AS key,
              MAX(COALESCE(b.name, NULLIF(e.branch_name, ''), 'Sin sucursal')) AS name,
@@ -899,17 +922,27 @@ router.get('/range', async (req, res, next) => {
       LEFT JOIN {s}.branches b ON b.id = e.branch_id
       WHERE e.expense_date BETWEEN $1::date AND $2::date
         ${externalClause}
+        AND NOT (e.source = 'bancos' AND (
+          e.account_name = ANY(${excludedAccountsRef})
+          OR EXISTS (SELECT 1 FROM {s}.external_expense_exclusions x WHERE x.source = e.source AND x.source_ref = e.source_ref)))
       GROUP BY NULLIF(e.branch_id, 0)`;
     const externalListSql = `
-      SELECT e.id, e.source, e.kind, e.origin, e.branch_id,
+      SELECT e.id, e.source, e.source_ref, e.kind, e.origin, e.branch_id,
              COALESCE(b.name, NULLIF(e.branch_name, ''), '') AS branch_name,
              to_char(e.expense_date, 'YYYY-MM-DD') AS expense_date, e.concept, e.category_name,
              e.payment_method, e.account_name, e.amount::float AS amount, e.notes, e.created_by,
              to_char(e.created_at AT TIME ZONE '${TZ}', 'DD/MM/YYYY HH24:MI') AS created_at_label,
              e.split_group, e.split_mode, e.split_total::float AS split_total,
-             CASE WHEN e.split_group IS NULL THEN 1 ELSE (SELECT COUNT(*)::int FROM {s}.external_expenses g WHERE g.split_group = e.split_group) END AS split_count
+             CASE WHEN e.split_group IS NULL THEN 1 ELSE (SELECT COUNT(*)::int FROM {s}.external_expenses g WHERE g.split_group = e.split_group) END AS split_count,
+             CASE WHEN e.source <> 'bancos' THEN ''
+                  WHEN e.account_name = ANY(${excludedAccountsRef}) THEN 'account'
+                  WHEN x.source_ref IS NOT NULL THEN 'row'
+                  ELSE '' END AS excluded_reason,
+             x.excluded_by,
+             to_char(x.excluded_at AT TIME ZONE '${TZ}', 'DD/MM/YYYY HH24:MI') AS excluded_at_label
       FROM {s}.external_expenses e
       LEFT JOIN {s}.branches b ON b.id = e.branch_id
+      LEFT JOIN {s}.external_expense_exclusions x ON e.source = 'bancos' AND x.source = e.source AND x.source_ref = e.source_ref
       WHERE e.expense_date BETWEEN $1::date AND $2::date
         ${externalClause}
       ORDER BY e.expense_date DESC, e.created_at DESC, e.id DESC
@@ -922,8 +955,8 @@ router.get('/range', async (req, res, next) => {
       req.tdb.all(customPaymentsSql, params),
       req.tdb.all('SELECT id, name, active FROM {s}.branches ORDER BY active DESC, name ASC'),
       getSetting(req.tdb, 'custom_payment_methods_json', '[]'),
-      includeExternal ? req.tdb.all(externalTotalsSql, params) : [],
-      includeExternal ? req.tdb.all(externalListSql, params) : [],
+      includeExternal ? req.tdb.all(externalTotalsSql, externalParams) : [],
+      includeExternal ? req.tdb.all(externalListSql, externalParams) : [],
       includeExternal ? Promise.all([
         getSetting(req.tdb, BANCOS_KEY_SETTINGS.hash, ''),
         getSetting(req.tdb, EXTERNAL_SETTINGS.syncedAt, ''),
@@ -1031,11 +1064,19 @@ router.get('/range', async (req, res, next) => {
         custom,
       },
       branchBreakdown: rows,
-      external: includeExternal ? {
-        rows: externalList.slice(0, 3000).map(externalRowView),
-        truncated: externalList.length > 3000,
-        bancos: { connected: Boolean(keyHash), syncedAt: syncedAt || null, syncFrom: syncFrom || null },
-      } : null,
+      external: includeExternal ? (() => {
+        const list = externalList.slice(0, 3000).map(externalRowView);
+        const left = list.filter((row) => !row.counted);
+        return {
+          rows: list,
+          truncated: externalList.length > 3000,
+          bancos: { connected: Boolean(keyHash), syncedAt: syncedAt || null, syncFrom: syncFrom || null },
+          // Lo de Bancos que no resta aquí (en el periodo y filtro elegidos).
+          excluded: { count: left.length, amount: money(left.reduce((sum, row) => sum + Number(row.amount || 0), 0)) },
+          accounts: { excluded: excludedAccounts.map(accountLabel), undecided: undecidedAccounts },
+          canManage: req.user.role === 'owner',
+        };
+      })() : null,
     });
   } catch (error) {
     next(error);
@@ -1079,7 +1120,7 @@ async function editableExternal(req, res) {
   if (!Number.isSafeInteger(id) || id <= 0) { res.status(400).json({ error: 'Gasto inválido' }); return null; }
   const row = await req.tdb.get('SELECT id, source, created_by, split_group FROM {s}.external_expenses WHERE id = $1', [id]);
   if (!row) { res.status(404).json({ error: 'El gasto ya no existe' }); return null; }
-  if (row.source !== 'manual') { res.status(409).json({ error: 'Este gasto viene de Bancos: corrígelo o bórralo allá y se actualizará aquí en la siguiente sincronización.' }); return null; }
+  if (row.source !== 'manual') { res.status(409).json({ error: 'Este gasto viene de Bancos: para que no cuente aquí usa «Quitar de ChatbotPro» (en Bancos no cambia nada); para corregirlo, hazlo en Bancos.' }); return null; }
   if (req.user.role !== 'owner' && row.created_by !== req.user.username) { res.status(403).json({ error: 'Sólo el dueño o quien lo capturó puede modificar este gasto' }); return null; }
   return row;
 }
@@ -1124,6 +1165,98 @@ router.post('/external-expenses/categories', requireModules('ventas'), async (re
     }
     await req.tdb.run('INSERT INTO {s}.expense_categories (name) VALUES ($1) ON CONFLICT DO NOTHING', [name]);
     res.json({ ok: true, name, existed: false });
+  } catch (error) { next(error); }
+});
+
+// ───────────── Gastos de Bancos: qué cuenta en ChatbotPro (Bancos no se toca) ─────────────
+
+function requireExternalOwner(req, res) {
+  if (req.user.role === 'owner') return true;
+  res.status(403).json({ error: 'Sólo el dueño decide qué gastos de Bancos cuentan aquí' });
+  return false;
+}
+
+// Cuentas de Bancos que han mandado gastos (y las que ya tienen regla), con si cuentan aquí.
+router.get('/external-expenses/bancos/accounts', requireModules('ventas'), async (req, res, next) => {
+  try {
+    await ensureExternalExpensesSchema(req.tdb);
+    const [rulesRaw, rows] = await Promise.all([
+      getSetting(req.tdb, EXTERNAL_SETTINGS.accounts, ''),
+      req.tdb.all(`SELECT account_name, COUNT(*)::int AS count, COALESCE(SUM(amount), 0)::float AS amount,
+                          to_char(MAX(expense_date), 'YYYY-MM-DD') AS last_date
+                     FROM {s}.external_expenses WHERE source = 'bancos' GROUP BY account_name`),
+    ]);
+    const rules = parseAccountRules(rulesRaw);
+    const byKey = new Map();
+    for (const row of rows) {
+      const key = accountKey(row.account_name);
+      const item = byKey.get(key) || { name: cleanExternalText(row.account_name, 120), count: 0, amount: 0, lastDate: null };
+      item.count += Number(row.count || 0);
+      item.amount = money(item.amount + Number(row.amount || 0));
+      if (row.last_date && (!item.lastDate || row.last_date > item.lastDate)) item.lastDate = row.last_date;
+      byKey.set(key, item);
+    }
+    for (const [key, rule] of rules) {
+      if (!byKey.has(key)) byKey.set(key, { name: rule.name, count: 0, amount: 0, lastDate: null });
+    }
+    const accounts = [...byKey.entries()].map(([key, item]) => ({
+      key,
+      name: item.name,
+      label: accountLabel(item.name),
+      counts: accountCounts(rules, item.name),
+      decided: rules.has(key),
+      count: item.count,
+      amount: item.amount,
+      lastDate: item.lastDate,
+    })).sort((a, b) => (a.name === '') - (b.name === '') || b.count - a.count || a.label.localeCompare(b.label, 'es'));
+    res.set('Cache-Control', 'no-store');
+    res.json({ accounts, canManage: req.user.role === 'owner' });
+  } catch (error) { next(error); }
+});
+
+router.put('/external-expenses/bancos/accounts', requireModules('ventas'), async (req, res, next) => {
+  try {
+    if (!requireExternalOwner(req, res)) return;
+    const result = normalizeAccountRules(req.body);
+    if (result.error) return res.status(400).json({ error: result.error });
+    await setSetting(req.tdb, EXTERNAL_SETTINGS.accounts, result.json);
+    const off = [...result.rules.values()].filter((rule) => !rule.counts).map((rule) => accountLabel(rule.name));
+    res.json({ ok: true, excluded: off });
+  } catch (error) { next(error); }
+});
+
+// Quitar un gasto de Bancos de ChatbotPro (deja de restar aquí; en Bancos sigue igual). Se liga a la
+// referencia de Bancos, no al id: cada foto nueva vuelve a crear los renglones con otro id.
+router.post('/external-expenses/bancos/exclude', requireModules('ventas'), async (req, res, next) => {
+  try {
+    if (!requireExternalOwner(req, res)) return;
+    const ref = String(req.body?.ref || '');
+    if (!isBancosRef(ref)) return res.status(400).json({ error: 'Gasto de Bancos inválido' });
+    await ensureExternalExpensesSchema(req.tdb);
+    const row = await req.tdb.get(
+      `SELECT concept, amount, to_char(expense_date, 'YYYY-MM-DD') AS expense_date
+         FROM {s}.external_expenses WHERE source = 'bancos' AND source_ref = $1`,
+      [ref]
+    );
+    if (!row) return res.status(404).json({ error: 'Ese gasto ya no viene en la información de Bancos. Actualiza la pantalla.' });
+    await req.tdb.run(
+      `INSERT INTO {s}.external_expense_exclusions (source, source_ref, concept, amount, expense_date, excluded_by)
+       VALUES ('bancos', $1, $2, $3, $4::date, $5)
+       ON CONFLICT (source, source_ref) DO NOTHING`,
+      [ref, row.concept, row.amount, row.expense_date, req.user.username || '']
+    );
+    res.json({ ok: true });
+  } catch (error) { next(error); }
+});
+
+router.post('/external-expenses/bancos/restore', requireModules('ventas'), async (req, res, next) => {
+  try {
+    if (!requireExternalOwner(req, res)) return;
+    const ref = String(req.body?.ref || '');
+    if (!isBancosRef(ref)) return res.status(400).json({ error: 'Gasto de Bancos inválido' });
+    await ensureExternalExpensesSchema(req.tdb);
+    const result = await req.tdb.run("DELETE FROM {s}.external_expense_exclusions WHERE source = 'bancos' AND source_ref = $1", [ref]);
+    res.json({ ok: true, restored: Number(result?.rowCount ?? result?.changes ?? 0) });
   } catch (error) { next(error); }
 });
 
@@ -1356,7 +1489,7 @@ router.get('/by-product', async (req, res, next) => {
 
         const name = String(item?.name || catalog?.name || 'Producto').trim() || 'Producto';
         const price = Math.max(0, Number(item?.price || 0));
-        const unitCost = pickUnitCost(liveCosts.get(productId), item?.unitCost ?? item?.unit_cost, catalog?.unit_cost);
+        const unitCost = pickUnitCost(liveCostFor(liveCosts, productId, item), item?.unitCost ?? item?.unit_cost, catalog?.unit_cost);
         const lineSales = price * qty;
         const lineCogs = unitCost * qty;
 

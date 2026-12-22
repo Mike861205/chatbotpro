@@ -53,6 +53,11 @@ function safeText(value, max = 200) {
   return String(value || '').trim().slice(0, max);
 }
 
+// Casilla del formulario (true/1/'1'/'true') -> 1 o 0 para la columna SMALLINT.
+function flagValue(raw) {
+  return raw === true || raw === 1 || raw === '1' || raw === 'true' ? 1 : 0;
+}
+
 async function assertSupplyBarcodeAvailable(t, barcode, excludeId = null) {
   if (!barcode) return;
   const row = await t.get(
@@ -75,6 +80,7 @@ router.get('/', async (req, res, next) => {
                 COALESCE(unit_cost, 0)::float AS unit_cost,
                 COALESCE(min_stock, 0)::float AS min_stock,
                 COALESCE(supply_active, 1) AS supply_active,
+                COALESCE(skip_stock_dine_in, 0) AS skip_stock_dine_in,
                 created_at
          FROM {s}.products
          WHERE COALESCE(item_type, 'product') = 'supply'
@@ -144,6 +150,7 @@ router.get('/', async (req, res, next) => {
         unitCost,
         minStock,
         active,
+        skipStockDineIn: Number(row.skip_stock_dine_in) === 1,
         globalStock,
         stockValue,
         isLowStock,
@@ -875,6 +882,7 @@ router.post('/', async (req, res, next) => {
     const branchIdInput = Number(req.body?.branchId ?? req.body?.branch_id ?? 0);
     const rawInitialStocks = Array.isArray(req.body?.initialStocks) ? req.body.initialStocks : null;
     const active = req.body?.active === false || req.body?.active === 0 || req.body?.active === '0' ? 0 : 1;
+    const skipStockDineIn = flagValue(req.body?.skipStockDineIn ?? req.body?.skip_stock_dine_in);
     const barcode = normalizeProductBarcode(req.body?.barcode);
 
     if (!Number.isFinite(unitCost) || unitCost < 0) return res.status(400).json({ error: 'El costo unitario no puede ser negativo' });
@@ -905,10 +913,10 @@ router.post('/', async (req, res, next) => {
       await assertSupplyBarcodeAvailable(tx, barcode);
       const inserted = await tx.get(
         `INSERT INTO {s}.products
-         (name, description, price, unit_cost, active, pos_active, item_type, supply_category, stock_unit, min_stock, supply_active, barcode)
-         VALUES ($1, $2, 0, $3, 0, 0, 'supply', $4, $5, $6, $7, $8)
+         (name, description, price, unit_cost, active, pos_active, item_type, supply_category, stock_unit, min_stock, supply_active, barcode, skip_stock_dine_in)
+         VALUES ($1, $2, 0, $3, 0, 0, 'supply', $4, $5, $6, $7, $8, $9)
          RETURNING id`,
-        [name, description, preciseCost(unitCost), supplyCategory, stockUnit, n(minStock), active, barcode]
+        [name, description, preciseCost(unitCost), supplyCategory, stockUnit, n(minStock), active, barcode, skipStockDineIn]
       );
       const supplyId = Number(inserted.id);
 
@@ -1029,6 +1037,8 @@ router.put('/:id', async (req, res, next) => {
       const barcode = Object.prototype.hasOwnProperty.call(req.body || {}, 'barcode')
         ? normalizeProductBarcode(req.body.barcode)
         : normalizeProductBarcode(existing.barcode);
+      const skipRaw = req.body?.skipStockDineIn ?? req.body?.skip_stock_dine_in;
+      const skipStockDineIn = skipRaw === undefined ? (Number(existing.skip_stock_dine_in) === 1 ? 1 : 0) : flagValue(skipRaw);
 
       if (!Number.isFinite(unitCost) || unitCost < 0) throw Object.assign(new Error('El costo unitario no puede ser negativo'), { statusCode: 400 });
       if (!Number.isFinite(minStock) || minStock < 0) throw Object.assign(new Error('El stock mínimo no puede ser negativo'), { statusCode: 400 });
@@ -1041,9 +1051,10 @@ router.put('/:id', async (req, res, next) => {
         `UPDATE {s}.products
          SET name = $1, description = $2, supply_category = $3, stock_unit = $4,
              unit_cost = $5, min_stock = $6, supply_active = $7, barcode = $8,
+             skip_stock_dine_in = $10,
              active = 0, pos_active = 0, price = 0
          WHERE id = $9`,
-        [name, description, supplyCategory, stockUnit, nextCost, n(minStock), active, barcode, id]
+        [name, description, supplyCategory, stockUnit, nextCost, n(minStock), active, barcode, id, skipStockDineIn]
       );
       await tx.run(
         `UPDATE {s}.inventory_items SET unit = $1, updated_at = now() WHERE product_id = $2`,

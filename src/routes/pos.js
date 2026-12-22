@@ -14,7 +14,8 @@ const { ensureCostingSchema, itemsCost, preciseCost } = require('../utils/costin
 const { ensurePurchasingSchema } = require('../utils/purchasing');
 const { isPayrollCategoryName, listAdvanceEmployees, resolveAdvanceEmployee, advanceConcept, recordAdvance, releaseAdvance } = require('../utils/payrollAdvances');
 const { ensureBranchStockSchema, initializeBranchStock, applyBranchSaleStock, restoreBranchSaleStock } = require('../utils/branchStock');
-const { attachStockDeductionsToItems } = require('../utils/recipes');
+const { attachStockDeductionsToItems, loadDineInSkipIds } = require('../utils/recipes');
+const { loadLiveCosts } = require('../utils/liveCosts');
 const { DUPLICATE_WINDOW_SECONDS, cleanRequestId, lockSubmission, duplicateMessage } = require('../utils/submissionGuard');
 const { emitNewOrder, emitSelfServiceStatus } = require('../notifications');
 const { notifyPosActivity, saleChannelLabel } = require('../utils/posActivity');
@@ -1028,7 +1029,9 @@ async function normalizeTenantPayment(t, method, paymentInput, total, cashReceiv
   return normalizePayment(method, paymentInput, total, cashReceivedInput, customMethods);
 }
 
-async function normalizePosItems(t, inputItems) {
+// `dineIn`: venta para comer en el local. Los insumos marcados "no descontar al comer aquí" (vajilla)
+// ni descuentan inventario ni suman costo en esa venta; los renglones quedan con `dineIn: true`.
+async function normalizePosItems(t, inputItems, { dineIn = false } = {}) {
   const items = Array.isArray(inputItems) ? inputItems : [];
   if (!items.length) throw badRequest('Agrega al menos un producto al ticket');
   const ids = [...new Set(items.map((item) => Number(item.productId ?? item.id)).filter((id) => Number.isInteger(id) && id > 0))];
@@ -1042,6 +1045,12 @@ async function normalizePosItems(t, inputItems) {
   const taxConfig = await loadProductTaxConfig(t);
   const isGrocery = (await getSetting(t, 'business_type', 'restaurant')) === 'grocery';
   const byId = new Map(rows.map((row) => [Number(row.id), row]));
+  // Costo que NO se carga por la vajilla omitida (por unidad), sólo si la venta es "comer aquí".
+  const dineLive = dineIn ? await loadLiveCosts(t) : null;
+  const dineSaving = (productId) => {
+    const reduced = dineLive?.dine?.get(Number(productId));
+    return reduced === undefined ? 0 : Math.max(0, (dineLive.get(Number(productId)) || 0) - reduced);
+  };
   const normalized = items.map((item) => {
     const product = byId.get(Number(item.productId ?? item.id));
     const qty = Number(item.qty);
@@ -1063,7 +1072,7 @@ async function normalizePosItems(t, inputItems) {
     const presentation = isGrocery ? String(product.grocery_presentation || '').trim() : '';
     const productName = presentation && !String(product.name).toLocaleLowerCase('es').includes(presentation.toLocaleLowerCase('es'))
       ? `${product.name} · ${presentation}` : product.name;
-    const unitCost = preciseCost(product.unit_cost);
+    const unitCost = preciseCost(Math.max(0, product.unit_cost - dineSaving(product.id)));
     const effectivePrice = hasCustomLine && Number.isFinite(requestedPrice) && requestedPrice >= 0
       ? n(requestedPrice)
       : effectiveProductPrice(product.price, taxConfig);
@@ -1086,7 +1095,7 @@ async function normalizePosItems(t, inputItems) {
     };
   });
   const promoted = await applyPromotionsToItems(t, normalized, 'pos');
-  return attachStockDeductionsToItems(t, promoted);
+  return attachStockDeductionsToItems(t, promoted, { dineIn });
 }
 
 async function attachCostsToExistingItems(t, inputItems) {
@@ -1572,7 +1581,7 @@ router.get('/overview', async (req, res, next) => {
     const unavailableProducts = products.filter((product) => !isProductAvailableToday(product, new Date(), tenantTimeZone(req.tdb)))
       .map(({ id, name, barcode, sat_product_code }) => ({ id, name, barcode, sat_product_code }));
     const ctx = userSessionContext(req.user, req);
-    const [extras, taxConfig, soldQtyByProduct, promotions, session, lastClosedSession, chatbotIntegrationEnabled, policy, barcodeSetting] = await Promise.all([
+    const [extras, taxConfig, soldQtyByProduct, promotions, session, lastClosedSession, chatbotIntegrationEnabled, policy, barcodeSetting, dineInSkipIds] = await Promise.all([
       getProductExtrasMaps(req.tdb, availableProducts.map((p) => p.id)),
       loadProductTaxConfig(req.tdb),
       listSoldQtyByProduct(req.tdb),
@@ -1582,6 +1591,7 @@ router.get('/overview', async (req, res, next) => {
       isChatbotPosIntegrationEnabled(req.tdb),
       getPosPolicy(req.tdb),
       getSetting(req.tdb, 'barcode_enabled', '0'),
+      loadDineInSkipIds(req.tdb),
     ]);
     const { variantsMap, groupsMap } = extras;
     const barcodeEnabled = barcodeSetting === '1';
@@ -1622,6 +1632,8 @@ router.get('/overview', async (req, res, next) => {
       unavailableProducts,
       productTax: taxConfig,
       barcodeEnabled,
+      // Insumos marcados "no descontar al comer aquí": con al menos uno, la caja muestra el botón.
+      dineInSkipCount: dineInSkipIds.size,
       activeSession,
       lastClosedSession,
       chatbotIntegrationEnabled,
@@ -2353,7 +2365,9 @@ async function createPosSale(req, res, next) {
     const isDelivery = Boolean(req.body?.isDelivery);
     let deliveryFee = isDelivery ? Math.max(0, n(req.body?.deliveryFee)) : 0;
     assertPosAmount(deliveryFee, 'El costo de envío');
-    const deliveryType = isDelivery ? 'domicilio' : 'mostrador';
+    // "Comer aquí" y "domicilio" se excluyen entre sí.
+    const isDineIn = !isDelivery && Boolean(req.body?.isDineIn);
+    const deliveryType = isDelivery ? 'domicilio' : (isDineIn ? 'comer_sucursal' : 'mostrador');
     const notes = String(req.body?.notes || '').trim().slice(0, 240);
     const deliveryAddress = isDelivery ? String(req.body?.deliveryAddress || '').trim().replace(/\s+/g, ' ').slice(0, 300) : '';
     const deliveryNeighborhood = isDelivery ? String(req.body?.deliveryNeighborhood || '').trim().replace(/\s+/g, ' ').slice(0, 160) : '';
@@ -2362,7 +2376,7 @@ async function createPosSale(req, res, next) {
       const session = await getOpenSession(tx, userSessionContext(req.user, req));
       if (!session) throw badRequest('Abre una caja antes de registrar una venta');
 
-      let saleItems = await normalizePosItems(tx, req.body?.items);
+      let saleItems = await normalizePosItems(tx, req.body?.items, { dineIn: isDineIn });
       let sarExoneration = null;
       let deliveryExonerated = false;
       if (req.body?.sarExoneration) {
@@ -2522,9 +2536,10 @@ router.put('/sales/:id/credit', async (req, res, next) => {
         throw Object.assign(new Error('No puedes cambiar una venta incluida en una factura global'), { statusCode: 409 });
       }
 
-      const saleItems = await normalizePosItems(tx, req.body?.items);
-      const subtotal = n(saleItems.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.qty || 0), 0));
       const isDelivery = Boolean(req.body?.isDelivery);
+      const isDineIn = !isDelivery && Boolean(req.body?.isDineIn);
+      const saleItems = await normalizePosItems(tx, req.body?.items, { dineIn: isDineIn });
+      const subtotal = n(saleItems.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.qty || 0), 0));
       const deliveryFee = isDelivery ? Math.max(0, n(req.body?.deliveryFee)) : 0;
       assertPosAmount(deliveryFee, 'El costo de envío');
       const total = n(subtotal + deliveryFee);
@@ -2562,7 +2577,7 @@ router.put('/sales/:id/credit', async (req, res, next) => {
                    notes, delivery, delivery_address, delivery_neighborhood, delivery_reference,
                    invoice_code, invoice_token`,
         [
-          JSON.stringify(saleItems), subtotal, total, isDelivery ? 'domicilio' : 'mostrador', deliveryFee,
+          JSON.stringify(saleItems), subtotal, total, isDelivery ? 'domicilio' : (isDineIn ? 'comer_sucursal' : 'mostrador'), deliveryFee,
           notes, deliveryAddress, deliveryNeighborhood, deliveryReference,
           payment.method, JSON.stringify(paymentBreakdown), payment.cashReceived || null, payment.cashChange || null,
           remainsCredit ? 'pending' : 'paid', itemsCost(saleItems), branchStockApplied ? 1 : 0,
@@ -2922,7 +2937,45 @@ const AUDIT_CATEGORIES = {
   cancellations: { countKey: 'corrections', events: ['sale_cancelled', 'table_round_edited', 'table_round_deleted', 'credit_sale_edited'] },
   payments: { countKey: 'payment_edits', events: ['sale_payment_edited', 'credit_sale_paid', 'credit_sale_edited_and_paid'] },
   reprints: { countKey: 'reprints', events: ['ticket_reprinted'] },
+  expenses: { countKey: 'expense_deletions', events: ['expense_deleted'] },
 };
+
+// Fuente única de la auditoría: la bitácora de ventas + los gastos borrados.
+// Los gastos y retiros borrados (del módulo Gastos o de la caja) ya quedan guardados con quién, cuándo y con
+// qué autorización en deleted_expenses / deleted_pos_cash_movements; aquí sólo se leen y se presentan como un
+// evento más ('expense_deleted'). No se duplican datos ni se toca el borrado, que mueve dinero, y los gastos
+// borrados antes de este cambio también aparecen. Un borrado hecho desde la caja puede estar en las dos tablas:
+// se cuenta una sola vez (misma regla que el módulo Gastos). Los ingresos a caja no son gastos y no entran.
+function auditEventsSource(timeZone) {
+  const stamp = (column) => `to_char(${column} AT TIME ZONE '${timeZone}', 'DD Mon YYYY, HH24:MI')`;
+  const snapshot = (fields) => `jsonb_strip_nulls(jsonb_build_object(${fields}))::text`;
+  const deletedState = `'{"status":"deleted"}'`;
+  return `(
+    SELECT 'a' || id::text AS row_key, id, event_type, order_id, table_account_id, table_round_id, session_id, branch_id,
+           amount, reason, actor_username, actor_role, authorized_by, before_data, after_data, created_at
+      FROM {s}.sales_audit_log
+    UNION ALL
+    SELECT 'e' || d.id::text, d.id::int, 'expense_deleted', NULL::int, NULL::int, NULL::int, d.session_id, d.branch_id,
+           d.amount, d.concept, d.deleted_by, d.deleted_role, d.authorized_by,
+           ${snapshot(`'concept', d.concept, 'amount', d.amount, 'kind', d.movement_kind,
+             'origin', CASE WHEN d.source = 'pos' THEN 'pos' ELSE 'manual' END,
+             'category', NULLIF(d.category_name, ''), 'expenseDate', to_char(d.expense_date, 'DD Mon YYYY'),
+             'createdBy', NULLIF(d.created_by, ''), 'capturedAt', ${stamp('d.original_created_at')}, 'notes', NULLIF(d.notes, '')`)},
+           ${deletedState}, d.deleted_at
+      FROM {s}.deleted_expenses d
+    UNION ALL
+    SELECT 'm' || x.id::text, x.id::int, 'expense_deleted', NULL::int, NULL::int, NULL::int, x.session_id, x.branch_id,
+           x.amount, COALESCE(NULLIF(x.note, ''), CASE WHEN x.kind = 'withdrawal' THEN 'Retiro de caja' ELSE 'Gasto de caja' END),
+           x.deleted_by, x.deleted_role, x.authorized_by,
+           ${snapshot(`'concept', COALESCE(NULLIF(x.note, ''), CASE WHEN x.kind = 'withdrawal' THEN 'Retiro de caja' ELSE 'Gasto de caja' END),
+             'amount', x.amount, 'kind', x.kind, 'origin', 'pos', 'category', NULLIF(x.category_name, ''),
+             'createdBy', NULLIF(x.created_by, ''), 'capturedAt', ${stamp('x.original_created_at')}`)},
+           ${deletedState}, x.deleted_at
+      FROM {s}.deleted_pos_cash_movements x
+     WHERE x.kind IN ('expense', 'withdrawal')
+       AND NOT EXISTS (SELECT 1 FROM {s}.deleted_expenses d2 WHERE d2.source = 'pos' AND d2.source_id = x.movement_id)
+  )`;
+}
 
 router.get('/audit-log', async (req, res, next) => {
   try {
@@ -2977,9 +3030,11 @@ router.get('/audit-log', async (req, res, next) => {
               COUNT(*) FILTER (WHERE sal.event_type='sale_cancelled')::int AS cancellations,
               COUNT(*) FILTER (WHERE sal.event_type IN ('table_round_edited','table_round_deleted'))::int AS round_edits,
               COUNT(*) FILTER (WHERE sal.event_type IN ('sale_payment_edited','credit_sale_paid','credit_sale_edited_and_paid'))::int AS payment_edits,
+              COUNT(*) FILTER (WHERE sal.event_type='expense_deleted')::int AS expense_deletions,
               COALESCE(SUM(sal.amount) FILTER (WHERE sal.event_type='sale_cancelled'),0)::float AS cancelled_amount,
-              COALESCE(SUM(ABS(sal.amount)) FILTER (WHERE sal.event_type IN ('table_round_edited','table_round_deleted')),0)::float AS corrected_amount
-       FROM {s}.sales_audit_log sal ${whereSql}`,
+              COALESCE(SUM(ABS(sal.amount)) FILTER (WHERE sal.event_type IN ('table_round_edited','table_round_deleted')),0)::float AS corrected_amount,
+              COALESCE(SUM(sal.amount) FILTER (WHERE sal.event_type='expense_deleted'),0)::float AS deleted_expenses_amount
+       FROM ${auditEventsSource(tenantTimeZone(req.tdb))} sal ${whereSql}`,
       params
     );
     const total = Number(summary?.[category === 'all' ? 'total' : AUDIT_CATEGORIES[category].countKey] || 0);
@@ -2992,13 +3047,13 @@ router.get('/audit-log', async (req, res, next) => {
       rowWhereSql = `${whereSql ? `${whereSql} AND` : 'WHERE'} sal.event_type = ANY($${rowParams.length}::text[])`;
     }
     const rows = await req.tdb.all(
-      `SELECT sal.id, sal.event_type, sal.order_id, sal.table_account_id, sal.table_round_id, sal.session_id, sal.branch_id,
+      `SELECT sal.row_key, sal.id, sal.event_type, sal.order_id, sal.table_account_id, sal.table_round_id, sal.session_id, sal.branch_id,
               sal.amount::float AS amount, sal.reason, sal.actor_username, sal.actor_role, sal.authorized_by,
               sal.before_data, sal.after_data, COALESCE(b.name, 'General') AS branch_name,
               to_char(sal.created_at AT TIME ZONE '${tenantTimeZone(req.tdb)}', 'DD Mon YYYY, HH24:MI') AS created_at
-       FROM {s}.sales_audit_log sal
+       FROM ${auditEventsSource(tenantTimeZone(req.tdb))} sal
        LEFT JOIN {s}.branches b ON b.id=sal.branch_id
-       ${rowWhereSql} ORDER BY sal.id DESC LIMIT $${rowParams.length + 1} OFFSET $${rowParams.length + 2}`,
+       ${rowWhereSql} ORDER BY sal.created_at DESC NULLS LAST, sal.row_key DESC LIMIT $${rowParams.length + 1} OFFSET $${rowParams.length + 2}`,
       [...rowParams, pageSize, (page - 1) * pageSize]
     );
     const branches = isCashier

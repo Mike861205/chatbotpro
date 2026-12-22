@@ -107,6 +107,7 @@
             <b>${esc(row.name)}</b>
             <div class="insumo-meta-line">
               <span class="insumo-cat-pill">${esc(row.supplyCategory)}</span>
+              ${row.skipStockDineIn ? '<span class="insumo-dinein-pill" title="Al vender con «Comer aquí» este insumo no baja inventario ni suma costo"><i class="ph-bold ph-fork-knife"></i> No baja al comer aquí</span>' : ''}
               ${row.barcode ? `<span class="insumo-code-pill"><i class="ph-bold ph-barcode"></i> ${esc(row.barcode)}</span>` : ''}
             </div>
             ${row.description ? `<small class="insumo-desc">${esc(row.description)}</small>` : ''}
@@ -302,6 +303,7 @@
     $('#supplyBarcode').value = supply ? (supply.barcode || '') : '';
     $('#supplyDesc').value = supply ? (supply.description || '') : '';
     $('#supplyActive').checked = supply ? Boolean(supply.active) : true;
+    $('#supplySkipDineIn').checked = supply ? Boolean(supply.skipStockDineIn) : false;
 
     const initialWrap = $('#supplyInitialStockWrap');
     if (initialWrap) initialWrap.hidden = Boolean(supply);
@@ -358,6 +360,7 @@
         barcode: $('#supplyBarcode').value.trim(),
         description: $('#supplyDesc').value.trim(),
         active: $('#supplyActive').checked,
+        skipStockDineIn: $('#supplySkipDineIn').checked,
       };
       if (!id) {
         payload.initialStocks = [...document.querySelectorAll('#supplyBranchStocksList [data-supply-branch-qty]')]

@@ -15,7 +15,8 @@ const { preciseCost } = require('./costing');
 const { ensureSupplyRecipeSchema } = require('./recipes');
 const { loadResaleRecipeInfo } = require('./recipeResale');
 
-function computeLiveCosts({ products = [], edges = [], resaleBase = new Map() } = {}) {
+// `zeroIds`: insumos cuyo costo cuenta como 0 (vajilla que no se entrega al comer en el local).
+function computeLiveCosts({ products = [], edges = [], resaleBase = new Map(), zeroIds = null } = {}) {
   const stored = new Map();
   for (const row of products) stored.set(Number(row.id), preciseCost(row.unit_cost ?? row.unitCost));
 
@@ -32,6 +33,7 @@ function computeLiveCosts({ products = [], edges = [], resaleBase = new Map() } 
   const memo = new Map();
   const visiting = new Set();
   function costOf(id) {
+    if (zeroIds && zeroIds.has(id)) return 0;
     if (memo.has(id)) return memo.get(id);
     const recipe = byParent.get(id);
     if (!recipe || !recipe.length) {
@@ -60,17 +62,43 @@ function computeLiveCosts({ products = [], edges = [], resaleBase = new Map() } 
 // esquema de recetas que ya se asegura al primer uso.
 async function loadLiveCosts(t) {
   await ensureSupplyRecipeSchema(t);
-  const products = await t.all('SELECT id, COALESCE(unit_cost, 0)::float AS unit_cost FROM {s}.products');
+  const products = await t.all(
+    `SELECT id, COALESCE(unit_cost, 0)::float AS unit_cost,
+            CASE WHEN COALESCE(item_type, 'product') = 'supply' AND COALESCE(skip_stock_dine_in, 0) = 1 THEN 1 ELSE 0 END AS skip_dine_in
+     FROM {s}.products`
+  );
   const edges = await t.all('SELECT product_id, component_id, quantity::float AS quantity FROM {s}.product_recipe_items');
   const resaleBase = await loadResaleRecipeInfo(t);
-  return computeLiveCosts({ products, edges, resaleBase });
+  const costs = computeLiveCosts({ products, edges, resaleBase });
+  // Costo de los renglones vendidos "comer aquí": igual, pero sin la vajilla marcada. Sólo se guardan
+  // los productos que cambian (el resto usa el costo normal).
+  const skipIds = new Set(products.filter((row) => Number(row.skip_dine_in) === 1).map((row) => Number(row.id)));
+  const dine = new Map();
+  if (skipIds.size) {
+    const withoutSkipped = computeLiveCosts({ products, edges, resaleBase, zeroIds: skipIds });
+    for (const [id, cost] of withoutSkipped) {
+      if (Math.abs(cost - (costs.get(id) || 0)) > 1e-9) dine.set(id, cost);
+    }
+  }
+  costs.dine = dine;
+  return costs;
 }
 
-// Para pasarlo a SQL como un solo parámetro jsonb: {"<id>": costo}. Sólo costos > 0:
-// un producto sin costo configurado cae a la foto de la venta.
+// Costo vigente de un renglón: si se vendió "comer aquí" y su receta lleva vajilla omitida, el
+// costo sin ella. `costs` es el Map de loadLiveCosts.
+function liveCostFor(costs, productId, item = null) {
+  const id = Number(productId);
+  if (item && (item.dineIn === true || item.dineIn === 'true') && costs?.dine?.has(id)) return costs.dine.get(id);
+  return costs?.get(id);
+}
+
+// Para pasarlo a SQL como un solo parámetro jsonb: {"<id>": costo, "d<id>": costo "comer aquí"}.
+// Sólo costos > 0 en el normal: un producto sin costo configurado cae a la foto de la venta. El
+// costo "comer aquí" sí guarda ceros (un platillo que sólo llevaba vajilla cuesta 0).
 function liveCostsJson(costs) {
   const out = {};
   for (const [id, cost] of costs) if (cost > 0) out[id] = cost;
+  if (costs.dine) for (const [id, cost] of costs.dine) out[`d${id}`] = cost;
   return JSON.stringify(out);
 }
 
@@ -91,9 +119,11 @@ function pickUnitCost(live, saved, catalog) {
 // ejemplo '$3'); `p` es products y `item` el renglón del pedido.
 function itemUnitCostSql(paramRef, productAlias = 'p', itemAlias = 'item') {
   return `COALESCE(
-            NULLIF((${paramRef}::jsonb ->> ${productAlias}.id::text)::numeric, 0),
+            NULLIF((CASE WHEN COALESCE(${itemAlias}->>'dineIn', '') = 'true'
+                         THEN COALESCE(${paramRef}::jsonb ->> ('d' || ${productAlias}.id::text), ${paramRef}::jsonb ->> ${productAlias}.id::text)
+                         ELSE ${paramRef}::jsonb ->> ${productAlias}.id::text END)::numeric, 0),
             NULLIF(${itemAlias}->>'unitCost', '')::numeric,
             ${productAlias}.unit_cost, 0)`;
 }
 
-module.exports = { computeLiveCosts, loadLiveCosts, liveCostsJson, pickUnitCost, itemUnitCostSql };
+module.exports = { computeLiveCosts, loadLiveCosts, liveCostFor, liveCostsJson, pickUnitCost, itemUnitCostSql };

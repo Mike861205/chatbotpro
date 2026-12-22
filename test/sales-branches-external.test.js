@@ -174,3 +174,71 @@ test('el formulario elige varias sucursales, reparte, y usa las categorías de G
   // La lista junta las partes de un gasto repartido.
   assert.match(appJs, /function sbrExternalDisplayRows\(rows\)/);
 });
+
+test('cuentas de Bancos: la regla se compara sin mayúsculas ni espacios de más; sin decisión cuenta', () => {
+  const { parseAccountRules, normalizeAccountRules, accountCounts, excludedAccountNames, accountLabel, isBancosRef } = require('../src/utils/externalExpenses');
+  const saved = normalizeAccountRules({ accounts: [
+    { name: '  efectivo   principal ', counts: false },
+    { name: 'MIKE', counts: true },
+    { name: '', counts: false }, // "Sin cuenta": foráneos y estado de resultados
+    { name: 'mike', counts: true }, // repetida: cuenta una vez
+  ] });
+  assert.equal(saved.error, undefined);
+  const rules = parseAccountRules(saved.json);
+  assert.equal(rules.size, 3);
+  assert.equal(accountCounts(rules, 'EFECTIVO PRINCIPAL'), false);
+  assert.equal(accountCounts(rules, 'Efectivo Principal'), false);
+  assert.equal(accountCounts(rules, 'MIKE'), true);
+  assert.equal(accountCounts(rules, 'DIANA'), true, 'una cuenta nueva cuenta hasta que el dueño decida');
+  assert.equal(accountCounts(rules, ''), false);
+  // Se pasan a SQL los nombres tal como están guardados.
+  assert.deepEqual(excludedAccountNames(rules, ['MIKE', 'EFECTIVO PRINCIPAL', 'efectivo principal', '', 'DIANA', 'MIKE']),
+    ['EFECTIVO PRINCIPAL', 'efectivo principal', '']);
+  assert.match(accountLabel(''), /^Sin cuenta/);
+  assert.equal(accountLabel(' MIKE '), 'MIKE');
+  // Basura guardada = sin reglas (todo cuenta, como antes).
+  assert.equal(parseAccountRules('no-json').size, 0);
+  assert.equal(parseAccountRules('{"accounts":[{"name":"X","counts":"no"}]}').size, 0);
+  // Validación de lo que manda el panel.
+  assert.match(normalizeAccountRules({}).error, /lista/);
+  assert.match(normalizeAccountRules({ accounts: [{ name: 'MIKE' }] }).error, /cuentan o no/);
+  assert.equal(isBancosRef('tx:ckz123abc'), true);
+  assert.equal(isBancosRef('ise:a_b-1'), true);
+  assert.equal(isBancosRef("tx:1' OR 1=1"), false);
+  assert.equal(isBancosRef(''), false);
+});
+
+test('servidor: lo de Bancos que no cuenta no resta, se sigue listando y la exclusión sobrevive a cada foto', () => {
+  const util = read('src/utils/externalExpenses.js');
+  // La exclusión va en otra tabla ligada a la referencia de Bancos (los ids cambian en cada foto).
+  assert.match(util, /CREATE TABLE IF NOT EXISTS \{s\}\.external_expense_exclusions/);
+  assert.match(util, /PRIMARY KEY \(source, source_ref\)/);
+  assert.doesNotMatch(util, /DELETE FROM \{s\}\.external_expense_exclusions/, 'la foto de Bancos no borra exclusiones');
+  // Totales: fuera las cuentas apagadas y los quitados; la lista dice por qué.
+  assert.match(salesJs, /AND NOT \(e\.source = 'bancos' AND \(\s*e\.account_name = ANY\(\$\{excludedAccountsRef\}\)\s*OR EXISTS \(SELECT 1 FROM \{s\}\.external_expense_exclusions x/);
+  assert.match(salesJs, /WHEN e\.account_name = ANY\(\$\{excludedAccountsRef\}\) THEN 'account'/);
+  assert.match(salesJs, /WHEN x\.source_ref IS NOT NULL THEN 'row'/);
+  assert.match(salesJs, /req\.tdb\.all\(externalTotalsSql, externalParams\)/);
+  // Sólo el dueño decide; nada de esto toca Bancos (no hay llamadas salientes).
+  for (const route of ["router.get('/external-expenses/bancos/accounts'", "router.put('/external-expenses/bancos/accounts'",
+    "router.post('/external-expenses/bancos/exclude'", "router.post('/external-expenses/bancos/restore'"]) {
+    assert.ok(salesJs.includes(route), route);
+  }
+  assert.match(salesJs, /function requireExternalOwner\(req, res\) \{\s*if \(req\.user\.role === 'owner'\) return true;/);
+  assert.equal((salesJs.match(/if \(!requireExternalOwner\(req, res\)\) return;/g) || []).length, 3);
+  assert.match(salesJs, /ON CONFLICT \(source, source_ref\) DO NOTHING/);
+  // Las cajas no entran a nada de gastos externos.
+  assert.doesNotMatch(salesJs, /'\/external-expenses[^']*': '/);
+});
+
+test('pantalla: quitar/volver a contar gastos de Bancos, ver los que no cuentan y elegir cuentas', () => {
+  for (const id of ['sbrBancosAccountsBtn', 'sbrBancosNotice', 'sbrExcludedToggle', 'sbrShowExcluded', 'bancosAccountsModal', 'bancosAccountsList', 'bancosAccountsSave']) {
+    assert.match(appHtml, new RegExp(`id="${id}"`), id);
+  }
+  assert.match(appJs, /data-sbr-exclude="\$\{esc\(row\.ref\)\}"/);
+  assert.match(appJs, /data-sbr-restore="\$\{esc\(row\.ref\)\}"/);
+  assert.match(appJs, /api\(`\/api\/sales\/external-expenses\/bancos\/\$\{exclude \? 'exclude' : 'restore'\}`/);
+  assert.match(appJs, /api\('\/api\/sales\/external-expenses\/bancos\/accounts', \{\s*method: 'PUT'/);
+  assert.match(appJs, /const rows = SBR\.showExcluded \? all : counted;/);
+  assert.match(appJs, /En Bancos no se borra ni cambia nada/);
+});

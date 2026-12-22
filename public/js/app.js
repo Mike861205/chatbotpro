@@ -157,6 +157,7 @@ let POS_SALES_START_DATE = '';
 let POS_SALES_END_DATE = '';
 let POS_PAYMENT_EDIT_METHOD = 'cash';
 let POS_IS_DELIVERY = false;
+let POS_IS_DINE_IN = false;
 let POS_DELIVERY_FEE = '';
 let POS_CHATBOT_QUEUE = [];
 let POS_CHATBOT_PAGE = 1;
@@ -2908,7 +2909,7 @@ setSalesDetailQuickRange('month', { refresh: false });
 /* ===== Ventas por sucursal (subpestaña) =====
    Utilidad operativa (ventas − costo − gastos − nómina y renta) menos los gastos externos: los que
    manda Bancos (capturados a mano allá y comisiones de conciliación) y los capturados aquí. */
-const SBR = { mode: 'month', branch: 'all', data: null, page: 1, pageSize: 10, request: 0 };
+const SBR = { mode: 'month', branch: 'all', data: null, page: 1, pageSize: 10, request: 0, showExcluded: false };
 let SALES_VIEW = 'summary';
 const SBR_ORIGIN_LABELS = {
   movement: 'Bancos',
@@ -3118,6 +3119,29 @@ function sbrBancosStatusText(bancos = {}) {
   return `Bancos actualizó sus gastos externos el ${sbrDateTimeLabel(bancos.syncedAt)}${since}. Lo que corrijas o borres en Bancos se refleja aquí en la siguiente sincronización.`;
 }
 
+// Por qué un gasto de Bancos no resta aquí (cuenta apagada o quitado a mano).
+function sbrExcludedNote(row) {
+  if (row.excludedReason === 'account') {
+    return `<small class="sbr-excluded-note"><i class="ph-bold ph-prohibit"></i> No cuenta: la cuenta ${esc(row.accountName || 'sin cuenta')} está apagada</small>`;
+  }
+  const who = [row.excludedBy, row.excludedAt].filter(Boolean).map(esc).join(' · ');
+  return `<small class="sbr-excluded-note"><i class="ph-bold ph-prohibit"></i> Quitado de ChatbotPro${who ? ` · ${who}` : ''}</small>`;
+}
+
+function sbrExternalActions(row, canManage) {
+  if (row.editable) {
+    return `<button type="button" class="btn btn-ghost btn-sm" data-sbr-edit="${row.id}" aria-label="Editar gasto"><i class="ph-bold ph-pencil-simple"></i></button><button type="button" class="btn btn-ghost btn-sm" data-sbr-delete="${row.id}" aria-label="Eliminar gasto"><i class="ph-bold ph-trash"></i></button>`;
+  }
+  if (!canManage || !row.ref) return '<i class="ph-bold ph-lock-simple" title="Viene de Bancos: sólo el dueño decide si cuenta aquí"></i>';
+  if (row.excludedReason === 'account') {
+    return '<button type="button" class="btn btn-ghost btn-sm sbr-ext-text-btn" data-sbr-accounts="1" title="Encender o apagar cuentas de Bancos"><i class="ph-bold ph-sliders-horizontal"></i> Cuentas</button>';
+  }
+  if (row.excludedReason === 'row') {
+    return `<button type="button" class="btn btn-ghost btn-sm sbr-ext-text-btn" data-sbr-restore="${esc(row.ref)}" title="Que vuelva a restar aquí"><i class="ph-bold ph-arrow-counter-clockwise"></i> Volver a contar</button>`;
+  }
+  return `<button type="button" class="btn btn-ghost btn-sm" data-sbr-exclude="${esc(row.ref)}" aria-label="Quitar de ChatbotPro" title="Quitar de ChatbotPro (en Bancos no cambia nada)"><i class="ph-bold ph-trash"></i></button>`;
+}
+
 // Un gasto repartido llega como un renglón por sucursal: en la lista se ve como uno solo.
 function sbrExternalDisplayRows(rows) {
   const out = [];
@@ -3151,14 +3175,34 @@ function renderSbrExternal() {
   const external = SBR.data?.external;
   if (card) card.hidden = !external;
   if (!external) return;
-  const rows = sbrExternalDisplayRows(external.rows || []);
-  SBR.displayRows = rows;
+  const all = sbrExternalDisplayRows(external.rows || []);
+  const counted = all.filter((row) => row.counted !== false);
+  const left = all.filter((row) => row.counted === false);
+  if (!left.length) SBR.showExcluded = false;
+  const rows = SBR.showExcluded ? all : counted;
+  SBR.displayRows = all;
   const s = SBR.data.summary || {};
-  const summaryParts = [`${rows.length} gasto${rows.length === 1 ? '' : 's'} externo${rows.length === 1 ? '' : 's'}`, `Total ${fmtMoney(s.external)}`];
+  const canManage = Boolean(external.canManage);
+  const summaryParts = [`${counted.length} gasto${counted.length === 1 ? '' : 's'} externo${counted.length === 1 ? '' : 's'}`, `Total ${fmtMoney(s.external)}`];
   if (Number(s.externalCommissions) > 0) summaryParts.push(`de ellos comisiones ${fmtMoney(s.externalCommissions)}`);
+  if (left.length) summaryParts.push(`${left.length} de Bancos no cuenta${left.length === 1 ? '' : 'n'} (${fmtMoney(external.excluded?.amount ?? 0)})`);
   if (external.truncated) summaryParts.push('se muestran los 3,000 más recientes');
   $('#sbrExternalSummary').textContent = summaryParts.join(' · ');
-  $('#sbrBancosStatus').textContent = sbrBancosStatusText(external.bancos);
+  const offAccounts = external.accounts?.excluded || [];
+  $('#sbrBancosStatus').textContent = sbrBancosStatusText(external.bancos)
+    + (offAccounts.length ? ` No restan aquí los gastos de: ${offAccounts.join(', ')}.` : '');
+
+  const hasBancos = Boolean(external.bancos?.connected) || all.some((row) => row.source === 'bancos') || offAccounts.length > 0;
+  $('#sbrBancosAccountsBtn').hidden = !(canManage && hasBancos);
+  const undecided = canManage ? (external.accounts?.undecided || []) : [];
+  const notice = $('#sbrBancosNotice');
+  notice.hidden = !undecided.length;
+  notice.innerHTML = undecided.length
+    ? `<i class="ph-bold ph-info"></i><div><b>Bancos manda gastos de ${undecided.length === 1 ? 'una cuenta' : 'cuentas'} que aún no revisas: ${esc(undecided.join(', '))}.</b><span>Por ahora sí restan. Decide cuáles cuentan aquí: la cuenta de las cajas no debería, sus gastos ya vienen en los cortes.</span></div><button type="button" class="btn btn-primary btn-sm" data-sbr-accounts="1">Elegir cuentas</button>`
+    : '';
+  $('#sbrExcludedToggle').hidden = !left.length;
+  $('#sbrShowExcluded').checked = SBR.showExcluded;
+  $('#sbrExcludedToggleText').textContent = `Ver también los ${left.length} gasto${left.length === 1 ? '' : 's'} de Bancos que no cuenta${left.length === 1 ? '' : 'n'} (${fmtMoney(external.excluded?.amount ?? 0)})`;
 
   const pages = Math.max(1, Math.ceil(rows.length / SBR.pageSize));
   SBR.page = Math.min(Math.max(1, SBR.page), pages);
@@ -3171,19 +3215,87 @@ function renderSbrExternal() {
 
   const host = $('#sbrExternalTable');
   if (!rows.length) {
-    host.innerHTML = emptyHTML('ph-bank', 'Sin gastos externos en este periodo', 'Agrega aquí pagos como contador, IMSS, impuestos o publicidad, o regístralos en Bancos.');
+    host.innerHTML = left.length
+      ? emptyHTML('ph-bank', 'Ningún gasto externo cuenta en este periodo', 'Los que mandó Bancos están fuera (cuenta apagada o quitados). Marca «Ver también…» para verlos.')
+      : emptyHTML('ph-bank', 'Sin gastos externos en este periodo', 'Agrega aquí pagos como contador, IMSS, impuestos o publicidad, o regístralos en Bancos.');
     return;
   }
-  host.innerHTML = `<table class="sbr-external-table"><thead><tr><th>Fecha</th><th>Sucursal</th><th>Concepto</th><th>Origen</th><th>Monto</th><th></th></tr></thead><tbody>${pageRows.map((row) => `<tr>
+  host.innerHTML = `<table class="sbr-external-table"><thead><tr><th>Fecha</th><th>Sucursal</th><th>Concepto</th><th>Origen</th><th>Monto</th><th></th></tr></thead><tbody>${pageRows.map((row) => `<tr class="${row.counted === false ? 'is-excluded' : ''}">
       <td><b>${esc(sbrDateLabel(row.date))}</b>${row.source === 'manual' && row.createdAt ? `<small>Capturado ${esc(row.createdAt)}${row.createdBy ? ` · ${esc(row.createdBy)}` : ''}</small>` : ''}</td>
       <td>${sbrExternalBranchCell(row)}</td>
       <td><b>${esc(row.concept)}</b>${row.categoryName ? `<small><span class="sbr-category-tag">${esc(row.categoryName)}</span></small>` : ''}${row.notes ? `<small>${esc(row.notes)}</small>` : ''}</td>
-      <td><span class="sbr-origin sbr-origin-${row.source === 'manual' ? 'manual' : 'bancos'}">${esc(sbrOriginLabel(row))}</span>${row.accountName || row.paymentLabel ? `<small>${esc(row.accountName || row.paymentLabel)}</small>` : ''}</td>
-      <td><b class="sales-value-loss">${fmtMoney(row.amount)}</b></td>
-      <td class="sbr-external-actions">${row.editable
-        ? `<button type="button" class="btn btn-ghost btn-sm" data-sbr-edit="${row.id}" aria-label="Editar gasto"><i class="ph-bold ph-pencil-simple"></i></button><button type="button" class="btn btn-ghost btn-sm" data-sbr-delete="${row.id}" aria-label="Eliminar gasto"><i class="ph-bold ph-trash"></i></button>`
-        : '<i class="ph-bold ph-lock-simple" title="Viene de Bancos: se corrige allá"></i>'}</td></tr>`).join('')}</tbody></table>`;
+      <td><span class="sbr-origin sbr-origin-${row.source === 'manual' ? 'manual' : 'bancos'}">${esc(sbrOriginLabel(row))}</span>${row.accountName || row.paymentLabel ? `<small>${esc(row.accountName || row.paymentLabel)}</small>` : ''}${row.counted === false ? sbrExcludedNote(row) : ''}</td>
+      <td>${row.counted === false ? `<b class="sbr-amount-off">${fmtMoney(row.amount)}</b><small>No resta</small>` : `<b class="sales-value-loss">${fmtMoney(row.amount)}</b>`}</td>
+      <td class="sbr-external-actions">${sbrExternalActions(row, canManage)}</td></tr>`).join('')}</tbody></table>`;
 }
+
+/* Cuentas de Bancos que cuentan aquí: el dueño enciende o apaga cada cuenta. Bancos no se toca. */
+const BANCOS_ACCOUNTS = { rows: [], loading: false };
+
+function renderBancosAccounts() {
+  const host = $('#bancosAccountsList');
+  if (!host) return;
+  if (!BANCOS_ACCOUNTS.rows.length) {
+    host.innerHTML = emptyHTML('ph-bank', 'Bancos todavía no manda gastos', 'Cuando llegue el primer gasto de una cuenta aparecerá aquí para que decidas si cuenta.');
+    return;
+  }
+  host.innerHTML = BANCOS_ACCOUNTS.rows.map((account, index) => {
+    const meta = account.count
+      ? `${account.count} gasto${account.count === 1 ? '' : 's'} · ${fmtMoney(account.amount)}${account.lastDate ? ` · último ${esc(sbrDateLabel(account.lastDate))}` : ''}`
+      : 'Sin gastos en lo que manda Bancos ahora';
+    return `<div class="toggle-row bancos-account-row ${account.counts ? '' : 'is-off'}">
+      <div class="t-info"><i class="ph-bold ${account.name ? 'ph-bank' : 'ph-globe-hemisphere-west'}"></i><div>
+        <b>${esc(account.label)}${account.decided ? '' : ' <small class="bancos-account-new">Nueva</small>'}</b>
+        <span>${meta}</span>
+        <span class="bancos-account-state">${account.counts ? 'Sus gastos restan de la utilidad' : 'Sus gastos no restan aquí'}</span>
+      </div></div>
+      <label class="switch" title="${account.counts ? 'Cuenta' : 'No cuenta'}"><input type="checkbox" data-bancos-account="${index}" ${account.counts ? 'checked' : ''} aria-label="Los gastos de ${esc(account.label)} cuentan" /><span class="track"></span></label>
+    </div>`;
+  }).join('');
+}
+
+async function openBancosAccountsModal() {
+  if (BANCOS_ACCOUNTS.loading) return;
+  BANCOS_ACCOUNTS.loading = true;
+  $('#bancosAccountsList').innerHTML = '<div class="empty"><div class="spinner"></div><p>Cargando cuentas…</p></div>';
+  $('#bancosAccountsSave').disabled = true;
+  openModal('bancosAccountsModal');
+  try {
+    const data = await api('/api/sales/external-expenses/bancos/accounts');
+    BANCOS_ACCOUNTS.rows = (data.accounts || []).map((account) => ({ ...account }));
+    renderBancosAccounts();
+    $('#bancosAccountsSave').disabled = !data.canManage || !BANCOS_ACCOUNTS.rows.length;
+  } catch (error) {
+    closeModal('bancosAccountsModal');
+    toast(error.message || 'No se pudieron cargar las cuentas de Bancos', true);
+  } finally {
+    BANCOS_ACCOUNTS.loading = false;
+  }
+}
+
+$('#bancosAccountsList')?.addEventListener('change', (event) => {
+  const input = event.target.closest('[data-bancos-account]');
+  const account = BANCOS_ACCOUNTS.rows[Number(input?.dataset.bancosAccount)];
+  if (!account) return;
+  account.counts = input.checked;
+  renderBancosAccounts();
+});
+
+$('#bancosAccountsSave')?.addEventListener('click', async (event) => {
+  const accounts = BANCOS_ACCOUNTS.rows.map((account) => ({ name: account.name, counts: Boolean(account.counts) }));
+  try {
+    const done = await runPosActionOnce('bancos-accounts', [event.currentTarget], () => api('/api/sales/external-expenses/bancos/accounts', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accounts }),
+    }));
+    if (done === undefined) return;
+    closeModal('bancosAccountsModal');
+    toast(done.excluded?.length ? `Listo: ya no restan los gastos de ${done.excluded.join(', ')}` : 'Listo: todas las cuentas de Bancos cuentan');
+    loadSalesBranches();
+  } catch (error) {
+    toast(error.message || 'No se pudieron guardar las cuentas', true);
+  }
+});
+$('#bancosAccountsCancel')?.addEventListener('click', () => closeModal('bancosAccountsModal'));
 
 function setSalesView(view) {
   SALES_VIEW = view === 'branches' && !isCashierUser() ? 'branches' : 'summary';
@@ -3548,7 +3660,39 @@ $('#externalExpenseForm')?.addEventListener('submit', async (event) => {
   loadSalesBranches();
 });
 
+// Gastos de Bancos: quitarlos de ChatbotPro o regresarlos. Se identifican por su referencia de Bancos.
+async function sbrToggleBancosExpense(button, ref, exclude) {
+  const row = (SBR.displayRows || []).find((item) => item.ref === ref);
+  if (!row) return;
+  if (exclude) {
+    const confirmed = await askConfirm(
+      'Quitar de ChatbotPro',
+      `"${row.concept}" por ${fmtMoney(row.amount)} dejará de restarse en Ventas por sucursal. En Bancos no se borra ni cambia nada, y aunque Bancos lo vuelva a mandar seguirá fuera. Puedes regresarlo con «Ver también los gastos de Bancos que no cuentan».`,
+      { yesLabel: '<i class="ph-bold ph-trash"></i> Sí, quitar' },
+    );
+    if (!confirmed) return;
+  }
+  try {
+    const done = await runPosActionOnce(`bancos-expense-${ref}`, [button], () => api(`/api/sales/external-expenses/bancos/${exclude ? 'exclude' : 'restore'}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ref }),
+    }));
+    if (done === undefined) return;
+    toast(exclude ? 'Gasto quitado de ChatbotPro · en Bancos sigue igual' : 'El gasto vuelve a restar aquí');
+    loadSalesBranches();
+  } catch (error) {
+    toast(error.message || 'No se pudo actualizar el gasto', true);
+  }
+}
+
 $('#sbrExternalTable')?.addEventListener('click', async (event) => {
+  const excludeButton = event.target.closest('[data-sbr-exclude]');
+  const restoreButton = event.target.closest('[data-sbr-restore]');
+  if (excludeButton || restoreButton) {
+    const button = excludeButton || restoreButton;
+    sbrToggleBancosExpense(button, button.dataset.sbrExclude || button.dataset.sbrRestore, Boolean(excludeButton));
+    return;
+  }
+  if (event.target.closest('[data-sbr-accounts]')) { openBancosAccountsModal(); return; }
   const editButton = event.target.closest('[data-sbr-edit]');
   const deleteButton = event.target.closest('[data-sbr-delete]');
   const id = Number(editButton?.dataset.sbrEdit || deleteButton?.dataset.sbrDelete || 0);
@@ -3579,6 +3723,9 @@ $('#sbrEndDate')?.addEventListener('change', () => setSbrRange('custom'));
 $('#sbrBranch')?.addEventListener('change', (event) => { SBR.branch = String(event.target.value || 'all'); loadSalesBranches(); });
 $('#sbrRefreshBtn')?.addEventListener('click', () => loadSalesBranches());
 $('#sbrAddExternalBtn')?.addEventListener('click', () => openExternalExpenseModal());
+$('#sbrBancosAccountsBtn')?.addEventListener('click', () => openBancosAccountsModal());
+$('#sbrBancosNotice')?.addEventListener('click', (event) => { if (event.target.closest('[data-sbr-accounts]')) openBancosAccountsModal(); });
+$('#sbrShowExcluded')?.addEventListener('change', (event) => { SBR.showExcluded = event.target.checked; SBR.page = 1; renderSbrExternal(); });
 $('#externalExpenseCancel')?.addEventListener('click', () => closeModal('externalExpenseModal'));
 $('#sbrExtPageSize')?.addEventListener('change', (event) => { SBR.pageSize = [10, 25, 50].includes(Number(event.target.value)) ? Number(event.target.value) : 10; SBR.page = 1; renderSbrExternal(); });
 $('#sbrExtPrev')?.addEventListener('click', () => { SBR.page -= 1; renderSbrExternal(); });
@@ -7798,6 +7945,7 @@ function resetPosPaymentForm() {
   POS_PAYMENT_METHOD = 'cash';
   POS_PAYMENT_FORM = { cashReceived: '', cash: '', card: '', cardType: '', transfer: '', platform: '', platformProvider: '', creditCustomerName: '', creditCustomerPhone: '', notes: '', deliveryAddress: '', deliveryNeighborhood: '', deliveryReference: '' };
   POS_IS_DELIVERY = false;
+  POS_IS_DINE_IN = false;
   POS_DELIVERY_FEE = '';
   POS_CHECKOUT_IDEMPOTENCY_KEY = '';
   POS_CHECKOUT_FINGERPRINT = '';
@@ -7895,7 +8043,7 @@ function buildPosTicketData() {
       customerName: POS_PAYMENT_METHOD === 'credit' ? POS_PAYMENT_FORM.creditCustomerName || '' : '',
       customerPhone: POS_PAYMENT_METHOD === 'credit' ? POS_PAYMENT_FORM.creditCustomerPhone || '' : '',
       suppressInvoice: POS_PAYMENT_METHOD === 'credit',
-      delivery: POS_IS_DELIVERY ? 'domicilio' : 'mostrador',
+      delivery: POS_IS_DELIVERY ? 'domicilio' : (POS_IS_DINE_IN ? 'comer_sucursal' : 'mostrador'),
       deliveryAddress: POS_IS_DELIVERY ? POS_PAYMENT_FORM.deliveryAddress || '' : '',
       deliveryNeighborhood: POS_IS_DELIVERY ? POS_PAYMENT_FORM.deliveryNeighborhood || '' : '',
       deliveryReference: POS_IS_DELIVERY ? POS_PAYMENT_FORM.deliveryReference || '' : '',
@@ -9133,6 +9281,7 @@ async function editPosCreditSale(sale) {
     deliveryReference: sale.delivery_reference || '',
   };
   POS_IS_DELIVERY = sale.delivery === 'domicilio';
+  POS_IS_DINE_IN = sale.delivery === 'comer_sucursal';
   POS_DELIVERY_FEE = POS_IS_DELIVERY ? String(Number(sale.delivery_fee || 0)) : '';
   POS_CHECKOUT_IDEMPOTENCY_KEY = '';
   POS_CHECKOUT_FINGERPRINT = '';
@@ -9881,6 +10030,10 @@ function renderPosCart() {
           <div class="t-info"><i class="ph-bold ph-moped"></i><div><b>Entrega a domicilio</b><span>Cobra envío y registra el pedido como domicilio</span></div></div>
           <label class="switch"><input type="checkbox" id="posDeliveryToggle" ${POS_IS_DELIVERY ? 'checked' : ''} /><span class="track"></span></label>
         </div>`}
+        ${tableAccount || !(Number(POS_OVERVIEW?.dineInSkipCount || 0) > 0 || POS_IS_DINE_IN) ? '' : `<div class="toggle-row pos-delivery-toggle pos-dinein-toggle">
+          <div class="t-info"><i class="ph-bold ph-fork-knife"></i><div><b>Comer aquí</b><span>Se come en el local: no descuenta los insumos marcados como vajilla (platos, vasos…)</span></div></div>
+          <label class="switch"><input type="checkbox" id="posDineInToggle" ${POS_IS_DINE_IN ? 'checked' : ''} /><span class="track"></span></label>
+        </div>`}
         ${POS_IS_DELIVERY ? `<div class="field">
           <label><i class="ph-bold ph-currency-circle-dollar"></i> Costo de envío</label>
           <input type="number" id="posDeliveryFee" step="0.01" min="0" value="${esc(String(POS_DELIVERY_FEE || ''))}" placeholder="0.00" />
@@ -9987,7 +10140,17 @@ function renderPosCart() {
   $('#posDeliveryReference')?.addEventListener('input', (e) => (POS_PAYMENT_FORM.deliveryReference = e.target.value));
   $('#posDeliveryToggle')?.addEventListener('change', (e) => {
     POS_IS_DELIVERY = e.target.checked;
+    if (POS_IS_DELIVERY) POS_IS_DINE_IN = false; // domicilio y comer aquí se excluyen
     if (!POS_IS_DELIVERY) POS_DELIVERY_FEE = '';
+    setPosPaymentDefaults();
+    renderPosCart();
+  });
+  $('#posDineInToggle')?.addEventListener('change', (e) => {
+    POS_IS_DINE_IN = e.target.checked;
+    if (POS_IS_DINE_IN) {
+      POS_IS_DELIVERY = false; // domicilio y comer aquí se excluyen
+      POS_DELIVERY_FEE = '';
+    }
     setPosPaymentDefaults();
     renderPosCart();
   });
@@ -10065,6 +10228,7 @@ function renderPosCart() {
         cashReceived: Number($('#posCashReceived')?.value || 0),
         notes: $('#posSaleNotes')?.value || '',
         isDelivery: POS_IS_DELIVERY,
+        isDineIn: POS_IS_DINE_IN && !POS_IS_DELIVERY,
         deliveryFee: POS_IS_DELIVERY ? Number($('#posDeliveryFee')?.value || 0) : 0,
         deliveryAddress: POS_IS_DELIVERY ? ($('#posDeliveryAddress')?.value || '') : '',
         deliveryNeighborhood: POS_IS_DELIVERY ? ($('#posDeliveryNeighborhood')?.value || '') : '',
@@ -17206,8 +17370,9 @@ async function loadAuditLog(page = 1) {
     <article class="audit-summary-card cancelled"><i class="ph-bold ph-x-circle"></i><div><span>Ventas canceladas</span><b>${Number(summary.cancellations || 0)}</b><small>${fmtMoney(summary.cancelled_amount || 0)}</small></div></article>
     <article class="audit-summary-card corrected"><i class="ph-bold ph-pencil-simple"></i><div><span>Rondas corregidas</span><b>${Number(summary.round_edits || 0)}</b><small>Impacto ${fmtMoney(summary.corrected_amount || 0)}</small></div></article>
     <article class="audit-summary-card payments"><i class="ph-bold ph-credit-card"></i><div><span>Cambios de pago</span><b>${Number(summary.payment_edits || 0)}</b><small>Movimientos registrados</small></div></article>
-    <article class="audit-summary-card reprints"><i class="ph-bold ph-printer"></i><div><span>Reimpresiones</span><b>${Number(summary.reprints || 0)}</b><small>Copias autorizadas</small></div></article>`;
-  const tabCounts = { all: summary.total, cancellations: summary.corrections, payments: summary.payment_edits, reprints: summary.reprints };
+    <article class="audit-summary-card reprints"><i class="ph-bold ph-printer"></i><div><span>Reimpresiones</span><b>${Number(summary.reprints || 0)}</b><small>Copias autorizadas</small></div></article>
+    <article class="audit-summary-card expense"><i class="ph-bold ph-trash"></i><div><span>Gastos borrados</span><b>${Number(summary.expense_deletions || 0)}</b><small>${Number(summary.expense_deletions || 0) ? `Impacto ${fmtMoney(summary.deleted_expenses_amount || 0)}` : 'Sin gastos borrados'}</small></div></article>`;
+  const tabCounts = { all: summary.total, cancellations: summary.corrections, payments: summary.payment_edits, reprints: summary.reprints, expenses: summary.expense_deletions };
   document.querySelectorAll('#auditTabs [data-audit-tab]').forEach((button) => {
     button.querySelector('b').textContent = Number(tabCounts[button.dataset.auditTab] || 0);
   });
@@ -17239,12 +17404,33 @@ const AUDIT_EVENT_META = {
   table_round_edited: { label: 'Ronda editada', icon: 'ph-pencil-simple', tone: 'edited' },
   table_round_deleted: { label: 'Ronda eliminada', icon: 'ph-trash', tone: 'deleted' },
   ticket_reprinted: { label: 'Reimpresión', icon: 'ph-printer', tone: 'reprint' },
+  expense_deleted: { label: 'Gasto borrado', icon: 'ph-trash', tone: 'expense' },
 };
 
 const AUDIT_VALUE_LABELS = {
   document: { sale: 'Ticket de venta', comanda: 'Comanda', round: 'Ronda de mesa' },
   source: { cobro: 'Cobro', historial: 'Historial de ventas', credito: 'Créditos', autoservicio: 'Autoservicio', mesa: 'Mesa', pedidos: 'Pedidos', pos: 'Punto de venta' },
+  // Gastos borrados: tipo, desde dónde se había registrado y estado final.
+  kind: { expense: 'Gasto de caja', withdrawal: 'Retiro de caja' },
+  origin: { pos: 'Caja (punto de venta)', manual: 'Módulo Gastos' },
+  status: { deleted: 'Borrado' },
 };
+
+// Los gastos y retiros borrados vienen de otras tablas: su clave es `row_key` (el id solo no es único).
+function auditRowKey(row) {
+  return String(row?.row_key ?? row?.id ?? '');
+}
+
+function auditEventMeta(row) {
+  const meta = AUDIT_EVENT_META[row.event_type] || { label: row.event_type, icon: 'ph-warning-circle', tone: 'other' };
+  if (row.event_type === 'expense_deleted' && parseAuditData(row.before_data).kind === 'withdrawal') return { ...meta, label: 'Retiro borrado' };
+  return meta;
+}
+
+// Número que se muestra en títulos de detalle e impresión.
+function auditEventTitle(row) {
+  return row.event_type === 'expense_deleted' ? auditEventMeta(row).label : `Evento #${row.id}`;
+}
 
 function auditPeriodLabel() {
   if (AUDIT_FILTER === 'today') return 'Hoy';
@@ -17260,6 +17446,9 @@ function auditChangeSummary(row) {
   if (row.event_type === 'ticket_reprinted') {
     return `Copia ${after.copy || 1} · ${AUDIT_VALUE_LABELS.source[after.source] || 'Punto de venta'}`;
   }
+  if (row.event_type === 'expense_deleted') {
+    return [before.category || 'Sin categoría', before.createdBy ? `capturó ${before.createdBy}` : ''].filter(Boolean).join(' · ');
+  }
   if (before.paymentMethod && after.paymentMethod) {
     return `${posMethodLabel(before.paymentMethod)} → ${posMethodLabel(after.paymentMethod)}`;
   }
@@ -17267,12 +17456,17 @@ function auditChangeSummary(row) {
 }
 
 function auditReference(row) {
+  if (row.event_type === 'expense_deleted') {
+    const before = parseAuditData(row.before_data);
+    const what = before.kind === 'withdrawal' ? 'Retiro de caja' : 'Gasto';
+    return before.origin === 'pos' && row.session_id ? `${what} · Corte #${row.session_id}` : `${what} · Módulo Gastos`;
+  }
   if (row.order_id) return `${parseAuditData(row.after_data).document === 'comanda' ? 'Comanda' : 'Venta'} #${row.order_id}`;
   return `Mesa #${row.table_account_id || '—'} · Ronda #${row.table_round_id || '—'}`;
 }
 
 function renderAuditRow(row) {
-  const meta = AUDIT_EVENT_META[row.event_type] || { label: row.event_type, icon: 'ph-warning-circle', tone: 'other' };
+  const meta = auditEventMeta(row);
   const initials = String(row.actor_username || '?').slice(0, 2).toUpperCase();
   return `<tr class="audit-row tone-${meta.tone}">
     <td data-label="Fecha"><div class="audit-date"><i class="ph-bold ph-clock"></i><span>${esc(row.created_at || '—')}</span></div></td>
@@ -17282,7 +17476,7 @@ function renderAuditRow(row) {
     <td data-label="Impacto"><span class="audit-amount ${meta.tone}">${fmtMoney(Math.abs(Number(row.amount || 0)))}</span></td>
     <td data-label="Responsable"><div class="audit-user"><span>${esc(initials)}</span><div><b>${esc(row.actor_username || '—')}</b><small>${esc(row.authorized_by || 'Sin NIP')}</small></div></div></td>
     <td data-label="Motivo"><div><p class="audit-reason">${esc(row.reason || 'Sin motivo')}</p>${auditChangeSummary(row) ? `<small class="audit-change">${esc(auditChangeSummary(row))}</small>` : ''}</div></td>
-    <td data-label="Acciones"><div class="audit-actions"><button class="btn btn-ghost btn-icon" type="button" data-view-audit="${row.id}" title="Ver evidencia"><i class="ph-bold ph-eye"></i></button><button class="btn btn-ghost btn-icon" type="button" data-print-audit="${row.id}" title="Imprimir auditoría"><i class="ph-bold ph-printer"></i></button></div></td>
+    <td data-label="Acciones"><div class="audit-actions"><button class="btn btn-ghost btn-icon" type="button" data-view-audit="${esc(auditRowKey(row))}" title="Ver evidencia"><i class="ph-bold ph-eye"></i></button><button class="btn btn-ghost btn-icon" type="button" data-print-audit="${esc(auditRowKey(row))}" title="Imprimir auditoría"><i class="ph-bold ph-printer"></i></button></div></td>
   </tr>`;
 }
 
@@ -17294,31 +17488,35 @@ function parseAuditData(value) {
 function auditSnapshotHtml(value) {
   const data = parseAuditData(value);
   const items = Array.isArray(data.items) ? data.items : [];
-  const labels = { status: 'Estado', total: 'Total', paymentMethod: 'Forma de pago', paymentBreakdown: 'Distribución del pago', cashReceived: 'Efectivo recibido', cashChange: 'Cambio', roundNumber: 'Ronda', subtotal: 'Subtotal', document: 'Documento', copy: 'Copia núm.', source: 'Impreso desde', firstPrintedBy: 'Primera impresión por', firstPrintedAt: 'Primera impresión' };
+  const labels = { status: 'Estado', total: 'Total', paymentMethod: 'Forma de pago', paymentBreakdown: 'Distribución del pago', cashReceived: 'Efectivo recibido', cashChange: 'Cambio', roundNumber: 'Ronda', subtotal: 'Subtotal', document: 'Documento', copy: 'Copia núm.', source: 'Impreso desde', firstPrintedBy: 'Primera impresión por', firstPrintedAt: 'Primera impresión',
+    concept: 'Concepto', amount: 'Monto', kind: 'Tipo', origin: 'Registrado desde', category: 'Categoría', expenseDate: 'Fecha del gasto', createdBy: 'Capturó', capturedAt: 'Capturado el', notes: 'Notas' };
   const fields = Object.entries(data).filter(([key]) => key !== 'items');
-  return `<div class="audit-snapshot-fields">${fields.length ? fields.map(([key, val]) => `<span><small>${esc(labels[key] || key)}</small><b>${typeof val === 'object' ? esc(JSON.stringify(val)) : esc(String(AUDIT_VALUE_LABELS[key]?.[val] || (val ?? '—')))}</b></span>`).join('') : '<span><small>Información</small><b>Sin datos adicionales</b></span>'}</div>${items.length ? `<div class="audit-snapshot-items"><b>Productos</b>${items.map((item) => `<span><i>${Number(item.qty || 1)}×</i><strong>${esc(item.name || 'Producto')}</strong><em>${fmtMoney(Number(item.price || 0) * Number(item.qty || 1))}</em></span>`).join('')}</div>` : ''}`;
+  const fieldValue = (key, val) => (key === 'amount' && Number.isFinite(Number(val))
+    ? fmtMoney(Number(val))
+    : String(AUDIT_VALUE_LABELS[key]?.[val] || (val ?? '—')));
+  return `<div class="audit-snapshot-fields">${fields.length ? fields.map(([key, val]) => `<span><small>${esc(labels[key] || key)}</small><b>${typeof val === 'object' ? esc(JSON.stringify(val)) : esc(fieldValue(key, val))}</b></span>`).join('') : '<span><small>Información</small><b>Sin datos adicionales</b></span>'}</div>${items.length ? `<div class="audit-snapshot-items"><b>Productos</b>${items.map((item) => `<span><i>${Number(item.qty || 1)}×</i><strong>${esc(item.name || 'Producto')}</strong><em>${fmtMoney(Number(item.price || 0) * Number(item.qty || 1))}</em></span>`).join('')}</div>` : ''}`;
 }
 
 function auditDetailMarkup(row) {
-  const meta = AUDIT_EVENT_META[row.event_type] || { label: row.event_type, icon: 'ph-warning-circle', tone: 'other' };
-  return `<div class="audit-detail-meta"><span><i class="ph-bold ph-calendar"></i><small>Fecha</small><b>${esc(row.created_at || '—')}</b></span><span><i class="ph-bold ph-storefront"></i><small>Sucursal</small><b>${esc(row.branch_name || 'General')}</b></span><span><i class="ph-bold ph-user"></i><small>Responsable</small><b>${esc(row.actor_username || '—')}</b></span><span><i class="ph-bold ph-password"></i><small>Autorización</small><b>${esc(row.authorized_by || 'No requerida')}</b></span></div><div class="audit-detail-banner ${meta.tone}"><i class="ph-bold ${meta.icon}"></i><div><span>${esc(meta.label)}</span><b>${esc(auditReference(row))} · ${fmtMoney(Math.abs(Number(row.amount || 0)))}</b><p>${esc(row.reason || 'Sin motivo registrado')}</p></div></div><div class="audit-before-after"><section><h4><i class="ph-bold ph-arrow-counter-clockwise"></i> Antes</h4>${auditSnapshotHtml(row.before_data)}</section><section><h4><i class="ph-bold ph-arrow-clockwise"></i> Después</h4>${auditSnapshotHtml(row.after_data)}</section></div>`;
+  const meta = auditEventMeta(row);
+  return `<div class="audit-detail-meta"><span><i class="ph-bold ph-calendar"></i><small>Fecha</small><b>${esc(row.created_at || '—')}</b></span><span><i class="ph-bold ph-storefront"></i><small>Sucursal</small><b>${esc(row.branch_name || 'General')}</b></span><span><i class="ph-bold ph-user"></i><small>Responsable</small><b>${esc(row.actor_username || '—')}</b></span><span><i class="ph-bold ph-password"></i><small>Autorización</small><b>${esc(row.authorized_by || 'No requerida')}</b></span></div><div class="audit-detail-banner ${meta.tone}"><i class="ph-bold ${meta.icon}"></i><div><span>${esc(meta.label)}</span><b>${esc(auditReference(row))} · ${fmtMoney(Math.abs(Number(row.amount || 0)))}</b><p>${row.event_type === 'expense_deleted' ? `Concepto: ${esc(row.reason || '—')}` : esc(row.reason || 'Sin motivo registrado')}</p></div></div><div class="audit-before-after"><section><h4><i class="ph-bold ph-arrow-counter-clockwise"></i> Antes</h4>${auditSnapshotHtml(row.before_data)}</section><section><h4><i class="ph-bold ph-arrow-clockwise"></i> Después</h4>${auditSnapshotHtml(row.after_data)}</section></div>`;
 }
 
-function openAuditDetail(id) {
-  const row = AUDIT_CACHE.find((item) => Number(item.id) === Number(id));
+function openAuditDetail(key) {
+  const row = AUDIT_CACHE.find((item) => auditRowKey(item) === String(key));
   if (!row) return toast('No se encontró el movimiento auditado', true);
   AUDIT_SELECTED = row;
-  const meta = AUDIT_EVENT_META[row.event_type] || { label: row.event_type };
-  $('#auditDetailTitle').innerHTML = `<i class="ph-bold ph-shield-check"></i> Evento #${row.id} · ${esc(meta.label)}`;
+  $('#auditDetailTitle').innerHTML = `<i class="ph-bold ph-shield-check"></i> ${row.event_type === 'expense_deleted' ? esc(auditEventTitle(row)) : `${esc(auditEventTitle(row))} · ${esc(auditEventMeta(row).label)}`}`;
   $('#auditDetailContent').innerHTML = auditDetailMarkup(row);
   $('#auditDetailModal').classList.add('show');
 }
 
-function printAuditEvent(id) {
-  const row = AUDIT_CACHE.find((item) => Number(item.id) === Number(id));
+function printAuditEvent(key) {
+  const row = AUDIT_CACHE.find((item) => auditRowKey(item) === String(key));
   if (!row) return toast('No se encontró el movimiento auditado', true);
-  const meta = AUDIT_EVENT_META[row.event_type] || { label: row.event_type };
-  const html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Auditoría #${row.id}</title><style>body{font-family:Arial,sans-serif;margin:24px;color:#172033}header{border-bottom:3px solid #0f766e;padding-bottom:12px}h1{font-size:20px;margin:0 0 5px}p{font-size:12px}.meta{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:16px 0}.meta span,section{border:1px solid #dbe3ea;padding:10px;border-radius:6px}.meta small{display:block;color:#64748b}.event{padding:12px;background:#f8fafc;border-left:5px solid #f97316}.event b,.event span{display:block}.snapshots{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}.audit-snapshot-fields span,.audit-snapshot-items span{display:flex;justify-content:space-between;gap:8px;padding:5px 0;border-bottom:1px solid #e5e7eb;font-size:11px}.audit-snapshot-fields small{color:#64748b}.audit-snapshot-items>b{display:block;margin:8px 0;font-size:11px}.audit-snapshot-items i,.audit-snapshot-items em{font-style:normal}@media print{button{display:none}}@media(max-width:600px){.meta,.snapshots{grid-template-columns:1fr}}</style></head><body><header><h1>Auditoría #${row.id} · ${esc(meta.label)}</h1><p>${esc(SETTINGS?.business_name || ME?.tenant?.businessName || 'Negocio')}</p></header><div class="meta"><span><small>Fecha</small><b>${esc(row.created_at || '—')}</b></span><span><small>Sucursal</small><b>${esc(row.branch_name || 'General')}</b></span><span><small>Responsable</small><b>${esc(row.actor_username || '—')}</b></span><span><small>Autorización</small><b>${esc(row.authorized_by || 'No requerida')}</b></span></div><div class="event"><span>${esc(auditReference(row))} · ${fmtMoney(Math.abs(Number(row.amount || 0)))}</span><b>Motivo: ${esc(row.reason || 'Sin motivo')}</b></div><div class="snapshots"><section><h3>Antes</h3>${auditSnapshotHtml(row.before_data)}</section><section><h3>Después</h3>${auditSnapshotHtml(row.after_data)}</section></div><script>window.onload=()=>{window.print();setTimeout(()=>window.close(),120)};<\/script></body></html>`;
+  const meta = auditEventMeta(row);
+  const printNumber = row.event_type === 'expense_deleted' ? meta.label : `#${row.id}`;
+  const html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Auditoría ${esc(printNumber)}</title><style>body{font-family:Arial,sans-serif;margin:24px;color:#172033}header{border-bottom:3px solid #0f766e;padding-bottom:12px}h1{font-size:20px;margin:0 0 5px}p{font-size:12px}.meta{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:16px 0}.meta span,section{border:1px solid #dbe3ea;padding:10px;border-radius:6px}.meta small{display:block;color:#64748b}.event{padding:12px;background:#f8fafc;border-left:5px solid #f97316}.event b,.event span{display:block}.snapshots{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}.audit-snapshot-fields span,.audit-snapshot-items span{display:flex;justify-content:space-between;gap:8px;padding:5px 0;border-bottom:1px solid #e5e7eb;font-size:11px}.audit-snapshot-fields small{color:#64748b}.audit-snapshot-items>b{display:block;margin:8px 0;font-size:11px}.audit-snapshot-items i,.audit-snapshot-items em{font-style:normal}@media print{button{display:none}}@media(max-width:600px){.meta,.snapshots{grid-template-columns:1fr}}</style></head><body><header><h1>Auditoría ${esc(printNumber)}${row.event_type === 'expense_deleted' ? '' : ` · ${esc(meta.label)}`}</h1><p>${esc(SETTINGS?.business_name || ME?.tenant?.businessName || 'Negocio')}</p></header><div class="meta"><span><small>Fecha</small><b>${esc(row.created_at || '—')}</b></span><span><small>Sucursal</small><b>${esc(row.branch_name || 'General')}</b></span><span><small>Responsable</small><b>${esc(row.actor_username || '—')}</b></span><span><small>Autorización</small><b>${esc(row.authorized_by || 'No requerida')}</b></span></div><div class="event"><span>${esc(auditReference(row))} · ${fmtMoney(Math.abs(Number(row.amount || 0)))}</span><b>${row.event_type === 'expense_deleted' ? 'Concepto' : 'Motivo'}: ${esc(row.reason || 'Sin motivo')}</b></div><div class="snapshots"><section><h3>Antes</h3>${auditSnapshotHtml(row.before_data)}</section><section><h3>Después</h3>${auditSnapshotHtml(row.after_data)}</section></div><script>window.onload=()=>{window.print();setTimeout(()=>window.close(),120)};<\/script></body></html>`;
   openBrowserPrintDocument(html, 'width=900,height=820');
 }
 
@@ -17593,7 +17791,7 @@ $('#auditSearch')?.addEventListener('input', (event) => {
 $('#auditBranchFilter')?.addEventListener('change', (event) => { AUDIT_BRANCH = event.target.value; loadAuditLog(1).catch((error) => toast(error.message, true)); });
 $('#auditPageSize')?.addEventListener('change', (event) => { AUDIT_PAGE_SIZE = Number(event.target.value) || 10; loadAuditLog(1).catch((error) => toast(error.message, true)); });
 [$('#auditDetailClose'), $('#auditDetailCancel')].forEach((button) => button?.addEventListener('click', () => $('#auditDetailModal').classList.remove('show')));
-$('#auditDetailPrint')?.addEventListener('click', () => AUDIT_SELECTED && printAuditEvent(AUDIT_SELECTED.id));
+$('#auditDetailPrint')?.addEventListener('click', () => AUDIT_SELECTED && printAuditEvent(auditRowKey(AUDIT_SELECTED)));
 $('#cutsRefreshBtn')?.addEventListener('click', () => loadCutsHistory(CUTS_PAGE).catch((error) => toast(error.message, true)));
 $('#cutsSearch')?.addEventListener('input', (event) => {
   CUTS_SEARCH = event.target.value.trim();
