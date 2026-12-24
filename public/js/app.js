@@ -10380,16 +10380,11 @@ function posTotalsHtml() {
   const taxSummary = productTaxSummary(POS_CART);
   return `${deliveryFeeAmt > 0
       ? `<div class="pos-total-line pos-subtotal-line"><span>Subtotal</span><b>${fmtMoney(subtotalItems)}</b></div>
-         <div class="pos-total-line pos-delivery-fee-line"><i class="ph-bold ph-moped"></i><span>Envío</span><b>+ ${fmtMoney(deliveryFeeAmt)}</b></div>
-         <div class="pos-total-line"><span>Total</span><b>${fmtMoney(total)}${convertedMoneyHtml(total, 'pos')}</b></div>`
-      : `<div class="pos-total-line"><span>Total</span><b>${fmtMoney(total)}${convertedMoneyHtml(total, 'pos')}</b></div>`}
+         <div class="pos-total-line pos-delivery-fee-line"><i class="ph-bold ph-moped"></i><span>Envío</span><b>+ ${fmtMoney(deliveryFeeAmt)}</b></div>`
+      : ''}
+    <div class="pos-total-line pos-grand-total" aria-live="polite"><span>Total a cobrar${deliveryFeeAmt > 0 ? '<small>con envío</small>' : ''}</span><b>${fmtMoney(total)}${convertedMoneyHtml(total, 'pos')}</b></div>
     ${taxSummary ? `<div class="pos-total-line pos-subtotal-line"><span>Base gravable</span><b>${fmtMoney(taxSummary.base)}</b></div><div class="pos-total-line pos-subtotal-line"><span>IVA${taxSummary.rate === null ? '' : ` ${taxSummary.rate * 100}%`}</span><b>${fmtMoney(taxSummary.tax)}</b></div>` : ''}
     ${sarRelief > 0 ? `<div class="pos-total-line pos-subtotal-line"><span>ISV exonerado</span><b>− ${fmtMoney(sarRelief)}</b></div>` : ''}`;
-}
-
-// El total junto al campo del envío: es donde el cajero está mirando cuando lo captura.
-function posDeliveryTotalHtml() {
-  return `<span>${Number(POS_DELIVERY_FEE) > 0 ? 'Total con envío' : 'Total sin envío'}</span><b>${fmtMoney(posGrandTotal())}</b>`;
 }
 
 function renderPosCart() {
@@ -10529,7 +10524,6 @@ function renderPosCart() {
         ${POS_IS_DELIVERY ? `<div class="field">
           <label><i class="ph-bold ph-currency-circle-dollar"></i> Costo de envío</label>
           <input type="number" id="posDeliveryFee" step="0.01" min="0" value="${esc(String(POS_DELIVERY_FEE || ''))}" placeholder="0.00" />
-          <div class="pos-total-line pos-delivery-total" id="posDeliveryTotal" aria-live="polite">${posDeliveryTotalHtml()}</div>
           <div class="hint">Se suma al total y suma al turno en el rubro domicilios.</div>
         </div>
         <div class="field">
@@ -10652,7 +10646,6 @@ function renderPosCart() {
     POS_DELIVERY_FEE = e.target.value;
     updatePosCartToggle();
     $('#posTotals').innerHTML = posTotalsHtml();
-    $('#posDeliveryTotal').innerHTML = posDeliveryTotalHtml();
     if (POS_PAYMENT_METHOD === 'cash') {
       const newTotal = posGrandTotal();
       const cashInput = $('#posCashReceived');

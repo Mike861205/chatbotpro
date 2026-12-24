@@ -14543,5 +14543,16 @@ body.cashier-mode #view-checador .chk-panel:not(#chkPanelAttendance) { display: 
   .pos-chatbot-alert-icon i, .pos-action-btn.has-pending .pos-action-badge { animation: none; }
 }
 
-/* Total junto al costo de envío en la caja */
-.pos-total-line.pos-delivery-total { margin: 8px 0 6px; padding: 10px 12px; border: 2px solid var(--primary); border-radius: 12px; background: color-mix(in srgb, var(--primary) 8%, #fff); font-weight: 800; }
+/* Total a cobrar: grande, a color y siempre a la vista. Se pega abajo si hay muchos productos y bajo
+   «Ticket actual» cuando el cajero baja a elegir pago, domicilio o comer aquí. */
+#posTotals { display: contents; }
+.pos-checkout-card .pos-total-line.pos-grand-total {
+  position: sticky; top: 28px; bottom: 0; z-index: 3; gap: 10px;
+  margin: 6px 0 14px; padding: 12px 14px; border: 0; border-radius: 14px;
+  background: var(--primary); color: #fff; box-shadow: 0 8px 22px rgba(15, 23, 42, .28);
+}
+.pos-grand-total span { font-size: 14px; font-weight: 800; letter-spacing: .4px; text-transform: uppercase; }
+.pos-grand-total span small { display: block; font-size: 11px; font-weight: 700; opacity: .9; }
+.pos-checkout-card .pos-grand-total b { min-width: 0; font-size: 34px; line-height: 1.1; text-align: right; overflow-wrap: anywhere; }
+.pos-grand-total b * { color: #fff; }
+@media (max-width: 760px) { .pos-checkout-card .pos-total-line.pos-grand-total { top: 0; } }

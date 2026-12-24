@@ -12,8 +12,13 @@ test('al escribir el costo de envío el total de la caja se repinta en ese momen
   const start = app.indexOf("$('#posDeliveryFee')?.addEventListener('input'");
   const handler = app.slice(start, app.indexOf('updatePosChangeHint();', start));
   assert.match(handler, /\$\('#posTotals'\)\.innerHTML = posTotalsHtml\(\);/);
-  assert.match(handler, /\$\('#posDeliveryTotal'\)\.innerHTML = posDeliveryTotalHtml\(\);/);
   assert.doesNotMatch(handler, /renderPosCart\(\)/, 'redibujar el formulario quitaría el cursor del campo');
   assert.match(app, /<div id="posTotals">\$\{posTotalsHtml\(\)\}<\/div>/);
-  assert.match(app, /id="posDeliveryTotal"[^>]*>\$\{posDeliveryTotalHtml\(\)\}/);
+});
+
+test('el total a cobrar es grande, a color y se queda a la vista al desplazar el ticket', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../public/css/styles.css'), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(app, /pos-total-line pos-grand-total" aria-live="polite"><span>Total a cobrar/);
+  assert.match(css, /#posTotals \{ display: contents; \}/);
+  assert.match(css, /\.pos-total-line\.pos-grand-total \{\s*position: sticky; top: 28px; bottom: 0;/);
 });
