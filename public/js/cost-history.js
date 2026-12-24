@@ -501,14 +501,17 @@
 
   // ---------- pestañas ----------
   function selectTab(tab) {
-    const costs = tab === 'costs' && !(typeof isCashierUser === 'function' && isCashierUser());
+    const cashier = typeof isCashierUser === 'function' && isCashierUser();
+    const current = !cashier && (tab === 'costs' || tab === 'categories') ? tab : 'sales';
     document.querySelectorAll('#sbpTabs [data-sbp-tab]').forEach((btn) => {
-      btn.classList.toggle('on', btn.dataset.sbpTab === (costs ? 'costs' : 'sales'));
+      btn.classList.toggle('on', btn.dataset.sbpTab === current);
     });
-    if ($('#sbpSalesPane')) $('#sbpSalesPane').hidden = costs;
-    if ($('#sbpHeroActions')) $('#sbpHeroActions').hidden = costs;
-    if ($('#sbpCostPane')) $('#sbpCostPane').hidden = !costs;
-    if (costs) chLoad();
+    if ($('#sbpSalesPane')) $('#sbpSalesPane').hidden = current !== 'sales';
+    if ($('#sbpHeroActions')) $('#sbpHeroActions').hidden = current !== 'sales';
+    if ($('#sbpCostPane')) $('#sbpCostPane').hidden = current !== 'costs';
+    if ($('#sbpCategoryPane')) $('#sbpCategoryPane').hidden = current !== 'categories';
+    if (current === 'costs') chLoad();
+    if (current === 'categories') window.CategoryReport?.load();
   }
 
   function syncTabsVisibility() {

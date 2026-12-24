@@ -39,6 +39,7 @@ function renderActions(overview, supportsRestaurantOperations = true) {
     window: {},
     openPosQuickPurchase: noop, openPosTablesModal: noop, openPosChatbotQueueModal: noop,
     openPosSalesHistoryModal: noop, openPosMovementModal: noop, openPosCloseModal: noop,
+    POS_CHATBOT_PENDING_COUNT: 0, setPosChatbotPendingCount: noop,
   };
   vm.createContext(context);
   vm.runInContext(`${functionSource(app, 'renderPosActions')}; renderPosActions();`, context);

@@ -120,6 +120,9 @@ async function loadTenantReferences(tenant, tenantDbFactory) {
   const tenantDb = tenantDbFactory(tenant.slug);
   const rows = await tenantDb.all("SELECT image FROM {s}.products WHERE image IS NOT NULL AND image <> ''");
   for (const row of rows) if (row.image) references.push(row.image);
+  // Banners y fotos de la tienda web viven en su configuración, no en un producto.
+  const store = await tenantDb.all("SELECT value FROM {s}.settings WHERE key='web_store_config_json'");
+  for (const row of store) references.push(...(String(row.value || '').match(/\/(?:uploads|assets)\/[\w/.-]+/g) || []));
   return [...new Set(references)];
 }
 

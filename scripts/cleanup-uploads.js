@@ -46,6 +46,9 @@ async function collectReferencedUploads() {
       const imagePath = normalizeUploadPath(product.image);
       if (imagePath) referenced.add(imagePath);
     }
+    // Banners y fotos de la tienda web viven en su configuración, no en un producto.
+    const store = await tdb(tenant.slug).all("SELECT value FROM {s}.settings WHERE key='web_store_config_json'");
+    for (const image of String(store[0]?.value || '').match(/\/uploads\/[\w/.-]+/g) || []) referenced.add(normalizeUploadPath(image));
   }
 
   const superadminLogo = await q("SELECT value FROM superadmin_settings WHERE key = 'superadmin_logo_url' LIMIT 1");

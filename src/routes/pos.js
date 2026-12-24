@@ -638,6 +638,11 @@ function paymentBreakdownForMethod(method, total) {
   return { cash: amount, card: 0, transfer: 0 };
 }
 
+/** Un cobro en línea (Mercado Pago, Stripe, PayPal) conserva su origen mientras siga siendo transferencia. */
+function keepTransferSource(method, breakdown, previous) {
+  if (method === 'transfer' && previous?.transferSource) Object.assign(breakdown, { transferSource: previous.transferSource, online: true });
+}
+
 async function loadChatbotOrderForImport(t, orderId) {
   return t.get(
     `SELECT o.id, o.customer_id, o.items, o.subtotal::float AS subtotal, o.total::float AS total, o.status, o.channel, o.delivery, o.notes, o.order_notes,
@@ -1709,7 +1714,7 @@ router.get('/chatbot-orders', async (req, res, next) => {
 
     const rows = await req.tdb.all(
       `SELECT o.id, o.items, o.total::float AS total, o.status, o.delivery, o.notes, o.order_notes, o.payment_method,
-              o.pickup_branch_name, o.customer_location_text, o.customer_location_resolved,
+              o.payment_breakdown, o.source_channel, o.pickup_branch_name, o.customer_location_text, o.customer_location_resolved,
               o.receiving_mode_label, o.receiving_mode_behavior, o.delivery_address, o.delivery_neighborhood, o.delivery_reference,
               o.service_branch_id, o.service_branch_name, o.scheduled_for,
               to_char(o.scheduled_for AT TIME ZONE '${req.timezone}', 'DD Mon YYYY, HH24:MI') AS scheduled_for_label,
@@ -1732,6 +1737,8 @@ router.get('/chatbot-orders', async (req, res, next) => {
       status: row.status,
       delivery: row.delivery,
       payment_method: row.payment_method || 'cash',
+      payment_breakdown: parseJsonObject(row.payment_breakdown),
+      source_channel: row.source_channel || '',
       notes: row.order_notes || '',
       pickup_branch_name: row.pickup_branch_name,
       service_branch_id: row.service_branch_id,
@@ -1752,6 +1759,73 @@ router.get('/chatbot-orders', async (req, res, next) => {
     }));
 
     res.json({ rows: result, page: boundedPage, pageSize, total, totalPages, sessionBranchName: session?.branch_name || '' });
+  } catch (e) {
+    next(e);
+  }
+});
+
+// Aviso de pedidos nuevos para la pantalla del POS: mismos criterios que la lista «Pedidos chatbot»
+// (canal chatbot/whatsapp —incluye los de la tienda web—, estado activo, día de operación y sucursal de la
+// caja abierta), pero sólo con lo necesario para avisar. La pantalla lo consulta sin abrir la lista.
+const CHATBOT_ALERT_LIMIT = 30;
+router.get('/chatbot-orders/alerts', async (req, res, next) => {
+  try {
+    const enabled = await isChatbotPosIntegrationEnabled(req.tdb);
+    if (!enabled) return res.json({ enabled: false, rows: [], total: 0 });
+    const session = await getOpenSession(req.tdb, userSessionContext(req.user, req));
+    if (!session) return res.json({ enabled: true, hasSession: false, rows: [], total: 0 });
+    const globalOrdersEnabled = await areGlobalChatbotPosOrdersEnabled(req.tdb);
+    const restrictToSessionBranch = !globalOrdersEnabled && Boolean(session.branch_id);
+
+    const params = [Array.from(CHATBOT_IMPORTABLE_STATUSES)];
+    let branchFilter = '';
+    if (restrictToSessionBranch) {
+      params.push(Number(session.branch_id));
+      branchFilter = ' AND COALESCE(o.service_branch_id, o.pickup_branch_id) = $2';
+    }
+    const where = `o.channel IN ('chatbot', 'whatsapp')
+         AND o.status = ANY($1::text[])
+         ${branchFilter}
+         AND (COALESCE(o.scheduled_for, o.created_at) AT TIME ZONE '${req.timezone}')::date = (now() AT TIME ZONE '${req.timezone}')::date`;
+
+    const totalRow = await req.tdb.get(`SELECT COUNT(*)::int AS c FROM {s}.orders o WHERE ${where}`, params);
+    const rows = await req.tdb.all(
+      `SELECT o.id, o.items, o.total::float AS total, o.status, o.delivery, o.receiving_mode_label, o.receiving_mode_behavior,
+              o.pickup_branch_name, o.service_branch_name, o.source_channel, o.channel,
+              to_char(o.scheduled_for AT TIME ZONE '${req.timezone}', 'DD Mon, HH24:MI') AS scheduled_for_label,
+              c.name_enc
+       FROM {s}.orders o
+       LEFT JOIN {s}.customers c ON c.id = o.customer_id
+       WHERE ${where}
+       ORDER BY o.id ASC
+       LIMIT ${CHATBOT_ALERT_LIMIT}`,
+      params
+    );
+
+    res.json({
+      enabled: true,
+      hasSession: true,
+      branchName: session.branch_name || '',
+      total: Number(totalRow?.c || 0),
+      rows: rows.map((row) => {
+        const items = parseJsonArray(row.items);
+        return {
+          id: Number(row.id),
+          total: n(row.total),
+          status: row.status,
+          delivery: row.delivery,
+          receiving_mode_label: row.receiving_mode_label || '',
+          receiving_mode_behavior: row.receiving_mode_behavior || (row.delivery === 'domicilio' ? 'delivery' : 'branch'),
+          pickup_branch_name: row.pickup_branch_name,
+          service_branch_name: row.service_branch_name,
+          source_channel: row.source_channel || '',
+          channel: row.channel,
+          scheduled_for_label: row.scheduled_for_label || '',
+          customer_name: decrypt(row.name_enc) || 'Cliente',
+          items_count: items.reduce((sum, item) => sum + (Number(item?.qty) || 0), 0),
+        };
+      }),
+    });
   } catch (e) {
     next(e);
   }
@@ -1879,6 +1953,7 @@ router.post('/chatbot-orders/:id/import', async (req, res, next) => {
     if (isCustomPaymentMethod(paymentMethod)) {
       paymentBreakdown.customLabel = customPaymentMethod?.label || parseJsonObject(sourceOrder.payment_breakdown).customLabel || 'Medio personalizado';
     }
+    keepTransferSource(paymentMethod, paymentBreakdown, parseJsonObject(sourceOrder.payment_breakdown));
     const mergedNote = chatbotSummaryNote(sourceOrder);
     const deliveryAddress = String(sourceOrder.delivery_address || decrypt(sourceOrder.address_enc) || '').trim().slice(0, 300);
     const deliveryNeighborhood = String(sourceOrder.delivery_neighborhood || '').trim().slice(0, 160);
@@ -1888,7 +1963,7 @@ router.post('/chatbot-orders/:id/import', async (req, res, next) => {
       const claimed = await tx.run(
         `UPDATE {s}.orders
          SET channel = 'pos',
-             source_channel = 'chatbot',
+             source_channel = CASE WHEN source_channel = 'web' THEN 'web' ELSE 'chatbot' END,
              status = 'entregado',
              pos_session_id = $1,
              payment_method = $2,
@@ -2246,6 +2321,7 @@ router.get('/payment-reconciliation/:method', async (req, res, next) => {
       return [{ orderId: Number(row.id), ticket: row.invoice_code || `#${row.id}`,
         paidAt: row.paid_at, amount, mixed: row.payment_method === 'mixed',
         cardType: method === 'card' ? (['debit', 'credit'].includes(breakdown.cardType) ? breakdown.cardType : 'unknown') : null,
+        transferSource: method === 'transfer' ? breakdown.transferSource || null : null,
         platformProvider: prov,
         platformLabel: prov && prov !== 'other' ? platformProviderLabel(prov) : (method === 'platform' ? 'Plataforma general' : null) }];
     });
@@ -2908,6 +2984,7 @@ router.put('/sales/:id/payment', (req, res, next) => (req.body?.pin ? paymentPin
     const policy = await getPosPolicy(req.tdb);
     const authorizedBy = await authorizePosAction(req.tdb, req.body?.pin, !settlingCredit && policy.paymentChangeRequirePin);
     const previousBreakdown = parseJsonObject(sale.payment_breakdown);
+    keepTransferSource(payment.method, payment.breakdown, previousBreakdown);
     const nextBreakdown = settlingCredit
       ? { ...previousBreakdown, ...payment.breakdown, creditSettledAt: new Date().toISOString(), creditSettledBy: req.user.username }
       : payment.breakdown;

@@ -164,6 +164,18 @@ let POS_CHATBOT_PAGE = 1;
 let POS_CHATBOT_TOTAL_PAGES = 1;
 const POS_CHATBOT_IMPORTING = new Set();
 let POS_CHATBOT_TABLE_ORDER_ID = null;
+// Aviso de pedidos chatbot / tienda web que caen a la sucursal de la caja (modal + sonido + insignia).
+const POS_CHATBOT_ALERT_POLL_MS = 60 * 1000;
+const POS_CHATBOT_ALERT_STORAGE_KEY = 'cbp_pos_chatbot_alert_ack';
+let POS_CHATBOT_ALERT_ACK = new Set();      // pedidos de los que ya se avisó (se recuerda por pestaña, día y sucursal)
+let POS_CHATBOT_ALERT_SHOWN = new Map();    // pedidos que el modal de aviso muestra ahora (id → renglón)
+let POS_CHATBOT_ALERT_SCOPE = '';
+let POS_CHATBOT_ALERT_LAST_IDS = [];
+let POS_CHATBOT_ALERT_TOTAL = 0;
+let POS_CHATBOT_ALERT_BUSY = false;
+let POS_CHATBOT_ALERT_RERUN = false;
+let POS_CHATBOT_ALERT_TIMER = null;
+let POS_CHATBOT_PENDING_COUNT = 0;
 let POS_TABLE_ACCOUNT = null;
 let POS_EDITING_CREDIT_SALE = null;
 let PROMOTIONS_CACHE = [];
@@ -217,6 +229,7 @@ let ORDER_ALERT_SEEN_PENDING_IDS = new Set();
 let ORDER_ALERT_SOUND_ENABLED = true;
 let ORDER_ALERT_BOOTSTRAPPED = false;
 let ORDER_ALERT_AUDIO_CTX = null;
+let ORDER_ALERT_LAST_SOUND_AT = 0;
 
 const $ = (s) => document.querySelector(s);
 function enhanceResponsiveTables(root = document) {
@@ -604,6 +617,7 @@ function playIncomingOrderSound(maxMs = ORDER_ALERT_MAX_MS) {
     [988, 0.17],
   ];
   const baseStart = ctx.currentTime + 0.02;
+  ORDER_ALERT_LAST_SOUND_AT = Date.now();
   let timeline = 0;
   while (timeline < totalDuration) {
     for (const [freq, len] of motif) {
@@ -681,6 +695,8 @@ function startOrdersRealtimeMonitor() {
     ORDER_ALERT_SOCKET.on('new_order', () => {
       if (!document.hidden) refreshPendingOrdersMonitor({ allowSound: true });
     });
+    // Punto de venta: el servidor decide cuáles pedidos le tocan a la sucursal de esta caja.
+    ORDER_ALERT_SOCKET.on('new_order', onPosNewOrderEvent);
     ORDER_ALERT_SOCKET.on('self_service_order', (order) => {
       if (document.hidden) return;
       const activeBranchId = Number(POS_OVERVIEW?.activeSession?.branch_id || ME?.branchId || 0);
@@ -694,6 +710,7 @@ function startOrdersRealtimeMonitor() {
     });
     ORDER_ALERT_SOCKET.on('connect', () => {
       if (!document.hidden) refreshPendingOrdersMonitor({ allowSound: false });
+      if (CURRENT_VIEW === 'pos') checkPosChatbotAlerts().catch(() => {});
     });
   }
 
@@ -1364,6 +1381,7 @@ const VIEW_META = {
   empleados: ['Productividad Empleados', 'Métricas, comisiones y desempeño del equipo', 'ph-identification-badge'],
   checador: ['Reloj checador', 'Asistencia, horarios, incidencias y nómina del personal', 'ph-clock-user'],
   chatbot: ['Mi chatbot', 'Configura el flujo y comparte tu liga', 'ph-chat-circle-dots'],
+  'tienda-web': ['Tienda web', 'Tu página para vender en internet: diseño, entregas y cobros', 'ph-storefront'],
   whatsapp: ['WhatsApp', 'Conecta Zernio y atiende pedidos desde WhatsApp', 'ph-whatsapp-logo'],
   'whatsapp-bot': ['WhatsApp Bot QR', 'Conecta por QR y administra plantillas de pedidos', 'ph-qr-code'],
   config: ['Mi negocio', 'Elige una sección para ver y cambiar su configuración', 'ph-storefront'],
@@ -1399,6 +1417,7 @@ const VIEW_LOADERS = {
   empleados: loadEmpleados,
   checador: () => window.loadChecador?.(),
   chatbot: fillBotForm,
+  'tienda-web': () => window.loadWebStore?.(),
   whatsapp: loadWhatsApp,
   'whatsapp-bot': loadWhatsAppBot,
   config: fillConfigForm,
@@ -2870,6 +2889,7 @@ function salesDetailRangeTitle(startDate, endDate) {
 
 function salesDetailPaymentLabel(sale) {
   const labels = { cash: 'Efectivo', card: 'Tarjeta', transfer: 'Transferencia', platform: 'Plataforma', mixed: 'Mixto', other: 'Otro' };
+  if (sale.paymentMethod === 'transfer' && sale.paymentBreakdown?.transferSource) return posMethodLabel('transfer', sale.paymentBreakdown);
   const label = labels[sale.paymentMethod] || sale.paymentBreakdown?.customLabel || posMethodLabel(sale.paymentMethod, sale.paymentBreakdown) || 'Otro';
   if (sale.paymentMethod !== 'mixed') return label;
   const parts = [];
@@ -6101,6 +6121,7 @@ function orderPaymentLabel(method, breakdown = null) {
     if (Number(breakdown?.platform || 0) > 0 && platformName) return `Mixto · ${platformName}`;
     return 'Pago mixto';
   }
+  if (normalizedMethod === 'transfer' && breakdown?.transferSource) return `Transferencia · ${breakdown.transferSource}`;
   return {
     cash: 'Efectivo',
     transfer: 'Transferencia',
@@ -6119,7 +6140,7 @@ function orderBranchLabel(order) {
 
 function orderSourceChannel(order) {
   const stored = String(order?.source_channel || '').trim().toLowerCase();
-  if (['chatbot', 'whatsapp', 'whatsapp_bot', 'kiosk', 'pos'].includes(stored)) return stored;
+  if (['chatbot', 'whatsapp', 'whatsapp_bot', 'web', 'kiosk', 'pos'].includes(stored)) return stored;
   if (order?.self_service_device_id || order?.self_service_folio) return 'kiosk';
   if (['chatbot', 'whatsapp'].includes(order?.channel)) return 'chatbot';
   if (order?.channel === 'pos' && /Pedido chatbot #/i.test(String(order?.notes || ''))) return 'chatbot';
@@ -6129,6 +6150,7 @@ function orderSourceChannel(order) {
 function orderOriginMeta(order) {
   const source = orderSourceChannel(order);
   if (source === 'kiosk') return { source, label: 'Autoservicio', icon: 'ph-device-tablet-camera', tone: 'kiosk' };
+  if (source === 'web') return { source, label: order?.channel === 'pos' ? 'Tienda web → Punto de venta' : 'Tienda web', icon: 'ph-storefront', tone: 'web' };
   if (source === 'whatsapp') return { source, label: 'WhatsApp', icon: 'ph-whatsapp-logo', tone: 'whatsapp' };
   if (source === 'whatsapp_bot') return { source, label: 'WhatsApp Bot QR', icon: 'ph-whatsapp-logo', tone: 'whatsapp' };
   if (source === 'chatbot' && order?.channel === 'pos') return { source, label: 'Chatbot → Punto de venta', icon: 'ph-chats-circle', tone: 'chatbot-pos' };
@@ -6756,7 +6778,7 @@ function ordersTableHTML(orders, editable = true) {
         isAddressDelivery && Number(o.delivery_fee || 0) > 0
           ? `<div style="font-size:12px;color:var(--ink-3);margin-top:3px"><i class="ph-bold ph-coins"></i> Envío: ${fmtMoney(Number(o.delivery_fee || 0))}${o.delivery_zone_name ? ` · ${esc(o.delivery_zone_name)}` : ''}</div>`
           : '';
-      const canShowChatbotLocation = origin.source === 'chatbot';
+      const canShowChatbotLocation = ['chatbot', 'web'].includes(origin.source);
       const hasLatitude = o.customer_location_lat !== null && o.customer_location_lat !== undefined && String(o.customer_location_lat).trim() !== '' && Number.isFinite(Number(o.customer_location_lat));
       const hasLongitude = o.customer_location_lng !== null && o.customer_location_lng !== undefined && String(o.customer_location_lng).trim() !== '' && Number.isFinite(Number(o.customer_location_lng));
       const resolvedLocationText = canShowChatbotLocation && o.customer_location_resolved
@@ -7783,6 +7805,8 @@ function posMethodLabel(method, breakdown = null) {
     const prov = platformProviderDisplayName(breakdown);
     return prov ? `Plataforma · ${prov}` : 'Plataforma';
   }
+  // Cobrada en línea desde la tienda web: se distingue por quién la procesó.
+  if (method === 'transfer' && breakdown?.transferSource) return `Transferencia · ${breakdown.transferSource}`;
   const coreLabel = {
     cash: 'Efectivo',
     card: 'Tarjeta',
@@ -8944,6 +8968,7 @@ async function loadPos() {
   setPosPaymentDefaults();
   renderPos();
   window.CbpNudges?.onPosLoaded?.();
+  startPosChatbotAlerts();
 }
 
 function addPosProduct(productId) {
@@ -9676,6 +9701,7 @@ function renderPosActions() {
   $('#posOpenQuickPurchase')?.addEventListener('click', openPosQuickPurchase);
   $('#posOpenTables')?.addEventListener('click', openPosTablesModal);
   $('#posOpenChatbotQueue')?.addEventListener('click', openPosChatbotQueueModal);
+  setPosChatbotPendingCount(POS_CHATBOT_PENDING_COUNT);
   $('#posOpenSalesHistory')?.addEventListener('click', openPosSalesHistoryModal);
   $('#posOpenMovement')?.addEventListener('click', () => openPosMovementModal('income'));
   // Atajo para el cajero: abre Operaciones de caja ya en "Gasto".
@@ -9787,7 +9813,7 @@ function renderPosPaymentReport(report) {
     <div class="pos-payment-report-total"><div><small>Total de ${esc(report.label)}</small><b>${fmtMoney(report.total)}</b></div><div><small>Transacciones</small><b>${Number(report.count)}</b></div></div>
     ${groupSummaryHtml}
     <h4>Detalle de transacciones</h4>
-    ${report.transactions?.length ? `<div class="table-wrap"><table><thead><tr><th>Ticket</th><th>Fecha y hora</th><th>Tipo</th><th>Importe por este medio</th></tr></thead><tbody>${report.transactions.map((row) => `<tr><td>${esc(row.ticket)}</td><td>${esc(row.paidAt || '')}</td><td>${esc(report.method === 'card' ? cardLabels[row.cardType] || 'Tarjeta' : report.method === 'platform' ? (row.platformLabel || platformLabels[row.platformProvider] || 'Plataforma') : report.label)}${row.mixed ? ' · pago mixto' : ''}</td><td><b>${fmtMoney(row.amount)}</b></td></tr>`).join('')}</tbody></table></div>` : emptyHTML('ph-receipt', 'Sin cobros de este medio', 'No hay transacciones en la caja seleccionada.')}`;
+    ${report.transactions?.length ? `<div class="table-wrap"><table><thead><tr><th>Ticket</th><th>Fecha y hora</th><th>Tipo</th><th>Importe por este medio</th></tr></thead><tbody>${report.transactions.map((row) => `<tr><td>${esc(row.ticket)}</td><td>${esc(row.paidAt || '')}</td><td>${esc(report.method === 'card' ? cardLabels[row.cardType] || 'Tarjeta' : report.method === 'platform' ? (row.platformLabel || platformLabels[row.platformProvider] || 'Plataforma') : row.transferSource ? `${report.label} · ${row.transferSource}` : report.label)}${row.mixed ? ' · pago mixto' : ''}</td><td><b>${fmtMoney(row.amount)}</b></td></tr>`).join('')}</tbody></table></div>` : emptyHTML('ph-receipt', 'Sin cobros de este medio', 'No hay transacciones en la caja seleccionada.')}`;
 }
 
 async function openPosPaymentReport(method) {
@@ -11348,7 +11374,184 @@ function openPosChatbotQueueModal() {
   if (!hasSession) return toast('Abre una caja para importar pedidos chatbot', true);
   POS_CHATBOT_PAGE = 1;
   $('#posChatbotQueueModal').classList.add('show');
+  // Quien abre la lista ya está viendo los pedidos: no hace falta avisarle de ellos otra vez.
+  ackPosChatbotAlerts(POS_CHATBOT_ALERT_LAST_IDS);
   loadPosChatbotQueue(POS_CHATBOT_PAGE).catch((err) => toast(err.message, true));
+}
+
+/* ===== Aviso en el punto de venta: pedido chatbot / tienda web que cae a la sucursal =====
+   El botón «Pedidos chatbot» no avisa por sí solo. Cuando llega un pedido (aviso en vivo del servidor)
+   o, por si se perdió la conexión, cada minuto, se pregunta a /api/pos/chatbot-orders/alerts —el servidor
+   aplica los mismos criterios que la lista: canal, estado, día y sucursal de la caja— y por cada pedido del
+   que aún no se avisó se muestra un modal con sonido que lleva a la lista para gestionar al cliente y
+   cobrarlo a mano. Mientras haya pedidos por cobrar el botón lleva su número. */
+function posChatbotAlertScope() {
+  const branchId = Number(POS_OVERVIEW?.activeSession?.branch_id || 0);
+  return `${ME?.tenant?.slug || 'tenant'}:${branchId}:${businessIsoDate()}`;
+}
+
+function syncPosChatbotAlertAck() {
+  const scope = posChatbotAlertScope();
+  if (scope === POS_CHATBOT_ALERT_SCOPE) return;
+  POS_CHATBOT_ALERT_SCOPE = scope;
+  POS_CHATBOT_ALERT_ACK = new Set();
+  POS_CHATBOT_ALERT_SHOWN = new Map();
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(POS_CHATBOT_ALERT_STORAGE_KEY) || 'null');
+    if (saved && saved.scope === scope && Array.isArray(saved.ids)) {
+      saved.ids.forEach((id) => POS_CHATBOT_ALERT_ACK.add(Number(id)));
+    }
+  } catch {}
+}
+
+function ackPosChatbotAlerts(ids = []) {
+  syncPosChatbotAlertAck();
+  (ids || []).forEach((id) => POS_CHATBOT_ALERT_ACK.add(Number(id)));
+  try {
+    sessionStorage.setItem(POS_CHATBOT_ALERT_STORAGE_KEY, JSON.stringify({
+      scope: POS_CHATBOT_ALERT_SCOPE,
+      ids: [...POS_CHATBOT_ALERT_ACK].slice(-300),
+    }));
+  } catch {}
+}
+
+function setPosChatbotPendingCount(count) {
+  POS_CHATBOT_PENDING_COUNT = Math.max(0, Number(count) || 0);
+  const button = $('#posOpenChatbotQueue');
+  if (!button) return;
+  button.querySelector('.pos-action-badge')?.remove();
+  button.classList.toggle('has-pending', POS_CHATBOT_PENDING_COUNT > 0);
+  if (!POS_CHATBOT_PENDING_COUNT) return;
+  const badge = document.createElement('span');
+  badge.className = 'pos-action-badge';
+  badge.textContent = POS_CHATBOT_PENDING_COUNT > 99 ? '99+' : String(POS_CHATBOT_PENDING_COUNT);
+  badge.setAttribute('aria-label', `${POS_CHATBOT_PENDING_COUNT} pedido${POS_CHATBOT_PENDING_COUNT === 1 ? '' : 's'} por cobrar`);
+  button.appendChild(badge);
+}
+
+function posChatbotAlertTitle(rows) {
+  if (!rows.length) return 'Tienes pedido chatbot';
+  if (rows.length > 1) return `Tienes ${rows.length} pedidos nuevos`;
+  const source = orderSourceChannel(rows[0]);
+  if (source === 'web') return 'Tienes pedido de la tienda web';
+  if (source === 'whatsapp') return 'Tienes pedido de WhatsApp';
+  return 'Tienes pedido chatbot';
+}
+
+function renderPosChatbotAlert() {
+  const rows = [...POS_CHATBOT_ALERT_SHOWN.values()];
+  const list = $('#posChatbotAlertList');
+  const title = $('#posChatbotAlertTitle');
+  if (!list || !title) return;
+  title.textContent = posChatbotAlertTitle(rows);
+  const visible = rows.slice(0, 5);
+  const cards = visible.map((row) => {
+    const meta = orderOriginMeta(row);
+    const items = Number(row.items_count || 0);
+    const details = [
+      buildOrderDeliveryLabel(row),
+      items ? `${items} producto${items === 1 ? '' : 's'}` : '',
+      row.scheduled_for_label ? `Programado ${row.scheduled_for_label}` : '',
+    ].filter(Boolean).join(' · ');
+    return `<div class="pos-chatbot-alert-card">
+      <div class="pos-chatbot-alert-card-main">
+        <b>Pedido #${esc(row.id)}</b>
+        <span class="pos-chatbot-alert-origin"><i class="ph-bold ${esc(meta.icon)}"></i> ${esc(meta.label)}</span>
+      </div>
+      <div class="pos-chatbot-alert-card-line"><span>${esc(row.customer_name || 'Cliente')}</span><b>${fmtMoney(row.total)}</b></div>
+      <div class="pos-chatbot-alert-card-meta">${esc(details)}</div>
+    </div>`;
+  }).join('');
+  const hiddenCount = rows.length - visible.length;
+  list.innerHTML = cards + (hiddenCount > 0 ? `<div class="pos-chatbot-alert-more">y ${hiddenCount} pedido${hiddenCount === 1 ? '' : 's'} más</div>` : '');
+}
+
+function showPosChatbotAlert() {
+  renderPosChatbotAlert();
+  $('#posChatbotAlertModal')?.classList.add('show');
+}
+
+function closePosChatbotAlert({ openQueue = false } = {}) {
+  const modal = $('#posChatbotAlertModal');
+  const wasOpen = Boolean(modal?.classList.contains('show'));
+  modal?.classList.remove('show');
+  ackPosChatbotAlerts([...POS_CHATBOT_ALERT_SHOWN.keys()]);
+  POS_CHATBOT_ALERT_SHOWN = new Map();
+  if (openQueue && wasOpen) openPosChatbotQueueModal();
+}
+
+// Un solo ciclo a la vez: si llega otro aviso mientras se consulta, se repite una vez al terminar.
+async function checkPosChatbotAlerts() {
+  if (CURRENT_VIEW !== 'pos') return;
+  if (!POS_OVERVIEW?.chatbotIntegrationEnabled || !POS_OVERVIEW?.activeSession) {
+    setPosChatbotPendingCount(0);
+    return;
+  }
+  if (POS_CHATBOT_ALERT_BUSY) {
+    POS_CHATBOT_ALERT_RERUN = true;
+    return;
+  }
+  POS_CHATBOT_ALERT_BUSY = true;
+  try {
+    const data = await api('/api/pos/chatbot-orders/alerts');
+    if (CURRENT_VIEW !== 'pos' || !POS_OVERVIEW?.activeSession) return;
+    syncPosChatbotAlertAck();
+    const rows = Array.isArray(data?.rows) ? data.rows : [];
+    POS_CHATBOT_ALERT_LAST_IDS = rows.map((row) => Number(row.id));
+    POS_CHATBOT_ALERT_TOTAL = Math.max(rows.length, Number(data?.total || 0));
+    setPosChatbotPendingCount(data?.enabled === false ? 0 : POS_CHATBOT_ALERT_TOTAL);
+
+    // Los que ya se atendieron (o se cobraron) salen del aviso abierto.
+    const stillPending = new Set(POS_CHATBOT_ALERT_LAST_IDS);
+    [...POS_CHATBOT_ALERT_SHOWN.keys()].forEach((id) => { if (!stillPending.has(id)) POS_CHATBOT_ALERT_SHOWN.delete(id); });
+    if (!POS_CHATBOT_ALERT_SHOWN.size) $('#posChatbotAlertModal')?.classList.remove('show');
+
+    const fresh = rows.filter((row) => !POS_CHATBOT_ALERT_ACK.has(Number(row.id)) && !POS_CHATBOT_ALERT_SHOWN.has(Number(row.id)));
+    if (!fresh.length) {
+      if (POS_CHATBOT_ALERT_SHOWN.size) renderPosChatbotAlert();
+      return;
+    }
+    // El aviso en vivo general ya pudo sonar hace un instante: no se repite encima.
+    const chimeAlreadyPlayed = Date.now() - ORDER_ALERT_LAST_SOUND_AT < 5000;
+    if (!chimeAlreadyPlayed) playIncomingOrderSound(4200);
+
+    if ($('#posChatbotQueueModal')?.classList.contains('show')) {
+      // La lista ya está abierta: sólo se refresca y se avisa con un mensaje breve.
+      ackPosChatbotAlerts(fresh.map((row) => row.id));
+      toast(fresh.length === 1 ? `Llegó el pedido #${fresh[0].id}` : `Llegaron ${fresh.length} pedidos nuevos`);
+      loadPosChatbotQueue(POS_CHATBOT_PAGE).catch(() => {});
+      return;
+    }
+    fresh.forEach((row) => POS_CHATBOT_ALERT_SHOWN.set(Number(row.id), row));
+    showPosChatbotAlert();
+  } catch {
+    // Un fallo de red no debe estorbar al cajero: se reintenta en el siguiente ciclo.
+  } finally {
+    POS_CHATBOT_ALERT_BUSY = false;
+    if (POS_CHATBOT_ALERT_RERUN) {
+      POS_CHATBOT_ALERT_RERUN = false;
+      checkPosChatbotAlerts().catch(() => {});
+    }
+  }
+}
+
+function startPosChatbotAlerts() {
+  if (!POS_CHATBOT_ALERT_TIMER) {
+    POS_CHATBOT_ALERT_TIMER = setInterval(() => {
+      if (CURRENT_VIEW === 'pos') checkPosChatbotAlerts().catch(() => {});
+    }, POS_CHATBOT_ALERT_POLL_MS);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && CURRENT_VIEW === 'pos') checkPosChatbotAlerts().catch(() => {});
+    });
+  }
+  checkPosChatbotAlerts().catch(() => {});
+}
+
+// Llegó un pedido: se espera un instante a que quede guardado antes de preguntar al servidor.
+function onPosNewOrderEvent() {
+  if (CURRENT_VIEW !== 'pos') return;
+  setTimeout(() => checkPosChatbotAlerts().catch(() => {}), 900);
+  setTimeout(() => checkPosChatbotAlerts().catch(() => {}), 4500);
 }
 
 function renderLastCloseHint() {
@@ -11862,6 +12065,11 @@ $('#posGlobalIssue')?.addEventListener('click', async () => {
   }
 });
 $('#posChatbotQueueClose')?.addEventListener('click', () => $('#posChatbotQueueModal').classList.remove('show'));
+$('#posChatbotAlertOpen')?.addEventListener('click', () => closePosChatbotAlert({ openQueue: true }));
+$('#posChatbotAlertDismiss')?.addEventListener('click', () => closePosChatbotAlert());
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && $('#posChatbotAlertModal')?.classList.contains('show')) closePosChatbotAlert();
+});
 $('#posChatbotQueueRefresh')?.addEventListener('click', () => {
   loadPosChatbotQueue(POS_CHATBOT_PAGE).catch((err) => toast(err.message, true));
 });
@@ -14804,13 +15012,8 @@ function setChatbotSubtab(tab) {
   $('#chatbotDeliveryPanel').hidden = !isDelivery;
   $('#chatbotUpsellPanel').hidden = !isUpsell;
   $('#chatbotTablesPanel').hidden = !isTables;
-  if (isDelivery) {
-    ensureDeliveryZoneMap();
-    setTimeout(() => {
-      DELIVERY_ZONE_MAP?.invalidateSize();
-      fitDeliveryZonesBounds();
-    }, 80);
-  }
+  // El método elegido (zonas o distancia) decide qué mapa se muestra: public/js/delivery-distance.js
+  if (isDelivery) window.DeliveryDistance?.show();
   if (isTables) loadTablesConfig().catch((err) => toast(err.message, true));
 }
 
@@ -16039,6 +16242,7 @@ async function fillBotForm() {
   setDeliveryColor($('#deliveryZoneColor')?.value || '#0ea5e9');
   resetDeliveryZoneEditor();
   renderDeliveryZonesList();
+  window.DeliveryDistance?.load();
   try {
     await loadUpsellProducts();
   } catch (err) {
@@ -16047,12 +16251,8 @@ async function fillBotForm() {
     console.warn('[upsell] No se pudo cargar productos para upsell:', err?.message || err);
   }
   if (CHATBOT_SUBTAB === 'delivery') {
-    ensureDeliveryZoneMap();
     drawDeliveryZones();
-    setTimeout(() => {
-      DELIVERY_ZONE_MAP?.invalidateSize();
-      fitDeliveryZonesBounds();
-    }, 80);
+    window.DeliveryDistance?.show();
   }
   await loadBranches();
 }
@@ -16063,7 +16263,7 @@ function syncGlobalChatbotOrdersHint() {
   if (hint) {
     hint.textContent = enabled
       ? 'Modo global: el primer punto de venta que tome el pedido lo asignará a su caja y sucursal.'
-      : 'Modo por sucursal: los pedidos se distribuyen según las zonas de entrega.';
+      : 'Modo por sucursal: los pedidos se distribuyen según tu método de envío a domicilio.';
   }
 }
 
@@ -16380,6 +16580,7 @@ async function loadBranches() {
   renderDeliveryBranchOptions();
   renderDeliveryZonesList();
   drawDeliveryZones();
+  window.DeliveryDistance?.branchesChanged();
   $('#branchTable').innerHTML = branchesTableHTML(BRANCHES);
   document.querySelectorAll('[data-edit-branch]').forEach((b) =>
     b.addEventListener('click', () => openBranchModal(BRANCHES.find((x) => x.id == b.dataset.editBranch)))

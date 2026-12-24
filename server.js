@@ -125,6 +125,8 @@ app.use('/api/invoicing', require('./src/routes/invoicing'));
 app.use('/api/sar', require('./src/routes/sar'));
 app.use('/api/self-service', require('./src/routes/selfService'));
 app.use('/api/integrations', require('./src/routes/integrations'));
+app.use('/api/store', require('./src/routes/storefront'));
+app.use('/api/web-store', require('./src/routes/webStore'));
 
 // Páginas
 const page = (name) => (req, res) => res.sendFile(path.join(__dirname, 'public', name));
@@ -160,6 +162,7 @@ app.get('/resellers/panel', page('reseller.html'));
 app.get('/resellers/:slug', validSlug, page('reseller-login.html'));
 app.get('/c/:slug', validSlug, page('chat.html'));
 app.get('/menu/:slug', validSlug, page('menu.html'));
+app.get('/tienda/:slug', validSlug, require('./src/routes/storefront').storePage);
 app.get('/facturacion/:slug', validSlug, page('invoice.html'));
 app.get('/autoservicio/:slug/:token', validSlug, validKdsToken, page('self-service.html'));
 app.get('/:slug', validSlug, async (req, res, next) => {

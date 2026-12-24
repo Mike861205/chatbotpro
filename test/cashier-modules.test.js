@@ -167,12 +167,12 @@ test('la sucursal de la caja la fija el servidor en cada ruta que se le abre', (
   const authJs = read('src', 'routes', 'auth.js');
   const mwJs = read('src', 'middleware', 'auth.js');
 
-  // ventas: las cinco consultas (report, detail, range, by-product, platforms) leen la sucursal de scopedBranch, nunca directo de la URL
-  assert.equal((salesJs.match(/branchSql\(scopedBranch\(req\), params\)/g) || []).length, 5);
+  // ventas: las seis consultas (report, detail, range, by-product, by-category, platforms) leen la sucursal de scopedBranch, nunca directo de la URL
+  assert.equal((salesJs.match(/branchSql\(scopedBranch\(req\), params\)/g) || []).length, 6);
   assert.equal((salesJs.match(/branchSql\(req\.query\.branch/g) || []).length, 0);
   assert.match(salesJs, /String\(Number\(req\.user\.branchId\)\) : req\.query\.branch/);
   // y las listas que no se filtran se recortan
-  assert.equal((salesJs.match(/ownBranchOnly\(req, branches, \(row\) => row\.id\)/g) || []).length, 4);
+  assert.equal((salesJs.match(/ownBranchOnly\(req, branches, \(row\) => row\.id\)/g) || []).length, 5);
   assert.match(salesJs, /ownBranchOnly\(req, \[\.\.\.map\.values\(\)\], \(row\) => row\.key\)/);
   // cada reporte pide su propio módulo; los gastos externos no se abren a cajas
   assert.match(salesJs, /'\/report': 'ventas', '\/detail': 'ventas', '\/range': 'ventas', '\/by-product': 'ventas-productos', '\/platforms': 'plataformas'/);

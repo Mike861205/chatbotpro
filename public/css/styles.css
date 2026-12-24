@@ -2370,6 +2370,7 @@ body.cashier-mode #view-cancelaciones:not([data-cashier-granted]),
 body.cashier-mode #view-checador:not([data-cashier-granted]),
 body.cashier-mode #view-empleados,
 body.cashier-mode #view-chatbot,
+body.cashier-mode #view-tienda-web,
 body.cashier-mode #view-config,
 body.cashier-mode #view-suscripciones,
 body.cashier-mode #view-instrucciones {
@@ -3052,6 +3053,11 @@ select.status-sel {
   border-color: #bfdbfe;
   background: linear-gradient(120deg, #f5f3ff, #eff6ff);
   color: #4338ca;
+}
+.order-origin-chip.web {
+  border-color: #fbcfe8;
+  background: #fdf2f8;
+  color: #a21a5b;
 }
 .order-origin-chip.kiosk {
   border-color: #a5f3fc;
@@ -14475,3 +14481,41 @@ body.cashier-mode #view-checador .chk-panel:not(#chkPanelAttendance) { display: 
 .pos-advance-wait.is-approved { background:var(--green-soft); color:var(--green); font-weight:700; }
 .pos-advance-wait.is-rejected, .pos-advance-wait.is-expired, .pos-advance-wait.is-used, .pos-advance-wait.is-replaced { background:var(--red-soft); color:var(--red); }
 #posAdvanceCode { font-size:24px; letter-spacing:.35em; text-align:center; font-weight:800; }
+
+/* ---------- Aviso de pedido chatbot / tienda web en el punto de venta ---------- */
+.pos-action-btn { position: relative; }
+.pos-action-badge {
+  min-width: 22px; height: 22px; padding: 0 7px; border-radius: 999px; background: var(--red); color: #fff;
+  font-size: 12px; font-weight: 800; display: inline-flex; align-items: center; justify-content: center; line-height: 1;
+}
+.pos-action-btn.has-pending { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 7%, #fff); }
+.pos-action-btn.has-pending .pos-action-badge { animation: posChatbotBadgePulse 1.6s ease-in-out infinite; }
+@keyframes posChatbotBadgePulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.18); } }
+
+#posChatbotAlertModal { z-index: 1450; }
+.modal.pos-chatbot-alert { max-width: 480px; text-align: center; }
+.pos-chatbot-alert-icon {
+  width: 64px; height: 64px; margin: 0 auto 12px; border-radius: 50%; display: grid; place-items: center;
+  background: color-mix(in srgb, var(--primary) 14%, #fff); color: var(--primary); font-size: 34px;
+}
+.pos-chatbot-alert-icon i { animation: posChatbotBellRing 1.4s ease-in-out infinite; transform-origin: 50% 12%; }
+@keyframes posChatbotBellRing { 0%, 60%, 100% { transform: rotate(0); } 10%, 30% { transform: rotate(14deg); } 20%, 40% { transform: rotate(-14deg); } }
+.modal.pos-chatbot-alert h3 { justify-content: center; margin-bottom: 14px; font-size: 22px; }
+.pos-chatbot-alert-list { display: grid; gap: 8px; margin-bottom: 14px; text-align: left; }
+.pos-chatbot-alert-card { border: 1.5px solid var(--line); border-radius: 14px; padding: 10px 12px; background: #fff; }
+.pos-chatbot-alert-card-main, .pos-chatbot-alert-card-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.pos-chatbot-alert-card-main b { font-size: 15px; }
+.pos-chatbot-alert-origin { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 700; color: var(--primary); }
+.pos-chatbot-alert-card-line { margin-top: 3px; font-size: 14px; }
+.pos-chatbot-alert-card-line b { font-size: 16px; }
+.pos-chatbot-alert-card-meta { margin-top: 3px; font-size: 12px; color: var(--ink-3, #64748b); }
+.pos-chatbot-alert-more { text-align: center; font-size: 13px; font-weight: 700; color: var(--ink-3, #64748b); }
+.pos-chatbot-alert-steps {
+  margin: 0 0 6px; padding: 12px 14px 12px 32px; text-align: left; border-radius: 14px;
+  background: var(--blue-soft); color: var(--blue); font-size: 14px; line-height: 1.5; font-weight: 600;
+}
+.pos-chatbot-alert-steps li + li { margin-top: 4px; }
+.modal.pos-chatbot-alert .modal-actions { justify-content: center; flex-wrap: wrap; }
+@media (prefers-reduced-motion: reduce) {
+  .pos-chatbot-alert-icon i, .pos-action-btn.has-pending .pos-action-badge { animation: none; }
+}

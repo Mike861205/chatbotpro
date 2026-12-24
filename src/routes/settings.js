@@ -13,6 +13,7 @@ const { resolveCurrencyConversion, fetchAutomaticRate, positiveRate, PROVIDER_NA
 const { normalizePrinterConfig } = require('../utils/printerConfig');
 const { normalizeBusinessHours } = require('../utils/businessHours');
 const { isBusinessModel } = require('../utils/businessModels');
+const { CONFIG_KEY: DISTANCE_KEY, MODE_KEY, MODES, normalizeDistanceConfig, quoteByDistance, withActiveBranches } = require('../utils/deliveryDistance');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -81,6 +82,8 @@ const SETTING_KEYS = [
   'business_type',
   'delivery_zones_geojson',
   'delivery_fee_rules',
+  MODE_KEY,
+  DISTANCE_KEY,
   'ticket_width_mm',
   'ticket_font_size_px',
   'ticket_line_height',
@@ -154,6 +157,20 @@ router.get('/', async (req, res, next) => {
       }
     }
     res.json(out);
+  } catch (e) { next(e); }
+});
+
+/** Probador del panel: calcula con la configuración en pantalla, sin guardarla, usando la misma regla que los pedidos. */
+router.post('/delivery-distance/preview', async (req, res, next) => {
+  try {
+    if (req.user.role !== 'owner' && !(req.user.role === 'staff' && req.user.permissions.some((key) => ['config', 'chatbot'].includes(key)))) return res.status(403).json({ error: 'No tienes permiso para modificar la configuración' });
+    const { lat, lng } = req.body || {};
+    if (typeof lat !== 'number' || typeof lng !== 'number' || Math.abs(lat) > 90 || Math.abs(lng) > 180) return res.status(400).json({ error: 'Toca un punto del mapa' });
+    let plan;
+    try { plan = normalizeDistanceConfig(req.body.config); } catch (error) { return res.status(400).json({ error: error.message }); }
+    const quote = quoteByDistance(withActiveBranches(plan, await req.tdb.all('SELECT id, name FROM {s}.branches WHERE active = 1')), lat, lng);
+    if (!quote.branchId) return res.status(400).json({ error: 'Primero ubica una sucursal activa en el mapa' });
+    res.json({ ...quote, covered: Boolean(quote.zoneName) });
   } catch (e) { next(e); }
 });
 
@@ -304,6 +321,26 @@ router.put('/', upload.single('logo'), async (req, res, next) => {
         body.custom_payment_methods_json = JSON.stringify(normalizeCustomPaymentMethods(body.custom_payment_methods_json));
       } catch (error) {
         return res.status(400).json({ error: error.message });
+      }
+    }
+    if (body[DISTANCE_KEY] !== undefined) {
+      try {
+        body[DISTANCE_KEY] = JSON.stringify(normalizeDistanceConfig(body[DISTANCE_KEY]));
+      } catch (error) {
+        return res.status(400).json({ error: error.message });
+      }
+    }
+    if (body[MODE_KEY] !== undefined && !MODES.includes(body[MODE_KEY])) return res.status(400).json({ error: 'Elige cómo cobrar el envío' });
+    // Por distancia no puede quedar en uso sin una sucursal ubicada: ningún pedido tendría costo.
+    if (body[MODE_KEY] === 'distance' || body[DISTANCE_KEY] !== undefined) {
+      const stored = Object.fromEntries((await req.tdb.all('SELECT key,value FROM {s}.settings WHERE key=ANY($1::text[])', [[MODE_KEY, DISTANCE_KEY]])).map((row) => [row.key, row.value]));
+      if ((body[MODE_KEY] ?? stored[MODE_KEY]) === 'distance') {
+        let located = 0;
+        try {
+          const active = await req.tdb.all('SELECT id, name FROM {s}.branches WHERE active = 1');
+          located = withActiveBranches(normalizeDistanceConfig(body[DISTANCE_KEY] ?? stored[DISTANCE_KEY]), active).branches.length;
+        } catch { /* tabla incompleta: se responde igual que sin sucursales */ }
+        if (!located) return res.status(409).json({ error: 'Para cobrar por distancia ubica al menos una sucursal activa en el mapa y completa la tabla de costos' });
       }
     }
     if (body.multi_printer_config_json !== undefined) {

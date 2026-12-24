@@ -256,7 +256,8 @@ async function buildCatalog(tenantDb) {
   };
 }
 
-async function normalizeKioskItems(tenantDb, requestedItems) {
+// `at`: día en que se entregará (la tienda web acepta pedidos programados); el kiosko siempre es hoy.
+async function normalizeKioskItems(tenantDb, requestedItems, at = new Date()) {
   const input = Array.isArray(requestedItems) ? requestedItems : [];
   if (!input.length || input.length > 50) throw Object.assign(new Error('Agrega productos válidos al pedido'), { status: 400 });
   const ids = [...new Set(input.map((item) => Number(item.productId || item.id)).filter((id) => Number.isInteger(id) && id > 0))];
@@ -273,7 +274,7 @@ async function normalizeKioskItems(tenantDb, requestedItems) {
     const productId = Number(requested.productId || requested.id);
     const product = productById.get(productId);
     const qty = Number(requested.qty);
-    if (!product || !Number(product.active) || !isProductAvailableToday(product, new Date(), tenantDb.timezone)) {
+    if (!product || !Number(product.active) || !isProductAvailableToday(product, at, tenantDb.timezone)) {
       throw Object.assign(new Error('Uno de los productos no está disponible para venta hoy'), { status: 409 });
     }
     if (!Number.isInteger(qty) || qty < 1 || qty > 99) throw Object.assign(new Error('La cantidad seleccionada no es válida'), { status: 400 });
@@ -654,3 +655,6 @@ router.post('/devices/:id/rotate-token', async (req, res, next) => {
 });
 
 module.exports = router;
+// La tienda web arma su catálogo y valida su carrito con estas mismas reglas.
+module.exports.buildCatalog = buildCatalog;
+module.exports.normalizeCartItems = normalizeKioskItems;

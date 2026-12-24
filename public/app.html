@@ -11,14 +11,17 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/fill/style.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/duotone/style.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="/static/css/styles.css?v=20261221-sbr4-xeaccounts-auditexp1-dinein-advguard1" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261223-webstore1-posalert1" />
   <link rel="stylesheet" href="/static/css/sar.css?v=20260929-tabs-1" />
   <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261221-advguard1" />
   <link rel="stylesheet" href="/static/css/cash-semaphore.css?v=20261217-semaforo1" />
   <link rel="stylesheet" href="/static/css/hourly-sales.css?v=20261218-ventas-hora1" />
   <link rel="stylesheet" href="/static/css/channel-mix.css?v=20261218-canales1" />
   <link rel="stylesheet" href="/static/css/cost-history.css?v=20261218-costhist1" />
+  <link rel="stylesheet" href="/static/css/category-report.css?v=20261223-categorias1" />
   <link rel="stylesheet" href="/static/css/cuts-kardex.css?v=20261218-cortes-kardex2" />
+  <link rel="stylesheet" href="/static/css/web-store.css?v=20261223-6" />
+  <link rel="stylesheet" href="/static/css/delivery-distance.css?v=20261223-4" />
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="icon" type="image/png" href="/static/chatbotpro100.png" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
@@ -85,6 +88,7 @@
         <a href="#whatsapp" data-view="whatsapp" data-color="emerald"><span class="nav-ic"><i class="ph-duotone ph-whatsapp-logo"></i></span><span>WhatsApp</span></a>
         <a href="#whatsapp-bot" data-view="whatsapp-bot" data-color="emerald"><span class="nav-ic"><i class="ph-duotone ph-qr-code"></i></span><span>WhatsApp Bot QR</span></a>
         <div class="nav-label nav-label-negocio"><i class="ph-fill ph-briefcase"></i> Negocio</div>
+        <a href="#tienda-web" data-view="tienda-web" data-color="rose"><span class="nav-ic"><i class="ph-duotone ph-storefront"></i></span><span>Tienda web</span></a>
         <a href="#config" data-view="config" data-color="amber"><span class="nav-ic"><i class="ph-duotone ph-buildings"></i></span><span>Mi negocio</span></a>
         <a href="#suscripciones" data-view="suscripciones" data-color="violet"><span class="nav-ic"><i class="ph-duotone ph-seal-check"></i></span><span>Suscripciones</span></a>
         <a href="#instrucciones" data-view="instrucciones" data-color="lime"><span class="nav-ic"><i class="ph-duotone ph-book-open-text"></i></span><span>Instrucciones</span></a>
@@ -643,6 +647,7 @@
 
         <div class="sbp-tabs" id="sbpTabs" role="tablist" aria-label="Secciones de Ventas por producto">
           <button type="button" class="on" role="tab" data-sbp-tab="sales"><i class="ph-bold ph-chart-bar"></i> Ventas</button>
+          <button type="button" role="tab" data-sbp-tab="categories" id="sbpTabCategories"><i class="ph-bold ph-chart-pie-slice"></i> Categorías</button>
           <button type="button" role="tab" data-sbp-tab="costs" id="sbpTabCosts"><i class="ph-bold ph-clock-counter-clockwise"></i> Historial de costos</button>
         </div>
 
@@ -713,6 +718,9 @@
           </div>
         </div>
         </div>
+
+        <!-- Categorías: se dibuja desde /static/js/category-report.js -->
+        <div id="sbpCategoryPane" hidden></div>
 
         <!-- Historial de costos: se dibuja desde /static/js/cost-history.js -->
         <div id="sbpCostPane" hidden></div>
@@ -2353,14 +2361,23 @@
         <div id="chatbotDeliveryPanel" hidden>
           <div class="card" style="margin-bottom:16px">
             <div class="toggle-row">
-              <div class="t-info"><i class="ph-bold ph-broadcast"></i><div><b>Pedidos globales en punto de venta</b><span>Activado: todas las cajas ven y pueden tomar cualquier pedido del chatbot. Desactivado: cada caja ve solo los pedidos asignados a su sucursal mediante las zonas configuradas.</span></div></div>
+              <div class="t-info"><i class="ph-bold ph-broadcast"></i><div><b>Pedidos globales en punto de venta</b><span>Activado: todas las cajas ven y pueden tomar cualquier pedido del chatbot. Desactivado: cada caja ve solo los pedidos asignados a su sucursal según tu método de envío.</span></div></div>
               <label class="switch"><input type="checkbox" id="botPosGlobalOrders" /><span class="track"></span></label>
             </div>
-            <div class="hint" id="botPosGlobalOrdersHint" style="margin-top:8px">Modo por sucursal: los pedidos se distribuyen según las zonas de entrega.</div>
+            <div class="hint" id="botPosGlobalOrdersHint" style="margin-top:8px">Modo por sucursal: los pedidos se distribuyen según tu método de envío a domicilio.</div>
           </div>
+          <div class="card" style="margin-bottom:16px">
+            <h3><i class="ph-bold ph-moped"></i> ¿Cómo cobras el envío?</h3>
+            <div class="dd-methods" id="deliveryMethodTabs">
+              <button type="button" data-method="zones"><i class="ph-bold ph-map-trifold"></i><span><b>Zonas con costo fijo <span class="dd-inuse" hidden>En uso</span></b><small>Dibujas cada zona en el mapa y le pones su precio.</small></span></button>
+              <button type="button" data-method="distance"><i class="ph-bold ph-path"></i><span><b>Costo por distancia <span class="dd-inuse" hidden>En uso</span></b><small>Ubicas tus sucursales y cobras según los km hasta el cliente.</small></span></button>
+            </div>
+          </div>
+          <div class="dd-status" id="deliveryMethodStatus"></div>
+          <div id="deliveryZonesPane">
           <div class="grid-2">
             <div class="card">
-              <h3><i class="ph-bold ph-map-trifold"></i> Servicio a domicilio</h3>
+              <h3><i class="ph-bold ph-map-trifold"></i> Zona de entrega</h3>
               <div class="hint" style="margin-bottom:12px">Dibuja tus zonas de entrega directamente en el mapa y asigna un costo por zona.</div>
               <input type="hidden" id="deliveryZoneEditId" />
               <div class="field">
@@ -2421,6 +2438,31 @@
           <div class="card" style="margin-top:16px">
             <h3><i class="ph-bold ph-map-pin"></i> Mapa de zonas</h3>
             <div id="deliveryZoneMap" class="delivery-zone-map"></div>
+          </div>
+          </div>
+          <div id="deliveryDistancePane" hidden>
+            <div class="grid-2">
+              <div class="card">
+                <h3><i class="ph-bold ph-storefront"></i> 1. Ubica tus sucursales</h3>
+                <p class="hint" style="margin-bottom:12px">Ajusta en el mapa hasta dónde atiende cada una. Si dos cubren al mismo cliente, el pedido va a la más cercana.</p>
+                <div id="ddBranches" class="dd-branches"></div>
+              </div>
+              <div class="card">
+                <h3><i class="ph-bold ph-currency-circle-dollar"></i> 2. Pon tus costos por km</h3>
+                <div class="row-2">
+                  <div class="field"><label for="ddTable">Costos para</label><select id="ddTable"></select></div>
+                  <div class="field"><label for="ddMeasure">Medir la distancia</label><select id="ddMeasure"><option value="road">Aproximada por calles (+30 %)</option><option value="straight">En línea recta</option></select></div>
+                </div>
+                <div id="ddTiers"></div>
+              </div>
+            </div>
+            <div class="card" id="ddMapCard" style="margin-top:16px">
+              <h3><i class="ph-bold ph-map-pin"></i> 3. Revisa el mapa</h3>
+              <div id="ddTool" class="dd-tool" aria-live="polite"></div>
+              <div id="ddMap" class="dd-map"></div>
+              <p class="hint" style="margin-top:8px">La línea continua es el área que atiende cada sucursal; las punteadas marcan dónde cambia el costo. Toca un pin para ajustar su área o arrástralo para moverlo.</p>
+            </div>
+            <div class="dd-savebar"><span class="hint" id="ddSaveHint"></span><button type="button" class="btn btn-primary" id="ddSave"><i class="ph-bold ph-floppy-disk"></i> Guardar cambios</button></div>
           </div>
         </div>
 
@@ -2680,6 +2722,8 @@
       <div class="modal-bg" id="fiscalEmitterModal"><div class="modal" style="max-width:680px"><div style="display:flex;justify-content:space-between;align-items:center"><h3><i class="ph-bold ph-identification-badge"></i> <span id="fiscalEmitterModalTitle">Nuevo emisor fiscal</span></h3><button type="button" class="modal-close" id="fiscalEmitterClose"><i class="ph-bold ph-x"></i></button></div><form id="fiscalEmitterForm"><input type="hidden" id="fiscalEmitterId"/><div class="field"><label>Nombre interno</label><input id="fiscalEmitterLabel" maxlength="80" required placeholder="Ej. Empresa Guadalajara"/></div><div class="row-2"><div class="field"><label>RFC</label><input id="fiscalEmitterRfc" maxlength="13" required/></div><div class="field"><label>Régimen fiscal</label><select id="fiscalEmitterRegime" required><option value="">Selecciona el régimen</option><option value="601">601 · General de Ley Personas Morales</option><option value="603">603 · Personas Morales con Fines no Lucrativos</option><option value="605">605 · Sueldos y Salarios</option><option value="606">606 · Arrendamiento</option><option value="607">607 · Enajenación o Adquisición de Bienes</option><option value="608">608 · Demás ingresos</option><option value="610">610 · Residentes en el Extranjero sin Establecimiento Permanente</option><option value="611">611 · Ingresos por Dividendos</option><option value="612">612 · Actividades Empresariales y Profesionales</option><option value="614">614 · Ingresos por intereses</option><option value="615">615 · Obtención de premios</option><option value="616">616 · Sin obligaciones fiscales</option><option value="620">620 · Sociedades Cooperativas de Producción</option><option value="621">621 · Incorporación Fiscal</option><option value="622">622 · Actividades Agrícolas, Ganaderas, Silvícolas y Pesqueras</option><option value="623">623 · Opcional para Grupos de Sociedades</option><option value="624">624 · Coordinados</option><option value="625">625 · Actividades Empresariales vía Plataformas Tecnológicas</option><option value="626">626 · Régimen Simplificado de Confianza</option></select></div></div><div class="field"><label>Nombre o razón social</label><input id="fiscalEmitterLegalName" maxlength="254" required/></div><div class="row-2"><div class="field"><label>Código postal fiscal</label><input id="fiscalEmitterPostal" maxlength="5" required/></div><div class="field"><label>Serie</label><input id="fiscalEmitterSeries" maxlength="25" value="A" required/></div></div><div class="row-2"><div class="field"><label>Clave SAT predeterminada</label><input id="fiscalEmitterProductCode" maxlength="8" value="01010101" required/></div><div class="field"><label>Unidad SAT</label><input id="fiscalEmitterUnitCode" maxlength="3" value="E48" required/></div></div><div class="row-2"><div class="field"><label>Objeto de impuesto</label><select id="fiscalEmitterTaxObject"><option value="02">02 - Sí objeto</option><option value="01">01 - No objeto</option><option value="03">03 - Sí objeto, sin desglose</option></select></div><div class="field"><label>IVA</label><select id="fiscalEmitterIva"><option value="0.16">16%</option><option value="0.08">8%</option><option value="0">0%</option></select></div></div><div class="modal-actions"><button type="button" class="btn btn-ghost" id="fiscalEmitterCancel">Cancelar</button><button type="submit" class="btn btn-primary"><i class="ph-bold ph-floppy-disk"></i> Guardar emisor</button></div></form></div></div>
 
       <div class="modal-bg" id="cfdiCancelModal"><div class="modal cfdi-cancel-modal"><div class="cfdi-cancel-head"><div><span>Solicitud ante el SAT</span><h3><i class="ph-bold ph-file-x"></i> Cancelar <b id="cfdiCancelIdentity">CFDI</b></h3></div><button type="button" class="modal-close" id="cfdiCancelClose"><i class="ph-bold ph-x"></i></button></div><div class="cfdi-cancel-warning"><i class="ph-bold ph-info"></i><div><b>El CFDI no se eliminará.</b><span>Se conservará en el historial y su estado cambiará según la respuesta de Facturama y, cuando corresponda, la aceptación del receptor.</span></div></div><form id="cfdiCancelForm"><input type="hidden" id="cfdiCancelId"/><input type="hidden" id="cfdiCancelType"/><div class="field"><label>Motivo de cancelación</label><select id="cfdiCancelMotive"><option value="02">02 · Comprobante con errores sin relación</option><option value="01">01 · Comprobante con errores con relación</option><option value="03">03 · No se llevó a cabo la operación</option><option value="04">04 · Operación nominativa relacionada en factura global</option></select></div><div class="field" id="cfdiReplacementRow" hidden><label>UUID del CFDI que lo sustituye</label><input id="cfdiReplacementUuid" maxlength="36" placeholder="XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX"/><p class="hint">El nuevo CFDI debe estar relacionado con tipo de relación 04.</p></div><div class="cfdi-cancel-note"><i class="ph-bold ph-clock-countdown"></i><span>Si requiere aceptación, el receptor dispone del plazo fiscal aplicable para aceptar o rechazar. Mientras tanto aparecerá como pendiente.</span></div><div class="modal-actions"><button type="button" class="btn btn-ghost" id="cfdiCancelBack">Regresar</button><button class="btn btn-danger" type="submit"><i class="ph-bold ph-paper-plane-tilt"></i> Enviar solicitud</button></div></form></div></div>
+
+      <section class="section" id="view-tienda-web"><div id="webStoreRoot"></div></section>
 
       <section class="section" id="view-whatsapp-bot">
         <div class="wab-hero"><div><span class="whatsapp-section-kicker">Canal independiente</span><h2><i class="ph-duotone ph-whatsapp-logo"></i> WhatsApp Bot QR</h2><p>Vincula un dispositivo por código QR y recibe pedidos con el catálogo y el motor de pedidos del sistema. Usa un número distinto al que tengas activo en Zernio.</p></div><span id="wabBadge" class="whatsapp-status-pill">Sin conectar</span></div>
@@ -5377,6 +5421,23 @@
     </div>
   </div>
 
+  <!-- Aviso: pedido chatbot / tienda web que cayó a la sucursal de esta caja -->
+  <div class="modal-bg" id="posChatbotAlertModal" role="alertdialog" aria-modal="true" aria-labelledby="posChatbotAlertTitle" aria-describedby="posChatbotAlertSteps">
+    <div class="modal pos-chatbot-alert">
+      <div class="pos-chatbot-alert-icon"><i class="ph-fill ph-bell-ringing"></i></div>
+      <h3 id="posChatbotAlertTitle">Tienes pedido chatbot</h3>
+      <div class="pos-chatbot-alert-list" id="posChatbotAlertList"></div>
+      <ol class="pos-chatbot-alert-steps" id="posChatbotAlertSteps">
+        <li>Abre el pedido y gestiona al cliente: confirma sus datos, la entrega y la forma de pago.</li>
+        <li>Da clic en el botón <b>Pedidos chatbot</b> y cóbralo en caja de forma manual.</li>
+      </ol>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="posChatbotAlertDismiss">Entendido</button>
+        <button type="button" class="btn btn-primary" id="posChatbotAlertOpen"><i class="ph-bold ph-chat-circle-dots"></i> Abrir pedidos chatbot</button>
+      </div>
+    </div>
+  </div>
+
   <!-- ════════ Modal cambio de pago POS ════════ -->
   <div class="modal-bg" id="posPaymentEditModal">
     <div class="modal" style="max-width:560px">
@@ -6353,11 +6414,15 @@
   <script src="/static/vendor/qz-tray.js?v=2.3.0"></script>
   <script src="/static/js/whatsapp.js?v=20261009-whatsapp-inbox-app"></script>
   <script src="/static/js/whatsapp-bot.js?v=20261101-activity-inbox-1"></script>
-  <script src="/static/js/app.js?v=20261221-sbr4-xeaccounts-auditexp1-dinein-bkcat1-advguard2"></script>
+  <script src="/static/js/app.js?v=20261223-webstore1-dist1-posalert1-websrc1"></script>
+  <script src="/static/js/web-store-orders.js?v=20261223-1"></script>
+  <script src="/static/js/web-store.js?v=20261223-5"></script>
+  <script src="/static/js/delivery-distance.js?v=20261223-4"></script>
   <script src="/static/js/insumos.js?v=20261221-dinein"></script>
   <script src="/static/js/recipe-bulk.js?v=20261216-rb-resale2"></script>
   <script src="/static/js/sales-products.js?v=20261218-livecost"></script>
-  <script src="/static/js/cost-history.js?v=20261218-costhist1"></script>
+  <script src="/static/js/category-report.js?v=20261223-categorias1"></script>
+  <script src="/static/js/cost-history.js?v=20261223-categorias1"></script>
   <script src="/static/js/platforms.js?v=20261220-platforms-detail"></script>
   <script src="/static/js/sar.js?v=20260929-tabs-1"></script>
   <script src="/static/js/checador.js?v=20261221-advguard1"></script>

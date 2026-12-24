@@ -20,7 +20,7 @@ test('persiste y recupera el origen independiente del canal actual del pedido', 
   assert.match(orders, /channel, source_channel, self_service_device_id, self_service_folio/);
   assert.match(chatbot, /channel, source_channel, delivery[\s\S]+\$6,'chatbot',\$7/);
   assert.match(selfService, /channel,source_channel,delivery[\s\S]+'kiosk','kiosk','mostrador'/);
-  assert.match(pos, /SET channel = 'pos',[\s\S]+source_channel = 'chatbot'/);
+  assert.match(pos, /SET channel = 'pos',\s+source_channel = CASE WHEN source_channel = 'web' THEN 'web' ELSE 'chatbot' END/);
   assert.match(pos, /'confirmado', 'pos', 'pos'/);
 });
 
@@ -42,7 +42,7 @@ test('identifica cada procedencia y conserva chatbot después de pasarlo al POS'
 test('solo el chatbot con coordenadas reales muestra Abrir ubicación', () => {
   const app = source('public/js/app.js');
 
-  assert.match(app, /const canShowChatbotLocation = origin\.source === 'chatbot'/);
+  assert.match(app, /const canShowChatbotLocation = \['chatbot', 'web'\]\.includes\(origin\.source\)/);
   assert.match(app, /o\.customer_location_lat !== null[\s\S]+Number\.isFinite\(Number\(o\.customer_location_lat\)\)/);
   assert.match(app, /const mapLink = canShowChatbotLocation && hasLatitude && hasLongitude/);
   assert.match(app, /const locationText = canShowChatbotLocation && o\.customer_location_text/);

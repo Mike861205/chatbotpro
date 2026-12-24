@@ -67,6 +67,7 @@ function paymentLabel(method, breakdown, currency = 'MXN') {
       .map(([part, label]) => `${label} ${moneyLabel(bd[part], currency)}`);
     return parts.length ? `Mixto: ${parts.join(' + ')}` : 'Pago mixto';
   }
+  if (key === 'transfer' && bd.transferSource) return `Transferencia · ${bd.transferSource}`;
   if (key === 'credit') return bd.creditCustomerName ? `Crédito · ${bd.creditCustomerName}` : 'Crédito';
   return METHOD_LABELS[key] || String(bd.customLabel || '').trim() || key || 'Sin medio de pago';
 }

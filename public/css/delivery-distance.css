@@ -1,0 +1,55 @@
+/* Mi chatbot → Servicio a domicilio: método de cobro y costo por distancia */
+.dd-methods{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.dd-methods button{position:relative;display:flex;align-items:center;gap:12px;min-width:0;padding:14px 16px;border:1.5px solid var(--line);border-radius:14px;background:#fff;color:var(--ink);text-align:left;cursor:pointer}
+.dd-methods button:hover{border-color:var(--primary)}
+.dd-methods button.active{border-color:var(--primary);background:color-mix(in srgb,var(--primary) 7%,white)}
+.dd-methods button>i{flex:none;color:var(--primary);font-size:24px}
+.dd-methods b{display:block;font-size:14px}
+.dd-methods small{display:block;margin-top:2px;color:var(--ink-3);font-size:12px;line-height:1.4}
+.dd-inuse{display:inline-block;margin-left:6px;padding:2px 8px;border-radius:999px;background:#16803c;color:#fff;font-size:11px;font-weight:700;vertical-align:1px}
+.dd-inuse[hidden]{display:none}
+.dd-status{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin:12px 0 16px;color:var(--ink-2);font-size:13px;font-weight:600}
+.dd-status.is-on{color:#16703a}
+#deliveryDistancePane .grid-2>.card{margin-top:0}
+.dd-branches{display:grid;gap:10px}
+.dd-branch{padding:12px;border:1px solid var(--line);border-radius:12px;background:#fff}
+.dd-branch-head{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.dd-branch-head>div{flex:1 1 150px;min-width:0}
+.dd-branch-head b{display:block;font-size:13.5px;overflow-wrap:anywhere}
+.dd-branch-head small{color:var(--ink-3);font-size:12px}
+.dd-branch-head .btn{padding:8px 14px;font-size:13px}
+.dd-dot{flex:none;width:14px;height:14px;border-radius:50%;background:var(--dd)}
+.dd-areas{display:grid;gap:8px;margin:10px 0 0 24px}
+.dd-area{display:flex;gap:8px}
+.dd-area input{flex:1;min-width:0;padding:8px 10px;font-size:13px}
+.dd-link{justify-self:start;padding:4px 0;border:0;background:none;color:var(--primary);font-size:13px;font-weight:700;text-align:left;cursor:pointer}
+.dd-link:hover{text-decoration:underline}
+.dd-tier{display:grid;grid-template-columns:64px minmax(0,1fr) minmax(0,1fr) 42px;align-items:center;gap:8px;margin-bottom:8px}
+.dd-tier input{width:100%;min-width:0}
+.dd-tier-head{margin-bottom:4px;color:var(--ink-3);font-size:12px;font-weight:700}
+.dd-from{color:var(--ink-2);font-size:13px;font-weight:700;white-space:nowrap}
+.dd-tier-actions{display:flex;align-items:center;flex-wrap:wrap;gap:14px;margin:4px 0 10px}
+.dd-tool{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--soft,#f6f7fb)}
+.dd-tool.is-on{border-color:var(--primary);background:color-mix(in srgb,var(--primary) 7%,white)}
+.dd-tool>div:first-child{flex:1 1 260px;min-width:0}
+.dd-tool b{display:block;font-size:14px}
+.dd-tool small{color:var(--ink-2);font-size:12.5px;line-height:1.45}
+.dd-bad{color:var(--red)}
+.dd-coords{display:flex;flex-wrap:wrap;gap:8px}
+.dd-coords input{width:200px;padding:9px 11px;font-size:13px}
+.dd-seg{display:inline-flex;padding:3px;border:1px solid var(--line);border-radius:12px;background:#fff}
+.dd-seg button{display:inline-flex;align-items:center;gap:6px;padding:8px 12px;border:0;border-radius:9px;background:none;color:var(--ink-2);font-size:13px;font-weight:700;cursor:pointer}
+.dd-seg button[aria-pressed=true]{background:var(--primary);color:#fff}
+.dd-km{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:700}
+.dd-km input{width:86px;padding:9px 10px;font-size:14px}
+.dd-handle{display:grid;place-items:center;cursor:grab;touch-action:none}
+.dd-handle span{width:18px;height:18px;border:4px solid var(--dd);border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.45)}
+.dd-handle.is-small span{width:11px;height:11px;border-width:2px;opacity:.75}
+.dd-handle:hover span{transform:scale(1.2)}
+.dd-map{height:560px;border:1px solid var(--line);border-radius:16px;overflow:hidden;isolation:isolate}
+.dd-map.dd-picking,.dd-map.dd-picking .leaflet-interactive{cursor:crosshair}
+.dd-pin{display:grid;place-items:center}
+.dd-pin i{font-size:34px;filter:drop-shadow(0 1px 1px rgba(0,0,0,.35))}
+.dd-pin span{position:absolute;top:33px;left:50%;padding:1px 7px;border-radius:6px;background:#fff;color:#111827;font-size:11px;font-weight:700;white-space:nowrap;transform:translateX(-50%);box-shadow:0 1px 3px rgba(0,0,0,.3)}
+.dd-savebar{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:12px;margin-top:16px}
+@media(max-width:760px){.dd-methods{grid-template-columns:1fr}.dd-map{height:380px}.dd-areas{margin-left:0}}

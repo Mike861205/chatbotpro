@@ -55,6 +55,7 @@ const TRACKABLE_MODULES = new Set([
   'empleados',
   'checador',
   'chatbot',
+  'tienda-web',
   'whatsapp',
   'whatsapp-bot',
   'config',

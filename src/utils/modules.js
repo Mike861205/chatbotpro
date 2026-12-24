@@ -7,7 +7,7 @@ const ALL_MODULES = Object.freeze([
   ['kds', 'Pantallas KDS'], ['productos', 'Productos'], ['insumos', 'Insumos'], ['promociones', 'Promociones'], ['costos', 'Costo de ventas'],
   ['inventarios', 'Inventarios'], ['stock-sucursales', 'Stock por sucursal'],
   ['compras', 'Compras'], ['empleados', 'Productividad'], ['checador', 'Reloj checador'],
-  ['chatbot', 'Mi chatbot'], ['whatsapp', 'WhatsApp'], ['whatsapp-bot', 'WhatsApp Bot'],
+  ['chatbot', 'Mi chatbot'], ['tienda-web', 'Tienda web'], ['whatsapp', 'WhatsApp'], ['whatsapp-bot', 'WhatsApp Bot'],
   ['config', 'Mi negocio'], ['suscripciones', 'Suscripciones'], ['instrucciones', 'Instrucciones'],
 ]);
 

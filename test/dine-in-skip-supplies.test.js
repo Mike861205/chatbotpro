@@ -168,6 +168,6 @@ test('punto de venta: botón Comer aquí excluyente con domicilio, sólo con ins
 test('los reportes de costo leen el costo "comer aquí" por renglón', () => {
   const sales = read('src', 'routes', 'sales.js');
   assert.match(sales, /liveCostFor\(liveCosts, productId, item\)/);
-  assert.equal((sales.match(/liveCostFor\(liveCosts, productId, item\)/g) || []).length, 2);
+  assert.equal((sales.match(/liveCostFor\(liveCosts, productId, item\)/g) || []).length, 3);
   assert.match(read('src', 'routes', 'channelMix.js'), /itemUnitCostSql\('\$5'\)/);
 });

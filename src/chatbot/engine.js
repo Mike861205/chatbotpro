@@ -17,6 +17,7 @@ const { resolveCurrencyConversion, convertedMoney, formatCurrencyAmount, convers
 const { loadProductTaxConfig, applyProductTaxToCatalogProduct, productTaxLineSnapshot } = require('../utils/productTax');
 const { applyPromotions, getActivePromotions, decorateCatalogProducts } = require('../utils/promotions');
 const { isProductAvailableToday } = require('../utils/productAvailability');
+const { parseDistancePlan, pointInPolygon, quoteByDistance, withActiveBranches } = require('../utils/deliveryDistance');
 const {
   DAY_NAMES,
   businessDateKey,
@@ -210,21 +211,6 @@ function extractColonyLabel(reverseGeo) {
   ).trim();
 }
 
-function pointInPolygon(point, polygon) {
-  let inside = false;
-  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
-    const xi = polygon[i][1];
-    const yi = polygon[i][0];
-    const xj = polygon[j][1];
-    const yj = polygon[j][0];
-    const intersects =
-      yi > point[0] !== yj > point[0] &&
-      point[1] < ((xj - xi) * (point[0] - yi)) / ((yj - yi) || Number.EPSILON) + xi;
-    if (intersects) inside = !inside;
-  }
-  return inside;
-}
-
 async function reverseGeocodeLocation(lat, lng) {
   const cacheKey = `${lat.toFixed(5)},${lng.toFixed(5)}`;
   const cached = reverseGeoCache.get(cacheKey);
@@ -289,9 +275,15 @@ function matchDeliveryFeeRule(rules, candidates) {
   return null;
 }
 
-async function resolveDeliveryFee(geo, address, rules, zones = []) {
+async function resolveDeliveryFee(geo, address, rules, zones = [], distancePlan = null) {
   if (!Number.isFinite(geo?.lat) || !Number.isFinite(geo?.lng)) {
     return { fee: 0, zoneName: '', branchId: null, branchName: '', resolvedLabel: '' };
+  }
+
+  // El negocio eligió cobrar por distancia: las zonas con costo fijo no se usan.
+  if (distancePlan) {
+    const { fee, zoneName, branchId, branchName, resolvedLabel } = quoteByDistance(distancePlan, geo.lat, geo.lng);
+    return { fee, zoneName, branchId, branchName, resolvedLabel };
   }
 
   const activeZones = Array.isArray(zones) ? zones.filter((zone) => zone.active && Array.isArray(zone.points) && zone.points.length >= 3) : [];
@@ -1935,6 +1927,8 @@ async function handleMessage(t, slug, sessionId, rawInput, runtime = {}) {
     currency: currency,
     delivery_fee_rules: deliveryFeeRulesRaw,
     delivery_zones_geojson: deliveryZonesRaw,
+    delivery_mode: deliveryModeRaw,
+    delivery_distance_json: deliveryDistanceRaw,
     whatsapp: whatsappRaw,
     delivery_enabled: deliveryEnabledRaw,
     pickup_enabled: pickupEnabledRaw,
@@ -1967,6 +1961,8 @@ async function handleMessage(t, slug, sessionId, rawInput, runtime = {}) {
     currency: 'MXN',
     delivery_fee_rules: '',
     delivery_zones_geojson: '[]',
+    delivery_mode: 'zones',
+    delivery_distance_json: '',
     whatsapp: '',
     delivery_enabled: '1',
     pickup_enabled: '1',
@@ -1997,6 +1993,7 @@ async function handleMessage(t, slug, sessionId, rawInput, runtime = {}) {
   const currencyConversion = await currencyConversionPromise;
   const deliveryFeeRules = parseDeliveryFeeRules(deliveryFeeRulesRaw);
   const deliveryZones = parseDeliveryZones(deliveryZonesRaw);
+  const distancePlan = parseDistancePlan(deliveryModeRaw, deliveryDistanceRaw);
   let whatsapp = normalizeWhatsappNumber(whatsappRaw);
   if (!whatsapp) {
     const tenantRow = await q('SELECT phone_enc FROM tenants WHERE slug = $1 LIMIT 1', [slug]);
@@ -2201,7 +2198,7 @@ async function handleMessage(t, slug, sessionId, rawInput, runtime = {}) {
 
   const isAddressDelivery = () => state.receivingMode?.behavior === 'delivery' || state.delivery === 'domicilio';
   const activeDeliveryZones = deliveryZones.filter((zone) => zone.active && Array.isArray(zone.points) && zone.points.length >= 3);
-  const deliveryCoordinatesRequired = activeDeliveryZones.length > 0;
+  const deliveryCoordinatesRequired = activeDeliveryZones.length > 0 || Boolean(distancePlan);
 
   const refreshDeliveryQuote = async () => {
     if (!isAddressDelivery()) return { valid: true, changed: false, reason: '' };
@@ -2235,7 +2232,8 @@ async function handleMessage(t, slug, sessionId, rawInput, runtime = {}) {
       { lat, lng, label: state.customer.locationText || '' },
       state.customer.address || '',
       deliveryFeeRules,
-      deliveryZones
+      deliveryZones,
+      distancePlan && withActiveBranches(distancePlan, await t.all('SELECT id, name FROM {s}.branches WHERE active = 1'))
     );
     state.customer.deliveryFee = Number(feeInfo.fee || 0);
     state.customer.deliveryZoneName = feeInfo.zoneName || '';
@@ -4299,6 +4297,7 @@ function newSessionId() {
 module.exports = {
   buildBusinessSystemPrompt,
   buildOrderText,
+  cartTotal,
   defaultReceivingModes,
   findReturningCustomerByPhone,
   getLabels,
@@ -4306,7 +4305,10 @@ module.exports = {
   newSessionId,
   normalizeCatalogSortMode,
   normalizeBranchId,
+  normalizeWhatsappNumber,
+  parseBankAccounts,
   parseCashAmount,
+  parseDeliveryFeeRules,
   parseDeliveryZones,
   phoneHashCandidates,
   pointInPolygon,

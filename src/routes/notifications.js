@@ -7,7 +7,7 @@ const { sendTenantPush, ensurePushPreferenceColumns, PUSH_EVENT_KINDS } = requir
 const { decrypt } = require('../utils/crypto');
 const { buildPosActivity, itemsSummary, moneyLabel, parseObject, paymentLabel, saleChannelLabel } = require('../utils/posActivity');
 
-const CHATBOT_SOURCES = new Set(['chatbot', 'whatsapp', 'whatsapp_bot']);
+const CHATBOT_SOURCES = new Set(['chatbot', 'whatsapp', 'whatsapp_bot', 'web']);
 const FEED_LIMIT = 150;
 
 const router = express.Router();
@@ -222,7 +222,7 @@ router.get('/activity', async (req, res, next) => {
          LEFT JOIN {s}.customers c ON c.id = o.customer_id
          WHERE o.created_at >= ${DAY_START}
            AND o.channel <> 'table_account' AND o.status <> 'pendiente_cobro'
-           AND ($2::boolean OR o.channel IN ('chatbot', 'whatsapp') OR o.source_channel IN ('chatbot', 'whatsapp', 'whatsapp_bot'))
+           AND ($2::boolean OR o.channel IN ('chatbot', 'whatsapp') OR o.source_channel IN ('chatbot', 'whatsapp', 'whatsapp_bot', 'web'))
          ORDER BY o.created_at DESC, o.id DESC
          LIMIT ${FEED_LIMIT}`,
         [timeZone, owner]

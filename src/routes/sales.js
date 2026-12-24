@@ -5,6 +5,7 @@ const { ensurePurchasingSchema } = require('../utils/purchasing');
 const { expenseKind, emptyCosts, groupExpenseRows, salesResult } = require('../utils/salesResult');
 const { loadLiveCosts, liveCostFor, liveCostsJson, pickUnitCost, itemUnitCostSql } = require('../utils/liveCosts');
 const { buildCostHistory } = require('../utils/costHistory');
+const { buildCategoryReport, comparisonPeriods } = require('../utils/categoryReport');
 const { productDisplayUnit, normalizeSupplyCategory } = require('../utils/recipes');
 const { loadResaleMarks } = require('../utils/recipeResale');
 const { getSetting, setSetting } = require('../db');
@@ -1655,6 +1656,65 @@ router.get('/by-product', async (req, res, next) => {
     });
   } catch (error) {
     if (error.statusCode) return res.status(error.statusCode).json({ error: error.message });
+    next(error);
+  }
+});
+
+// Comparativo de categorías (Ventas por producto › Categorías): mismas reglas de venta que /by-product
+// más el periodo anterior de igual duración. Sólo dueño/personal (no está en CASHIER_SALES_MODULE).
+router.get('/by-category', requireModules('ventas-productos'), async (req, res, next) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    const tz = req.timezone || TZ;
+    const range = parseDateRange(req.query);
+    if (range.error) return res.status(400).json({ error: range.error });
+    const today = localIsoDateInTz(tz);
+    const { period, previous } = comparisonPeriods(range.startDate, range.endDate, today);
+
+    const params = [previous.startDate, period.effectiveEnd];
+    const branchFilter = branchSql(scopedBranch(req), params);
+    const liveCosts = await loadLiveCosts(req.tdb);
+    const [orders, branches, products, categories] = await Promise.all([
+      req.tdb.all(
+        `SELECT o.id, o.items,
+                COALESCE(o.service_branch_id, o.pickup_branch_id, 0) AS branch_id,
+                COALESCE(b.name, NULLIF(o.service_branch_name, ''), NULLIF(o.pickup_branch_name, ''), 'Sin sucursal') AS branch_name,
+                to_char((COALESCE(o.credit_paid_at, o.created_at) AT TIME ZONE '${tz}')::date, 'YYYY-MM-DD') AS sale_date
+         FROM {s}.orders o
+         LEFT JOIN {s}.branches b ON b.id = COALESCE(o.service_branch_id, o.pickup_branch_id)
+         WHERE o.status != 'cancelado'
+           AND COALESCE(o.payment_status, 'paid') = 'paid'
+           AND (COALESCE(o.credit_paid_at, o.created_at) AT TIME ZONE '${tz}')::date BETWEEN $1::date AND $2::date
+           ${branchFilter.orderClause}`,
+        params
+      ),
+      req.tdb.all('SELECT id, name, active FROM {s}.branches ORDER BY active DESC, name ASC'),
+      req.tdb.all(
+        `SELECT id, name, category_id, COALESCE(item_type, 'product') AS item_type, active, pos_active,
+                COALESCE(unit_cost, 0)::float AS unit_cost
+         FROM {s}.products`
+      ),
+      req.tdb.all('SELECT id, name FROM {s}.categories ORDER BY sort ASC, name ASC'),
+    ]);
+
+    const report = buildCategoryReport({
+      orders,
+      products,
+      categories,
+      costOf: (productId, item, product) => pickUnitCost(
+        liveCostFor(liveCosts, productId, item), item?.unitCost ?? item?.unit_cost, product?.unit_cost
+      ),
+      startDate: range.startDate,
+      endDate: range.endDate,
+      today,
+    });
+
+    res.json({
+      ...report,
+      scope: { branch: branchFilter.key },
+      branches: ownBranchOnly(req, branches, (row) => row.id).map((row) => ({ id: Number(row.id), name: row.name, active: Number(row.active) })),
+    });
+  } catch (error) {
     next(error);
   }
 });

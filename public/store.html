@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>{{title}}</title>
+  <meta name="description" content="{{description}}" />
+  <meta name="robots" content="{{robots}}" />
+  <meta name="theme-color" content="{{color}}" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="{{title}}" />
+  <meta property="og:description" content="{{description}}" />
+  <meta property="og:image" content="{{image}}" />
+  <meta property="og:url" content="{{url}}" />
+  <link rel="canonical" href="{{url}}" />
+  <link rel="icon" href="{{icon}}" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/regular/style.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/bold/style.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/fill/style.css" />
+  <link rel="stylesheet" href="/static/css/store.css?v=20261223-6" />
+</head>
+<body>
+  <a class="skip" href="#productos">Ir a los productos</a>
+  <div id="app" aria-live="off"><div class="loading" role="status"><span class="spinner"></span><span>Abriendo la tienda</span></div></div>
+  <dialog id="productDialog" class="product-dialog" aria-label="Producto"></dialog>
+  <dialog id="checkoutDialog" class="panel-dialog" aria-label="Tu pedido"></dialog>
+  <dialog id="textDialog" class="text-dialog" aria-label="Información"></dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <noscript>Activa JavaScript en tu navegador para comprar en esta tienda.</noscript>
+  <script src="/static/js/store-marketing.js?v=20261223-1" defer></script>
+  <script src="/static/js/store.js?v=20261223-6" defer></script>
+</body>
+</html>
