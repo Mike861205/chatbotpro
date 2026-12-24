@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { normalizeStoreConfig, availablePayments, whatsappForBranch, storeChecklist, salesPatterns, storeUpsell, suggestEmoji } = require('../src/utils/webStore');
+const { normalizeStoreConfig, availablePayments, whatsappForBranch, storeChecklist, salesPatterns, storeUpsell, suggestEmoji, welcomeContent } = require('../src/utils/webStore');
 const { lookupProviderPayment, createProviderCheckout, publicSecrets, webhookReference, mercadoPagoCheckoutToken } = require('../src/utils/webStorePayments');
 const { prepareCheckout, verifyCheckout, checkoutView } = require('../src/utils/webStoreCheckout');
 
@@ -261,4 +261,41 @@ test('un aviso de pago de Mercado Pago se relaciona con su cobro y uno ajeno se 
     assert.equal(await mercadoPagoCheckoutToken(secrets, '123456'), '');
     assert.equal(calls.length, 2);
   });
+});
+
+test('el aviso de bienvenida viene encendido, se puede cambiar o apagar y no promete WhatsApp si no hay', () => {
+  const fresh = welcomeContent(context());
+  assert.equal(fresh.steps.length, 3);
+  assert.match(fresh.steps[1], /ubicación/);
+  assert.match(fresh.steps[2], /WhatsApp/);
+  const custom = welcomeContent(context({ config: { welcome: { title: 'Pide fácil', step2: 'Deja tu ubicación', button: 'Vamos' } } }));
+  assert.deepEqual(custom, { title: 'Pide fácil', steps: [fresh.steps[0], 'Deja tu ubicación', fresh.steps[2]], button: 'Vamos' });
+  assert.equal(welcomeContent(context({ config: { welcome: { enabled: false } } })), null);
+  assert.doesNotMatch(welcomeContent(context({ context: { whatsapp: '' } })).steps[2], /WhatsApp/);
+  assert.doesNotMatch(welcomeContent(context({ config: { delivery: { enabled: false } } })).steps[1], /ubicación/);
+});
+
+test('un pedido a domicilio sin calle llega a WhatsApp con la ubicación y no pinta texto inventado al cliente', async () => {
+  const { encrypt } = require('../src/utils/crypto');
+  const payload = encrypt(JSON.stringify({
+    businessName: 'Alitas', businessType: 'restaurant', delivery: 'domicilio', currency: 'MXN', whatsapp: '526240000000', subtotal: 100, total: 130,
+    items: [{ name: 'Alitas', qty: 1, price: 100, lineTotal: 100 }],
+    customer: { name: 'Ana', phone: '526241112233', address: '', neighborhood: '', reference: '', receivingModeBehavior: 'delivery', paymentMethod: 'cash', paymentMethodLabel: 'Efectivo', deliveryFee: 30, locationLat: 23.06, locationLng: -109.7 },
+  }));
+  const t = { schema: 't_prueba_ubicacion', exec: async () => {}, run: async () => ({ rowCount: 0 }), all: async () => [], get: async () => ({ id: 1, payment: 'cash', status: 'completed', amount: 130, currency: 'MXN', order_id: 9, payload_enc: payload }) };
+  const view = await checkoutView(t, 'mio');
+  assert.equal(view.address, '');
+  const message = decodeURIComponent(view.whatsappUrl);
+  assert.match(message, /Entrega a domicilio: Ubicación marcada en el mapa/);
+  assert.match(message, /maps\?q=23\.06,-109\.7/);
+});
+
+test('a domicilio la ubicación es obligatoria y calle, colonia y referencias son opcionales', () => {
+  const server = source('src/utils/webStoreCheckout.js');
+  assert.match(server, /if \(!coordinates\) throw fail\('Marca tu ubicación/);
+  assert.doesNotMatch(server, /address\.length < 5/);
+  const page = source('public/js/store.js');
+  assert.match(page, /activeMode\(\) === 'delivery' && FORM\.lat === null\) return \['location'/);
+  assert.doesNotMatch(page, /FORM\.address\.trim\(\)\.length/);
+  for (const label of ['Calle y número', 'Colonia o barrio', 'Referencias']) assert.ok(page.includes(`<span>${label} <em>(opcional)</em></span>`), label);
 });

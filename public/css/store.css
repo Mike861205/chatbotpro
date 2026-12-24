@@ -270,6 +270,10 @@ dialog::backdrop { background: rgb(12 16 20 / .58); }
 .text-dialog { margin: auto; width: min(640px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); overflow-y: auto; border-radius: var(--r-box); padding: 32px 28px; }
 .text-dialog h2 { font-size: 1.8rem; margin-bottom: 14px; padding-right: 48px; }
 .text-dialog p { white-space: pre-line; }
+.welcome-dialog { width: min(440px, calc(100vw - 32px)); padding: 30px 24px 24px; }
+.welcome-dialog ol { list-style: none; margin: 0 0 22px; padding: 0; display: grid; gap: 14px; counter-reset: step; }
+.welcome-dialog li { display: flex; gap: 14px; align-items: center; font-size: 1.08rem; line-height: 1.4; counter-increment: step; overflow-wrap: anywhere; }
+.welcome-dialog li::before { content: counter(step); flex: none; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; color: var(--brand-text); background: color-mix(in srgb, var(--brand) 16%, var(--surface)); }
 .toast { position: fixed; z-index: 60; left: 50%; bottom: 100px; translate: -50% 20px; background: var(--ink); color: var(--bg); padding: 12px 20px; border-radius: var(--r-button); font-weight: 650; opacity: 0; pointer-events: none; transition: opacity .2s, translate .2s; max-width: calc(100vw - 40px); }
 .toast.show { opacity: 1; translate: -50% 0; }
 
@@ -278,6 +282,8 @@ dialog::backdrop { background: rgb(12 16 20 / .58); }
 .order h1 { font-size: clamp(2.2rem, 7vw, 3.4rem); }
 .order > p { margin-top: 14px; font-size: 1.08rem; }
 .order .actions { display: grid; gap: 10px; margin-top: 24px; }
+.send-step { display: grid; gap: 10px; margin-top: 24px; padding: 20px 22px; border: 2px solid #1c8f4e; border-radius: var(--r-box); background: color-mix(in srgb, #1c8f4e 9%, var(--surface)); }
+.send-step h2 { font-family: var(--body); font-size: 1.2rem; font-weight: 700; letter-spacing: 0; }
 .receipt { margin-top: 28px; background: var(--surface); border: var(--stroke) solid var(--line); border-radius: var(--r-box); padding: 20px 22px; }
 .receipt h2 { font-family: var(--body); font-size: 1.14rem; font-weight: 700; letter-spacing: 0; margin-bottom: 10px; }
 .receipt dl { display: grid; grid-template-columns: auto 1fr; gap: 7px 20px; }

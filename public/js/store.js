@@ -10,6 +10,7 @@
   const productDialog = document.getElementById('productDialog');
   const checkoutDialog = document.getElementById('checkoutDialog');
   const textDialog = document.getElementById('textDialog');
+  const welcomeDialog = document.getElementById('welcomeDialog');
 
   const FONTS = {
     mercado: 'Bricolage+Grotesque:opsz,wght@12..96,400..800',
@@ -571,8 +572,8 @@
   }
 
   function zoneNote() {
-    if (!STORE.delivery.byLocation) return '';
-    if (FORM.lat === null) return 'Marca tu ubicación para calcular el envío. Si prefieres no hacerlo, te confirmamos el costo por WhatsApp.';
+    if (FORM.lat === null) return `<b>Falta tu ubicación: la necesitamos para ${STORE.delivery.byLocation ? 'calcular el envío y ' : ''}llegar a tu puerta.</b>`;
+    if (!STORE.delivery.byLocation) return 'Ubicación marcada.';
     if (!QUOTE) return 'Calculando tu envío';
     if (QUOTE.pendingReview) return 'Estás fuera de nuestra zona habitual. Te confirmamos el costo por WhatsApp.';
     return `Envío a tu zona: ${QUOTE.deliveryFee ? money(QUOTE.deliveryFee) : 'gratis'}${QUOTE.branchName ? `. Te atiende la sucursal ${esc(QUOTE.branchName)}` : ''}.`;
@@ -643,11 +644,11 @@
         ${delivery.enabled ? `<label class="choice"><input type="radio" name="mode" value="delivery" ${mode === 'delivery' ? 'checked' : ''}><span><b>A domicilio</b></span></label>` : ''}
         ${delivery.pickup ? `<label class="choice"><input type="radio" name="mode" value="pickup" ${mode === 'pickup' ? 'checked' : ''}><span><b>Paso por él</b></span></label>` : ''}</div></fieldset>
       ${mode === 'delivery' ? `<div class="block"><h3>¿A dónde lo llevamos?</h3>
-        <button type="button" class="btn btn-soft btn-wide" id="locate">${icon('crosshair', 'bold')} ${FORM.lat === null ? 'Usar mi ubicación' : 'Actualizar mi ubicación'}</button>
+        <button type="button" class="btn ${FORM.lat === null ? 'btn-main' : 'btn-soft'} btn-wide" id="locate">${icon('crosshair', 'bold')} ${FORM.lat === null ? 'Usar mi ubicación' : 'Actualizar mi ubicación'}</button>
         ${FORM.lat === null ? '<p class="hint"><button type="button" class="link" id="pickOnMap">Elegir en el mapa</button></p>' : ''}
         <div id="mapBox"></div><p class="hint" id="zoneNote" aria-live="polite">${zoneNote()}</p>
-        <label class="field"><span>Calle y número</span><input name="address" autocomplete="street-address" maxlength="220" value="${esc(FORM.address)}"></label>
-        <label class="field"><span>Colonia o barrio</span><input name="neighborhood" autocomplete="address-level3" maxlength="120" value="${esc(FORM.neighborhood)}"></label>
+        <label class="field"><span>Calle y número <em>(opcional)</em></span><input name="address" autocomplete="street-address" maxlength="220" value="${esc(FORM.address)}"></label>
+        <label class="field"><span>Colonia o barrio <em>(opcional)</em></span><input name="neighborhood" autocomplete="address-level3" maxlength="120" value="${esc(FORM.neighborhood)}"></label>
         <label class="field"><span>Referencias <em>(opcional)</em></span><input name="reference" maxlength="200" placeholder="Portón negro, frente al parque" value="${esc(FORM.reference)}"></label></div>`
       : `<fieldset class="block"><legend>${pickups.length > 1 ? '¿En qué sucursal lo recoges?' : 'Lo recoges en'}</legend>${pickups.map((branch) => `<label class="choice"><input type="radio" name="branchId" value="${branch.id}" ${branch.id === FORM.branchId ? 'checked' : ''}><span><b>${esc(branch.name)}</b>${branch.address ? `<small>${esc(branch.address)}</small>` : ''}</span></label>`).join('')}</fieldset>`}
       ${status.preorders ? `<fieldset class="block"><legend>¿Para cuándo?</legend>
@@ -664,7 +665,7 @@
       <div id="payAccounts">${payAccountsHtml()}</div>
       <label class="field" id="cashField" ${FORM.payment === 'cash' ? '' : 'hidden'}><span>¿Con cuánto pagas? <em>(opcional, para llevarte cambio)</em></span><input name="cashTendered" inputmode="decimal" maxlength="9" value="${esc(FORM.cashTendered)}"></label>
       <label class="field"><span>Nota para tu pedido <em>(opcional)</em></span><textarea name="note" maxlength="220">${esc(FORM.note)}</textarea></label>
-      <div class="block"><h3>Revisa tus datos</h3><p>${esc(FORM.name)}, ${esc(FORM.phone)}</p><p class="muted">${esc(activeMode() === 'delivery' ? [FORM.address, FORM.neighborhood].filter(Boolean).join(', ') : `Recoges en ${STORE.branches.find((branch) => branch.id === FORM.branchId)?.name || 'sucursal'}`)}</p></div>`;
+      <div class="block"><h3>Revisa tus datos</h3><p>${esc(FORM.name)}, ${esc(FORM.phone)}</p><p class="muted">${esc(activeMode() === 'delivery' ? [FORM.address, FORM.neighborhood].map((part) => part.trim()).filter(Boolean).join(', ') || 'A la ubicación que marcaste en el mapa' : `Recoges en ${STORE.branches.find((branch) => branch.id === FORM.branchId)?.name || 'sucursal'}`)}</p></div>`;
   }
 
   // Cuentas de la forma de pago elegida, listas para copiar antes de confirmar.
@@ -723,21 +724,28 @@
       const L = await loadLeaflet();
       if (!box.isConnected) return;
       if (!MAP) {
-        box.innerHTML = '<div class="map" id="map"></div><p class="hint">Toca el mapa o mueve el marcador hasta tu puerta.</p>';
+        box.innerHTML = '<div class="map" id="map"></div><p class="hint">Toca el mapa justo donde está tu puerta. También puedes mover el marcador.</p>';
         const view = L.map(box.firstElementChild, { attributionControl: true }).setView(center || [FORM.lat, FORM.lng], center ? zoom : 16);
         L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(view);
-        const marker = L.marker(center || [FORM.lat, FORM.lng], { draggable: true, alt: 'Tu ubicación', icon: L.divIcon({ className: 'pin', html: icon('map-pin', 'fill'), iconSize: [40, 40], iconAnchor: [20, 38] }) }).addTo(view);
+        const marker = L.marker(center || [FORM.lat, FORM.lng], { draggable: true, alt: 'Tu ubicación', icon: L.divIcon({ className: 'pin', html: icon('map-pin', 'fill'), iconSize: [40, 40], iconAnchor: [20, 38] }) });
+        // Sin ubicación no hay marcador: uno en el centro haría creer que ya quedó marcada.
+        if (FORM.lat !== null) marker.addTo(view);
         marker.on('dragend', () => { const at = marker.getLatLng(); setLocation(at.lat, at.lng); });
-        view.on('click', (event) => { marker.setLatLng(event.latlng); setLocation(event.latlng.lat, event.latlng.lng); });
+        view.on('click', (event) => { marker.setLatLng(event.latlng).addTo(view); setLocation(event.latlng.lat, event.latlng.lng); });
         MAP = { view, marker };
         setTimeout(() => view.invalidateSize(), 320);
-      } else { MAP.view.setView([FORM.lat, FORM.lng], 16); MAP.marker.setLatLng([FORM.lat, FORM.lng]); }
-    } catch { box.innerHTML = '<p class="hint">No pudimos cargar el mapa. Escribe tu dirección abajo.</p>'; }
+      } else if (FORM.lat !== null) { MAP.view.setView([FORM.lat, FORM.lng], 16); MAP.marker.setLatLng([FORM.lat, FORM.lng]).addTo(MAP.view); }
+    } catch { box.innerHTML = `<p class="hint">${FORM.lat === null ? 'No pudimos cargar el mapa. Toca «Usar mi ubicación».' : 'No pudimos mostrar el mapa, pero tu ubicación quedó marcada.'}</p>`; }
   }
 
   function setLocation(lat, lng) {
     FORM.lat = Number(lat.toFixed(6)); FORM.lng = Number(lng.toFixed(6));
     QUOTE = null;
+    const button = checkoutDialog.querySelector('#locate');
+    if (button) {
+      button.classList.replace('btn-main', 'btn-soft');
+      button.innerHTML = `${icon('crosshair', 'bold')} Actualizar mi ubicación`;
+    }
     renderTotals();
     requestQuote(200);
   }
@@ -763,7 +771,7 @@
   function validateDetails() {
     if (FORM.name.trim().length < 2) return ['name', 'Escribe tu nombre'];
     if (FORM.phone.replace(/\D/g, '').length < 7) return ['phone', 'Escribe tu teléfono con lada'];
-    if (activeMode() === 'delivery' && FORM.address.trim().length < 5) return ['address', 'Escribe la calle y el número'];
+    if (activeMode() === 'delivery' && FORM.lat === null) return ['location', 'Marca tu ubicación para continuar: toca «Usar mi ubicación» o elígela en el mapa'];
     if (activeMode() === 'pickup' && !FORM.branchId) return ['branchId', 'Elige la sucursal donde recoges'];
     const later = checkoutDialog.querySelector('[name="when"][value="later"]');
     if (later?.checked && !FORM.scheduledFor) return ['scheduledFor', 'Elige el día y la hora'];
@@ -780,7 +788,7 @@
     }
     if (STEP === 2) {
       const problem = validateDetails();
-      if (problem) { showError(problem[1]); if (problem[0]) checkoutDialog.querySelector(`[name="${problem[0]}"]`)?.focus(); return; }
+      if (problem) { showError(problem[1]); if (problem[0]) checkoutDialog.querySelector(problem[0] === 'location' ? '#locate' : `[name="${problem[0]}"]`)?.focus(); return; }
       remember('customer', { name: FORM.name, phone: FORM.phone, mode: FORM.mode, address: FORM.address, neighborhood: FORM.neighborhood, reference: FORM.reference, branchId: FORM.branchId, lat: FORM.lat, lng: FORM.lng });
     }
     if (STEP === 3) return submitOrder();
@@ -893,8 +901,8 @@
     }
     const pickup = order.mode === 'pickup';
     app.innerHTML = `<main class="order"><h1>Recibimos tu pedido ${order.orderId}</h1>
-      <p>${order.scheduledForLabel ? `Lo tendremos para el ${esc(order.scheduledForLabel)}.` : pickup ? `Te esperamos en ${esc(order.branchName)}.` : `Lo llevamos a ${esc(order.address)}.`} ${order.whatsappUrl ? 'Envíalo por WhatsApp para que el negocio te confirme por ahí.' : 'El negocio se comunicará contigo para confirmarlo.'}</p>
-      <div class="actions">${order.whatsappUrl ? whatsappOrderButton(order.whatsappUrl) : ''}</div>
+      <p>${order.scheduledForLabel ? `Lo tendremos para el ${esc(order.scheduledForLabel)}.` : pickup ? `Te esperamos en ${esc(order.branchName)}.` : `Lo llevamos a ${order.address ? esc(order.address) : 'la ubicación que marcaste'}.`}${order.whatsappUrl ? '' : ' El negocio se comunicará contigo para confirmarlo.'}</p>
+      ${order.whatsappUrl ? `<section class="send-step"><h2>Último paso: envíalo por WhatsApp</h2><p>Toca el botón verde y, ya en WhatsApp, dale «Enviar». Así el negocio te confirma.</p>${whatsappOrderButton(order.whatsappUrl)}</section>` : ''}
       ${order.accounts.length ? `<section class="receipt"><h2>Datos para tu pago</h2>${accountsHtml(order.accounts)}<p class="hint">Escribe «Pedido ${order.orderId}» en el concepto y manda tu comprobante por WhatsApp.</p></section>` : ''}
       <section class="receipt"><h2>Resumen</h2>${order.items.map((item) => `<div class="receipt-line"><span>${item.qty} × ${esc(item.name)}${item.options ? `<small>${esc(item.options)}</small>` : ''}</span><span>${money(item.total)}</span></div>`).join('')}
         <div class="sum">${order.mode === 'delivery' ? `<div class="muted"><span>Envío</span><span>${order.deliveryPendingReview ? 'Por confirmar' : order.deliveryFee ? money(order.deliveryFee) : 'Gratis'}</span></div>` : ''}
@@ -1029,6 +1037,19 @@
     textDialog.showModal();
   }
 
+  // «Cómo pedir», una sola vez por visita: al recargar o volver a la carta ya no estorba.
+  function showWelcome() {
+    const welcome = STORE.welcome;
+    const key = `tienda:${slug}:bienvenida`;
+    if (!welcome) return;
+    try { if (sessionStorage.getItem(key)) return; sessionStorage.setItem(key, '1'); } catch {}
+    welcomeDialog.innerHTML = `<h2>${esc(welcome.title)}</h2>
+      <ol>${welcome.steps.map((step) => `<li>${esc(step)}</li>`).join('')}</ol>
+      <button type="button" class="btn btn-main btn-wide" data-close autofocus>${esc(welcome.button)}</button>
+      <button type="button" class="close" data-close aria-label="Cerrar">${icon('x', 'bold')}</button>`;
+    welcomeDialog.showModal();
+  }
+
   async function start() {
     if (PREVIEW) {
       window.addEventListener('message', (event) => {
@@ -1064,6 +1085,7 @@
     renderPage();
     // Una liga directa a una categoría (…#cat-6): el contenido llega después que la página.
     if (location.hash) showSection(location.hash.slice(1), 'instant');
+    showWelcome();
   }
   start();
 })();

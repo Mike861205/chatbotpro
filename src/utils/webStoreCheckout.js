@@ -24,6 +24,10 @@ const { PROVIDERS, createProviderCheckout, lookupProviderPayment, mercadoPagoChe
 const { normalizeAttribution } = require('./webStoreMarketing');
 
 const WEB_CHANNEL = 'web';
+// Calle y colonia son opcionales: la ubicación manda. Este texto evita que Pedidos, Caja o los avisos
+// caigan en la dirección guardada de un pedido anterior cuando el cliente no escribió nada.
+const MAP_ONLY_ADDRESS = 'Ubicación marcada en el mapa';
+const deliveryAddress = (customer, delivery) => customer.address || (delivery === 'domicilio' ? MAP_ONLY_ADDRESS : '');
 const STATUS_LABELS = { pendiente: 'Recibido', confirmado: 'Confirmado', preparando: 'En preparación', enviado: 'En camino', entregado: 'Entregado', cancelado: 'Cancelado' };
 
 const fail = (message, status = 400, extra = {}) => Object.assign(new Error(message), { status, ...extra });
@@ -181,15 +185,14 @@ async function prepareCheckout(t, tenant, context, body) {
   }
 
   if (mode === 'delivery') {
-    const address = clean(body.address, 220);
-    if (address.length < 5) throw fail('Escribe la calle y el número de tu dirección');
     const coordinates = requestedCoordinates(body);
+    if (!coordinates) throw fail('Marca tu ubicación en el mapa para continuar');
     Object.assign(customer, {
-      address,
+      address: clean(body.address, 220),
       neighborhood: clean(body.neighborhood, 120),
       reference: clean(body.reference, 200),
-      locationLat: coordinates?.lat ?? null,
-      locationLng: coordinates?.lng ?? null,
+      locationLat: coordinates.lat,
+      locationLng: coordinates.lng,
       locationResolved: quote.delivery.resolvedLabel || '',
       deliveryZoneName: quote.delivery.zoneName,
       deliveryPendingReview: quote.delivery.pendingReview,
@@ -233,7 +236,8 @@ function accountsText(accounts) {
 }
 
 function summaryText(payload, orderId, paid, orderUrl = '') {
-  const customer = paid ? { ...payload.customer, paymentMethodLabel: `${payload.onlineLabel} ✅ PAGADO EN LÍNEA` } : payload.customer;
+  const base = { ...payload.customer, address: deliveryAddress(payload.customer, payload.delivery) };
+  const customer = paid ? { ...base, paymentMethodLabel: `${payload.onlineLabel} ✅ PAGADO EN LÍNEA` } : base;
   // El nombre ya trae la variante ("Pizza · Grande"); sin esto saldría dos veces.
   const items = payload.items.map((item) => ({ ...item, variantName: '' }));
   const order = buildOrderText(payload.businessName, items, customer, payload.delivery, payload.currency,
@@ -294,7 +298,7 @@ async function fulfillCheckout(t, tenant, checkoutId, paid = null) {
         customer.branchId || null, customer.branchName || null,
         customer.locationLat ?? null, customer.locationLng ?? null, customer.locationResolved || null,
         customer.deliveryFee || 0, customer.deliveryZoneName || null, payload.serviceBranchId, payload.serviceBranchName || null,
-        customer.address || '', customer.neighborhood || '', customer.reference || '', customer.scheduledFor,
+        deliveryAddress(customer, payload.delivery), customer.neighborhood || '', customer.reference || '', customer.scheduledFor,
         paymentMethod, JSON.stringify(breakdown), paid ? checkout.payment : '', paid?.reference || '', itemsCost(items)]
     );
     if (await applyBranchSaleStock(tx, payload.serviceBranchId, items)) {

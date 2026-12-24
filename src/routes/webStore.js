@@ -7,7 +7,7 @@ const { createImageUpload, deleteManagedUpload, optimizeUploadedImage, safeUnlin
 const { invoicingPortalUrl } = require('../utils/invoicing');
 const {
   BENEFIT_ICONS, MENU_STYLES, PALETTES, THEMES, buildStorefront, buildStoreCatalog, deliveryByLocation, identityOptions, loadStoreConfig, loadStoreContext, loadStoreSecrets,
-  normalizeStoreConfig, salesPatterns, saveStoreConfig, saveStoreSecrets, storeChecklist, storeImages,
+  normalizeStoreConfig, salesPatterns, saveStoreConfig, saveStoreSecrets, storeChecklist, storeImages, welcomeDefaults,
 } = require('../utils/webStore');
 const { PROVIDERS, providerSupportsCurrency, publicSecrets, testProvider } = require('../utils/webStorePayments');
 const { WEB_CHANNEL, ensureCheckoutSchema, recentCheckouts, verifyCheckout } = require('../utils/webStoreCheckout');
@@ -80,6 +80,7 @@ async function moduleState(req) {
     products: catalog.products.map(({ id, name, image, categoryId, price }) => ({ id, name, image, categoryId, price })),
     providers: paymentsStatus(context),
     canEditPayments: req.user.role === 'owner',
+    welcomeDefaults: welcomeDefaults(context),
     checklist: storeChecklist(context, catalog.products.filter((product) => !hidden.has(product.id) && !storeConfig.categories[product.categoryId]?.hidden).length),
     stats: { orders: Number(totals?.orders || 0), sales: Number(totals?.sales || 0), suggested: Math.round(suggested * 100) / 100 },
     combos: patterns.top,

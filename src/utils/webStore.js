@@ -129,6 +129,7 @@ function normalizeStoreConfig(raw, { slug = '', country = 'MX', strict = false }
   const menu = object(input.menu);
   const effects = object(input.effects);
   const upsell = object(input.upsell);
+  const welcome = object(input.welcome);
   const categories = {};
   for (const [id, value] of Object.entries(object(input.categories))) {
     if (!/^\d{1,9}$/.test(id) || Number(id) <= 0) continue;
@@ -175,6 +176,14 @@ function normalizeStoreConfig(raw, { slug = '', country = 'MX', strict = false }
       limit: [3, 6, 9].includes(Number(upsell.limit)) ? Number(upsell.limit) : 6,
     },
     announcement: { enabled: bool(announcement.enabled), text: text(announcement.text, 140) },
+    welcome: {
+      enabled: bool(welcome.enabled, true),
+      title: text(welcome.title, 60),
+      step1: text(welcome.step1, 120),
+      step2: text(welcome.step2, 120),
+      step3: text(welcome.step3, 120),
+      button: text(welcome.button, 28),
+    },
     hero: { title: text(hero.title, 90), subtitle: text(hero.subtitle, 180), button: text(hero.button, 28) },
     banners: (Array.isArray(input.banners) ? input.banners : []).map(object).map((banner) => ({
       image: ownImage(banner.image, slug),
@@ -470,6 +479,28 @@ async function storeUpsell(t, config, products) {
   };
 }
 
+/** Textos del aviso «cómo pedir» cuando el negocio no escribe los suyos. */
+function welcomeDefaults(context) {
+  const { config, branches } = context;
+  const whatsapp = Boolean(context.whatsapp) || (config.whatsapp.mode === 'branch' && branches.some((branch) => branch.whatsapp));
+  return {
+    title: 'Pide en 3 pasos',
+    step1: 'Elige lo que quieras y toca «Agregar».',
+    step2: config.delivery.enabled ? 'Abre «Mi pedido», pon tu nombre y marca tu ubicación.' : 'Abre «Mi pedido» y pon tu nombre y teléfono.',
+    step3: whatsapp ? 'Al terminar, toca «Enviar pedido por WhatsApp» y dale «Enviar».' : 'Confirma tu pedido y el negocio te contactará.',
+    button: 'Empezar a pedir',
+  };
+}
+
+// Cada campo vacío usa el texto de fábrica; apagado no se manda nada.
+function welcomeContent(context) {
+  const { welcome } = context.config;
+  if (!welcome.enabled) return null;
+  const defaults = welcomeDefaults(context);
+  const pick = (key) => welcome[key] || defaults[key];
+  return { title: pick('title'), steps: ['step1', 'step2', 'step3'].map(pick), button: pick('button') };
+}
+
 /** Todo lo que pinta la página pública. Nunca incluye credenciales ni datos de clientes. */
 async function buildStorefront(t, tenant, config, { invoiceUrl = '' } = {}) {
   const context = await loadStoreContext(t, tenant, config);
@@ -495,6 +526,7 @@ async function buildStorefront(t, tenant, config, { invoiceUrl = '' } = {}) {
     effects: config.effects,
     upsell: await storeUpsell(t, config, catalog.products),
     announcement: config.announcement.enabled ? config.announcement.text : '',
+    welcome: welcomeContent(context),
     hero: config.hero,
     banners: config.banners,
     benefits: config.benefits,
@@ -569,5 +601,7 @@ module.exports = {
   storeStatus,
   storeUpsell,
   suggestEmoji,
+  welcomeContent,
+  welcomeDefaults,
   whatsappForBranch,
 };
