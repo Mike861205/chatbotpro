@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { normalizeStoreConfig, availablePayments, whatsappForBranch, storeChecklist, salesPatterns, storeUpsell, suggestEmoji } = require('../src/utils/webStore');
-const { lookupProviderPayment, createProviderCheckout, publicSecrets, webhookReference } = require('../src/utils/webStorePayments');
+const { lookupProviderPayment, createProviderCheckout, publicSecrets, webhookReference, mercadoPagoCheckoutToken } = require('../src/utils/webStorePayments');
 const { prepareCheckout, verifyCheckout, checkoutView } = require('../src/utils/webStoreCheckout');
 
 const source = (file) => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
@@ -108,6 +108,11 @@ test('un aviso sólo aporta la referencia a revisar', () => {
   assert.equal(webhookReference('stripe', { data: { object: { id: 'cs_1' } } }), 'cs_1');
   assert.equal(webhookReference('paypal', { resource: { id: 'CAP', supplementary_data: { related_ids: { order_id: 'O1' } } } }), 'O1');
   assert.equal(webhookReference('mercadopago', { status: 'approved' }), '');
+  // El webhook del panel de Mercado Pago llega sin nuestra clave: sólo el número de pago.
+  assert.equal(webhookReference('mercadopago', { type: 'payment', data: { id: '1325' } }), '1325');
+  assert.equal(webhookReference('mercadopago', {}, { topic: 'payment', id: '1325' }), '1325');
+  assert.equal(webhookReference('mercadopago', { type: 'payment', data: { id: '../users/me' } }), '');
+  assert.equal(webhookReference('mercadopago', { type: 'merchant_order', data: { id: '9' } }), '');
 });
 
 test('el checkout rechaza datos incompletos antes de tocar la base', async () => {
@@ -245,4 +250,15 @@ test('el módulo está conectado de punta a punta', () => {
   assert.match(app, /label: order\?\.channel === 'pos' \? 'Tienda web → Punto de venta' : 'Tienda web'/);
   assert.match(source('public/css/styles.css'), /body\.cashier-mode #view-tienda-web/);
   assert.match(source('src/utils/storageHygiene.js'), /web_store_config_json/);
+});
+
+test('un aviso de pago de Mercado Pago se relaciona con su cobro y uno ajeno se ignora', async () => {
+  const secrets = { accessToken: `APP_USR-${'a'.repeat(30)}` };
+  await withFetch((url) => (url.endsWith('/v1/payments/1325')
+    ? { ok: true, status: 200, json: async () => ({ external_reference: 'abc' }) }
+    : { ok: false, status: 404, json: async () => ({ message: 'not found' }) }), async (calls) => {
+    assert.equal(await mercadoPagoCheckoutToken(secrets, '1325'), 'abc');
+    assert.equal(await mercadoPagoCheckoutToken(secrets, '123456'), '');
+    assert.equal(calls.length, 2);
+  });
 });

@@ -327,6 +327,54 @@
   .cn-welcome-actions { grid-column: 1 / -1; flex-direction: row; justify-content: flex-end; }
 }
 
+/* Lectura del turno: cambia de color según la etapa y lo que haya por cuidar */
+.cn-day {
+  margin-bottom: 14px; padding: 16px; border-radius: 22px; color: #fff; animation: cnSlide .45s var(--ease);
+  background: linear-gradient(120deg, #1d4ed8, #4f46e5 55%, #7c3aed); box-shadow: 0 14px 32px rgba(79, 70, 229, .28);
+}
+.cn-day[data-mood="good"] { background: linear-gradient(120deg, #065f46, #047857 50%, #0e7490); box-shadow: 0 14px 32px rgba(4, 120, 87, .28); }
+.cn-day[data-mood="warn"] { background: linear-gradient(120deg, #9a3412, #c2410c 50%, #b45309); box-shadow: 0 14px 32px rgba(194, 65, 12, .32); }
+.cn-day[data-mood="closing"] { background: linear-gradient(120deg, #6d28d9, #9333ea 50%, #be185d); box-shadow: 0 14px 32px rgba(147, 51, 234, .3); }
+.cn-day[data-mood="closed"] { background: linear-gradient(120deg, #1e293b, #334155 55%, #3730a3); }
+.cn-day.is-new { animation: cnSlide .45s var(--ease), cnGlow 1.6s ease-out .45s 2; }
+@keyframes cnGlow { 0% { box-shadow: 0 0 0 0 rgba(250, 204, 21, .85); } 100% { box-shadow: 0 0 0 16px rgba(250, 204, 21, 0); } }
+.cn-day-head { display: flex; align-items: center; gap: 14px; }
+.cn-day-title { flex: 1; min-width: 0; }
+.cn-day-badge { flex: none; width: 58px; height: 58px; border-radius: 18px; display: grid; place-items: center; font-size: 30px; background: rgba(255, 255, 255, .18); border: 2px solid rgba(255, 255, 255, .35); }
+.cn-day-phase { display: inline-block; padding: 3px 10px; border-radius: 999px; background: #fde047; color: #422006; font-size: 11px; font-weight: 900; text-transform: uppercase; letter-spacing: .5px; }
+.cn-day h3 { display: block; margin: 6px 0 2px; font-size: 15px; font-weight: 700; color: rgba(255, 255, 255, .92); }
+.cn-day-headline { margin: 0; font-size: 21px; font-weight: 900; line-height: 1.25; letter-spacing: -.4px; color: #fff; }
+.cn-day-count { flex: none; padding: 6px 12px; border-radius: 999px; background: #fff; color: #9a3412; font-size: 12px; font-weight: 900; }
+.cn-day-btn { flex: none; min-height: 34px; padding: 6px 12px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, .45); background: rgba(255, 255, 255, .14); color: #fff; font-family: inherit; font-size: 12.5px; font-weight: 800; cursor: pointer; }
+.cn-day-btn:hover { background: rgba(255, 255, 255, .28); }
+.cn-day-x { width: 34px; padding: 0; display: grid; place-items: center; }
+.cn-day-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-top: 14px; }
+.cn-tile { padding: 12px 13px; border-radius: 16px; background: #eff6ff; border-top: 6px solid #3b82f6; color: #1e3a8a; }
+.cn-tile[data-tone="good"] { background: #ecfdf5; border-top-color: #10b981; color: #065f46; }
+.cn-tile[data-tone="warn"] { background: #fffbeb; border-top-color: #f59e0b; color: #92400e; box-shadow: 0 0 0 3px #fde047; }
+.cn-tile header { display: flex; align-items: center; gap: 7px; font-size: 11px; font-weight: 900; text-transform: uppercase; letter-spacing: .4px; }
+.cn-tile header i { font-size: 19px; }
+.cn-tile strong { display: block; margin-top: 6px; font-size: 22px; font-weight: 900; letter-spacing: -.5px; line-height: 1.15; }
+.cn-tile small { display: block; font-size: 12px; font-weight: 800; }
+.cn-tile p { margin: 5px 0 0; font-size: 12.5px; font-weight: 600; line-height: 1.4; color: #334155; }
+.cn-day-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; font-size: 12.5px; font-weight: 700; }
+.cn-day-foot > span { display: inline-flex; align-items: center; gap: 8px; }
+.cn-day-foot i { font-size: 18px; color: #fde047; }
+.cn-day .cn-measured { margin-top: 10px; padding: 12px 14px; border: 0; border-radius: 14px; background: #fff; }
+.cn-day.is-min { padding: 10px 14px; border-radius: 16px; }
+.cn-day.is-min .cn-day-badge { width: 38px; height: 38px; border-radius: 12px; font-size: 20px; }
+.cn-day.is-min .cn-day-headline { font-size: 14.5px; }
+@media (max-width: 640px) {
+  .cn-day-head { flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
+  .cn-day-badge { width: 44px; height: 44px; font-size: 23px; margin-right: auto; }
+  .cn-day-title { order: 1; flex-basis: 100%; }
+  .cn-day-headline { font-size: 17px; }
+  /* En celular las tarjetas se deslizan de lado para no empujar el cobro hasta abajo. */
+  .cn-day-tiles { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; padding: 3px; }
+  .cn-tile { flex: 0 0 74%; scroll-snap-align: start; }
+}
+@media (prefers-reduced-motion: reduce) { .cn-day, .cn-day.is-new { animation: none; } }
+
 /* Confirmación de cobro */
 .cn-sale {
   position: fixed; right: 22px; bottom: 22px; z-index: 1600; width: min(380px, calc(100vw - 32px)); padding: 18px 20px; border-radius: 20px;

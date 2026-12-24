@@ -17,6 +17,7 @@ const { ensureBranchStockSchema, initializeBranchStock, applyBranchSaleStock, re
 const { attachStockDeductionsToItems, loadDineInSkipIds } = require('../utils/recipes');
 const { loadLiveCosts } = require('../utils/liveCosts');
 const { DUPLICATE_WINDOW_SECONDS, cleanRequestId, lockSubmission, duplicateMessage } = require('../utils/submissionGuard');
+const { ensureHandoverSchema, loadHandoverReference, readHandover, saveHandover } = require('../utils/cashHandover');
 const { emitNewOrder, emitSelfServiceStatus, sendTenantPush } = require('../notifications');
 const {
   ensureAdvanceAuthSchema, gateAdvance, markAuthorizationMovement, loadPolicy: loadAdvancePolicy, loadClockConfig,
@@ -2063,9 +2064,18 @@ router.get('/credits', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// Con cuánto se cerró el turno anterior de esta sucursal, para que quien abre lo reciba y firme.
+router.get('/session/handover', async (req, res, next) => {
+  try {
+    const branchId = req.user.role === 'cashier' ? Number(req.user.branchId || 0) : Number(req.query.branchId || 0);
+    res.set('Cache-Control', 'no-store');
+    res.json({ reference: await loadHandoverReference(req.tdb, branchId, tenantTimeZone(req.tdb)) });
+  } catch (e) { next(e); }
+});
+
 router.post('/session/open', async (req, res, next) => {
   try {
-    const openingAmount = n(req.body?.openingAmount);
+    let openingAmount = n(req.body?.openingAmount);
     const notes = String(req.body?.notes || '').trim().slice(0, 240);
     const branchIdRaw = req.user.role === 'cashier' ? Number(req.user.branchId || 0) : Number(req.body?.branchId);
     const activeBranches = await req.tdb.all('SELECT id, name FROM {s}.branches WHERE active = 1 ORDER BY name');
@@ -2076,6 +2086,7 @@ router.post('/session/open', async (req, res, next) => {
       return res.status(400).json({ error: 'Selecciona la sucursal para abrir la caja' });
     }
 
+    await ensureHandoverSchema(req.tdb);
     // Las comprobaciones y el alta van juntas y bajo candado: dos aperturas simultáneas (doble clic,
     // dos pestañas) se atienden una tras otra y la segunda ve la caja que abrió la primera.
     const opened = await req.tdb.tx(async (tx) => {
@@ -2100,12 +2111,19 @@ router.post('/session/open', async (req, res, next) => {
         }
       }
 
-      return tx.get(
+      // Si hubo un cierre antes, quien abre tiene que firmar lo que recibe.
+      const reference = await loadHandoverReference(tx, selectedBranch?.id || 0, tenantTimeZone(req.tdb));
+      const handover = reference ? readHandover(req.body, reference, POS_MAX_AMOUNT) : null;
+      if (handover) openingAmount = handover.openingAmount;
+
+      const inserted = await tx.get(
         `INSERT INTO {s}.pos_sessions (status, opening_amount, branch_id, branch_name, notes, opened_by)
          VALUES ('open', $1, $2, $3, $4, $5)
          RETURNING id`,
         [openingAmount, selectedBranch?.id || null, selectedBranch?.name || null, notes, req.user.username]
       );
+      if (handover) await saveHandover(tx, inserted.id, reference, handover);
+      return inserted;
     });
     if (opened.error) return res.status(409).json({ error: opened.error });
     const row = opened;
@@ -2114,6 +2132,7 @@ router.post('/session/open', async (req, res, next) => {
       : userSessionContext(req.user, req));
     res.json({ ok: true, sessionId: row.id, activeSession: { ...session, totals: await getSessionTotals(req.tdb, row.id), expectedCash: openingAmount } });
   } catch (e) {
+    if (e.statusCode) return res.status(e.statusCode).json({ error: e.message, errorCode: e.errorCode });
     next(e);
   }
 });
@@ -3230,13 +3249,14 @@ router.get('/cuts', async (req, res, next) => {
     if (req.query.startDate && !startDate) throw badRequest('La fecha inicial no es válida');
     if (req.query.endDate && !endDate) throw badRequest('La fecha final no es válida');
     const tz = tenantTimeZone(req.tdb);
+    await ensureHandoverSchema(req.tdb);
     const localOpened = `(opened_at AT TIME ZONE '${tz}')`;
     const today = `(now() AT TIME ZONE '${tz}')::date`;
     const params = [];
     const where = [];
     if (search) {
       params.push(`%${search}%`);
-      where.push(`(CAST(id AS TEXT) ILIKE $${params.length} OR opened_by ILIKE $${params.length} OR closed_by ILIKE $${params.length} OR COALESCE(branch_name, 'General') ILIKE $${params.length})`);
+      where.push(`(CAST(id AS TEXT) ILIKE $${params.length} OR opened_by ILIKE $${params.length} OR closed_by ILIKE $${params.length} OR received_by ILIKE $${params.length} OR COALESCE(branch_name, 'General') ILIKE $${params.length})`);
     }
     if (branchId === 'general') {
       where.push('branch_id IS NULL');
@@ -3277,7 +3297,7 @@ router.get('/cuts', async (req, res, next) => {
       `${CUTS_CHAIN_CTE}
        SELECT id, status, opening_amount::float AS opening_amount, closing_amount::float AS closing_amount,
               expected_amount::float AS expected_amount, difference_amount::float AS difference_amount,
-              branch_id, branch_name, notes, opened_by, closed_by,
+              branch_id, branch_name, notes, opened_by, closed_by, received_by, handover_accepted, handover_note,
               prev_id, prev_closing_amount::float AS prev_closing_amount, prev_closed_by,
               to_char(prev_closed_at AT TIME ZONE '${tz}', 'DD Mon YYYY, HH24:MI') AS prev_closed_at,
               to_char(opened_at AT TIME ZONE '${tz}', 'DD Mon YYYY, HH24:MI') AS opened_at,

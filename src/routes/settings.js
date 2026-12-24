@@ -102,6 +102,7 @@ const SETTING_KEYS = [
   'pos_reprint_enabled',
   'pos_reprint_require_pin',
   'pos_payment_change_require_pin',
+  'pos_cashier_comanda_button',
 ];
 
 function normalizeReceivingModes(raw) {
@@ -280,6 +281,10 @@ router.put('/', upload.single('logo'), async (req, res, next) => {
       if (key === 'pos_reprint_enabled' || body[key] !== '1') continue;
       const pinConfigured = body.pos_authorization_pin || await req.tdb.get("SELECT value FROM {s}.settings WHERE key = 'pos_authorization_pin_hash' AND COALESCE(value, '') <> ''");
       if (!pinConfigured) return res.status(409).json({ error: 'Configura primero el NIP de autorización' });
+    }
+    if (body.pos_cashier_comanda_button !== undefined) {
+      if (req.user.role !== 'owner') return res.status(403).json({ error: 'Solo el dueño puede configurar la comanda de las cajas' });
+      if (!['0', '1'].includes(String(body.pos_cashier_comanda_button))) return res.status(400).json({ error: 'Configuración de comanda no válida' });
     }
     if (body.pos_cashier_cards_json !== undefined) {
       if (req.user.role !== 'owner') return res.status(403).json({ error: 'Solo el dueño puede configurar las tarjetas del cajero' });

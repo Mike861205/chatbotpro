@@ -50,8 +50,10 @@ test('el resumen convierte la fila SQL en números y redondea montos', () => {
 
 test('la consulta ata cada corte a su turno anterior de la misma sucursal en una sola pasada', () => {
   const sql = kardex.CUTS_CHAIN_CTE;
-  assert.match(sql, /LAG\(s\.closing_amount\) OVER w/);
-  assert.match(sql, /PARTITION BY COALESCE\(s\.branch_id, 0\) ORDER BY s\.opened_at, s\.id/);
+  // ventana (no subconsulta por fila) sobre los turnos con actividad de la misma sucursal
+  assert.match(sql, /COALESCE\(s\.branch_id, 0\) AS chain_key/);
+  assert.match(sql, /PARTITION BY f\.chain_key ORDER BY f\.opened_at, f\.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING/);
+  assert.match(sql, /NOT p\.is_empty AND p\.before_count = c\.before_count - 1/);
   assert.match(sql, /prev_status = 'closed' AND c\.prev_closing_amount IS NOT NULL/);
   assert.match(sql, /\{s\}\.pos_sessions/);
   assert.doesNotMatch(sql, /\$\d/, 'sin parámetros: se filtra afuera de la CTE');

@@ -11,7 +11,7 @@ const { createTtlCache } = require('../utils/ttlCache');
 const { buildStorefront, loadStoreConfig, loadStoreContext, storeStatus } = require('../utils/webStore');
 const { PROVIDERS, webhookReference } = require('../utils/webStorePayments');
 const { trackingCsp } = require('../utils/webStoreMarketing');
-const { checkoutView, createCheckout, ensureCheckoutSchema, quoteOrder, verifyCheckout } = require('../utils/webStoreCheckout');
+const { checkoutView, createCheckout, ensureCheckoutSchema, findMercadoPagoCheckout, quoteOrder, verifyCheckout } = require('../utils/webStoreCheckout');
 
 const router = express.Router();
 const readLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 120, message: 'Demasiadas consultas. Espera un momento.' });
@@ -135,10 +135,11 @@ router.post('/:slug/webhook/:provider', readLimiter, async (req, res, next) => {
     const { tenant, t } = await openStore(req, { requirePublished: false });
     await ensureCheckoutSchema(t);
     const token = String(req.query?.checkout || '');
-    const reference = webhookReference(provider, req.body);
-    const row = token
-      ? await t.get('SELECT id FROM {s}.web_checkouts WHERE token=$1 AND payment=$2', [token, provider])
-      : reference ? await t.get('SELECT id FROM {s}.web_checkouts WHERE provider_ref=$1 AND payment=$2', [reference, provider]) : null;
+    const reference = webhookReference(provider, req.body, req.query);
+    let row = null;
+    if (token) row = await t.get('SELECT id FROM {s}.web_checkouts WHERE token=$1 AND payment=$2', [token, provider]);
+    else if (reference && provider === 'mercadopago') row = await findMercadoPagoCheckout(t, tenant, reference);
+    else if (reference) row = await t.get('SELECT id FROM {s}.web_checkouts WHERE provider_ref=$1 AND payment=$2', [reference, provider]);
     if (row) await verifyCheckout(t, tenant, row.id, { force: true });
     res.sendStatus(200);
   } catch (error) {

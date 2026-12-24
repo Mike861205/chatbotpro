@@ -32,6 +32,8 @@ vm.runInNewContext(fs.readFileSync(routePath, 'utf8'), context, { filename: rout
 
 const { requireModules } = localRequire('../middleware/auth');
 const cashier = { role: 'cashier', branchId: 7, username: 'caja7', permissions: [] };
+// Personal de sucursal con permiso de Gastos: es quien sí registra desde el módulo (además del dueño).
+const staff = { role: 'staff', branchId: 7, username: 'caja7', permissions: ['gastos'] };
 
 function response() {
   return {
@@ -319,9 +321,19 @@ function expenseCreateDb({ sameKey = null, recent = null } = {}) {
   } };
 }
 
-test('el cajero registra gastos en su sucursal con categoría activa', async () => {
+test('el cajero no registra gastos desde el módulo: sólo desde el Punto de venta', async () => {
+  const res = response();
+  await handle('POST', '/expenses', {
+    user: cashier, body: { branchId: 7, expenseDate: '2026-10-07', categoryId: 3, concept: 'Renta', amount: 100 },
+    tdb: { get() { throw new Error('No debe consultar la base'); }, tx() { throw new Error('No debe escribir'); } },
+  }, res);
+  assert.equal(res.code, 403);
+  assert.match(res.body.error, /Punto de venta/);
+});
+
+test('el personal registra gastos en su sucursal con categoría activa', async () => {
   const { tdb, log } = expenseCreateDb();
-  const req = { user: cashier, body: { branchId: 7, expenseDate: '2026-10-07', categoryId: 3, concept: 'Renta', amount: 100, notes: 'Caja' }, tdb };
+  const req = { user: staff, body: { branchId: 7, expenseDate: '2026-10-07', categoryId: 3, concept: 'Renta', amount: 100, notes: 'Caja' }, tdb };
   const res = response();
   await handle('POST', '/expenses', req, res);
   assert.equal(log.inserts.length, 1);
@@ -334,7 +346,7 @@ test('el cajero registra gastos en su sucursal con categoría activa', async () 
 
 test('un gasto reenviado con la misma clave devuelve el original y no inserta otro', async () => {
   const { tdb, log } = expenseCreateDb({ sameKey: { id: 21 } });
-  const req = { user: cashier, body: { branchId: 7, expenseDate: '2026-10-07', categoryId: 3, concept: 'Renta', amount: 100, requestId: '0f8fad5b-d9cb-469f-a165-70867728950e' }, tdb };
+  const req = { user: staff, body: { branchId: 7, expenseDate: '2026-10-07', categoryId: 3, concept: 'Renta', amount: 100, requestId: '0f8fad5b-d9cb-469f-a165-70867728950e' }, tdb };
   const res = response();
   await handle('POST', '/expenses', req, res);
   assert.equal(res.code, 200);
@@ -344,7 +356,7 @@ test('un gasto reenviado con la misma clave devuelve el original y no inserta ot
 
 test('un gasto idéntico hecho segundos antes se rechaza con 409 y un mensaje claro', async () => {
   const { tdb, log } = expenseCreateDb({ recent: { id: 20, age: '4.2' } });
-  const req = { user: cashier, body: { branchId: 7, expenseDate: '2026-10-07', categoryId: 3, concept: 'Renta', amount: 100 }, tdb };
+  const req = { user: staff, body: { branchId: 7, expenseDate: '2026-10-07', categoryId: 3, concept: 'Renta', amount: 100 }, tdb };
   const res = response();
   await handle('POST', '/expenses', req, res);
   assert.equal(res.code, 409);
@@ -354,7 +366,7 @@ test('un gasto idéntico hecho segundos antes se rechaza con 409 y un mensaje cl
 });
 
 test('no se puede registrar un gasto sin categoría activa', async () => {
-  const base = { user: cashier, body: { branchId: 7, expenseDate: '2026-10-07', concept: 'Gas', amount: 10 } };
+  const base = { user: staff, body: { branchId: 7, expenseDate: '2026-10-07', concept: 'Gas', amount: 10 } };
   const missing = response();
   await handle('POST', '/expenses', { ...base, tdb: { get() { throw new Error('No debe consultar la base'); } } }, missing);
   assert.equal(missing.code, 400);

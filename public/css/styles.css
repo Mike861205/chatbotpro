@@ -14492,6 +14492,29 @@ body.cashier-mode #view-checador .chk-panel:not(#chkPanelAttendance) { display: 
 .pos-action-btn.has-pending .pos-action-badge { animation: posChatbotBadgePulse 1.6s ease-in-out infinite; }
 @keyframes posChatbotBadgePulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.18); } }
 
+/* Entrega de caja al abrir */
+.pos-handover-strip { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; padding: 14px 16px; border-radius: 14px; background: var(--blue-soft); color: var(--blue); }
+.pos-handover-strip[hidden], #posOpeningAmountField[hidden] { display: none; }
+.pos-handover-strip > i { font-size: 30px; }
+.pos-handover-strip small, .pos-handover-strip span { display: block; font-size: 12px; }
+.pos-handover-strip b { display: block; font-size: 24px; line-height: 1.2; }
+.modal.pos-handover { max-width: 440px; }
+.pos-handover-total { text-align: center; padding: 14px; margin-bottom: 10px; border-radius: 14px; background: var(--blue-soft); color: var(--blue); }
+.pos-handover-total small, .pos-handover-total span { display: block; font-size: 12px; }
+.pos-handover-total b { display: block; font-size: 38px; line-height: 1.15; }
+.pos-handover-hint { margin: 0 0 14px; font-size: 13px; color: var(--ink-3, #64748b); }
+.pos-handover-gap { margin-top: 6px; font-weight: 800; }
+.pos-handover-gap.short { color: var(--red); }
+.pos-handover-gap.over { color: #b45309; }
+.pos-handover-gap.match { color: #15803d; }
+.pos-handover-error { color: var(--red); font-size: 13px; font-weight: 700; margin-bottom: 8px; }
+.pos-handover-error:empty { display: none; }
+.pos-handover-actions { display: grid; gap: 8px; }
+.pos-handover-actions[hidden], #posHandoverOtherBox[hidden] { display: none; }
+.pos-handover-actions .btn { justify-content: center; min-height: 44px; }
+.pos-handover-actions small { text-align: center; font-size: 12px; color: var(--ink-3, #64748b); }
+.pos-handover-later { display: block; margin: 12px auto 0; padding: 4px 8px; border: 0; background: none; cursor: pointer; font-size: 13px; text-decoration: underline; color: var(--ink-3, #64748b); }
+
 #posChatbotAlertModal { z-index: 1450; }
 .modal.pos-chatbot-alert { max-width: 480px; text-align: center; }
 .pos-chatbot-alert-icon {

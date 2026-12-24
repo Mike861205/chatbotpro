@@ -20,7 +20,7 @@ const { emitNewOrder } = require('../notifications');
 const { buildOrderText, cartTotal, getLabels, phoneHashCandidates, resolveDeliveryFee } = require('../chatbot/engine');
 const { normalizeCartItems } = require('../routes/selfService');
 const { availablePayments, deliveryByLocation, loadStoreConfig, loadStoreContext, storeStatus, whatsappForBranch } = require('./webStore');
-const { PROVIDERS, createProviderCheckout, lookupProviderPayment } = require('./webStorePayments');
+const { PROVIDERS, createProviderCheckout, lookupProviderPayment, mercadoPagoCheckoutToken } = require('./webStorePayments');
 const { normalizeAttribution } = require('./webStoreMarketing');
 
 const WEB_CHANNEL = 'web';
@@ -362,6 +362,17 @@ function verifyCheckout(t, tenant, checkoutId, { force = false } = {}) {
   });
 }
 
+/** Cobro de la tienda al que corresponde un aviso de pago de Mercado Pago que llegó sin nuestra clave. */
+async function findMercadoPagoCheckout(t, tenant, paymentId) {
+  const context = await loadStoreContext(t, tenant, await loadStoreConfig(t, tenant));
+  const secrets = context.secrets.mercadopago;
+  if (!secrets) return null;
+  const token = await mercadoPagoCheckoutToken(secrets, paymentId);
+  // La cuenta también avisa cobros de terminal y otras ventas: sólo interesan los que abrió la tienda.
+  if (!/^[\w-]{32}$/.test(token)) return null;
+  return t.get("SELECT id FROM {s}.web_checkouts WHERE token=$1 AND payment='mercadopago'", [token]);
+}
+
 // Red de seguridad si el cliente paga y cierra la ventana antes de volver y el aviso no llega: se revisa
 // unas cuantas veces y ya (nada de consultar la base cada minuto). El panel también puede verificar a mano.
 const FOLLOW_UP_MINUTES = [2, 5, 10, 20, 45, 125];
@@ -490,7 +501,7 @@ async function recentCheckouts(t) {
 module.exports = {
   WEB_CHANNEL,
   checkoutView,
-  createCheckout,
+  createCheckout, findMercadoPagoCheckout,
   ensureCheckoutSchema,
   fulfillCheckout,
   prepareCheckout,

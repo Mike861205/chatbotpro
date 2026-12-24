@@ -82,6 +82,12 @@
 .ck-turn > span:last-child i { color:#7c3aed; }
 .ck-turn b { color:#1e293b; font-size:11px; font-weight:700; white-space:nowrap; }
 .ck-turn small,.ck-stack small { color:#8492a6; font-size:10px; }
+.ck-received { display:block; font-style:normal; font-weight:700; color:#475569; }
+.ck-d-handover { display:flex; align-items:center; gap:10px; margin-bottom:12px; padding:9px 14px; border-radius:9px; border:1px solid #bbf7d0; background:#f0fdf4; color:#14532d; }
+.ck-d-handover.declared { border-color:#fde68a; background:#fffbeb; color:#78350f; }
+.ck-d-handover > i { flex:none; font-size:22px; }
+.ck-d-handover b { display:block; font-size:12px; }
+.ck-d-handover p { margin:2px 0 0; font-size:12px; }
 .ck-stack { display:grid; gap:2px; }
 .ck-amt { color:#334155; font-size:13px; font-weight:700; font-variant-numeric:tabular-nums; white-space:nowrap; }
 .ck-amt.strong { color:#0f172a; font-weight:800; }

@@ -94,6 +94,9 @@
 .ws-provider ol { margin: 0 0 10px 20px; display: grid; gap: 5px; color: var(--ink-2); font-size: 13.5px; line-height: 1.45; }
 .ws-provider form p { margin-bottom: 14px; font-weight: 600; font-size: 13.5px; }
 .ws-provider .ws-link { margin: 8px 0; }
+.ws-hook { padding: 12px 14px; border-radius: 12px; border: 1px dashed color-mix(in srgb, var(--primary-600) 45%, #fff); background: color-mix(in srgb, var(--primary-600) 5%, #fff); }
+.ws-provider .ws-hook ol { margin-top: 12px; }
+.ws-hook a { font-weight: 700; font-size: 13.5px; }
 .ws-inline { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; font-size: 13.5px; }
 .ws-text-btn { border: 0; background: none; color: var(--red); font-weight: 600; font-size: 13px; margin-top: 12px; padding: 4px 0; }
 .ws-preview { position: sticky; top: 16px; }

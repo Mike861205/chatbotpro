@@ -11,16 +11,17 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/fill/style.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/duotone/style.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="/static/css/styles.css?v=20261223-webstore1-posalert1" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261223-webstore1-posalert1-handover1-gastosbusca1" />
   <link rel="stylesheet" href="/static/css/sar.css?v=20260929-tabs-1" />
   <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261221-advguard1" />
-  <link rel="stylesheet" href="/static/css/cash-semaphore.css?v=20261217-semaforo1" />
+  <link rel="stylesheet" href="/static/css/cash-semaphore.css?v=20261223-turno1" />
   <link rel="stylesheet" href="/static/css/hourly-sales.css?v=20261218-ventas-hora1" />
   <link rel="stylesheet" href="/static/css/channel-mix.css?v=20261218-canales1" />
   <link rel="stylesheet" href="/static/css/cost-history.css?v=20261218-costhist1" />
   <link rel="stylesheet" href="/static/css/category-report.css?v=20261223-categorias1" />
-  <link rel="stylesheet" href="/static/css/cuts-kardex.css?v=20261218-cortes-kardex2" />
-  <link rel="stylesheet" href="/static/css/web-store.css?v=20261223-6" />
+  <link rel="stylesheet" href="/static/css/cuts-kardex.css?v=20261223-handover1" />
+  <link rel="stylesheet" href="/static/css/expenses.css?v=20261223-1" />
+  <link rel="stylesheet" href="/static/css/web-store.css?v=20261223-webhook1" />
   <link rel="stylesheet" href="/static/css/delivery-distance.css?v=20261223-4" />
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="icon" type="image/png" href="/static/chatbotpro100.png" />
@@ -1488,19 +1489,13 @@
       </section>
 
       <section class="section" id="view-gastos">
-        <div class="costing-hero">
-          <div>
-            <span class="costing-kicker"><i class="ph-bold ph-receipt"></i> Gastos del negocio</span>
-            <h2>Gastos por sucursal</h2>
-            <p>Registra y consulta los gastos manuales y los capturados desde el punto de venta. Se reflejan en la utilidad del reporte de Ventas.</p>
-          </div>
-        </div>
+        <p class="exp-intro" id="expensesIntro">Registra y consulta los gastos manuales y los capturados desde el punto de venta. Se reflejan en la utilidad del reporte de Ventas.</p>
         <div class="segmented expense-tabs" role="tablist" aria-label="Secciones de gastos">
-          <button type="button" class="on" data-expense-tab="today" role="tab" aria-selected="true">Gastos del día</button>
-          <button type="button" data-expense-tab="reports" role="tab" aria-selected="false">Reportes</button>
-          <button type="button" data-expense-tab="categories" role="tab" aria-selected="false">Categorías</button>
-          <button type="button" data-expense-tab="register" role="tab" aria-selected="false">Registrar gasto</button>
-          <button type="button" data-expense-tab="measure" role="tab" aria-selected="false">Medición</button>
+          <button type="button" class="on" data-expense-tab="today" role="tab" aria-selected="true"><i class="ph-bold ph-calendar-check" aria-hidden="true"></i> Gastos del día</button>
+          <button type="button" data-expense-tab="reports" role="tab" aria-selected="false"><i class="ph-bold ph-files" aria-hidden="true"></i> Reportes</button>
+          <button type="button" data-expense-tab="categories" role="tab" aria-selected="false"><i class="ph-bold ph-tag" aria-hidden="true"></i> Categorías</button>
+          <button type="button" data-expense-tab="register" role="tab" aria-selected="false"><i class="ph-bold ph-plus-circle" aria-hidden="true"></i> Registrar gasto</button>
+          <button type="button" data-expense-tab="measure" role="tab" aria-selected="false"><i class="ph-bold ph-chart-pie-slice" aria-hidden="true"></i> Medición</button>
         </div>
         <div data-expense-panel="today">
           <div class="card expense-report-toolbar exp-day-toolbar">
@@ -1514,10 +1509,12 @@
               <div class="field" id="expDayFromField" hidden><label for="expDayFrom">Desde</label><input type="date" id="expDayFrom" /></div>
               <div class="field" id="expDayToField" hidden><label for="expDayTo">Hasta</label><input type="date" id="expDayTo" /></div>
               <div class="field" id="expDayBranchField"><label for="expDayBranch">Sucursal</label><select id="expDayBranch"><option value="all">Todas las sucursales</option><option value="general">Sin sucursal</option></select></div>
+              <div class="exp-search"><i class="ph-bold ph-magnifying-glass" aria-hidden="true"></i><input type="search" id="expDaySearch" placeholder="Buscar por concepto, categoría o monto" aria-label="Buscar en los gastos por concepto, categoría, persona o monto" autocomplete="off" /></div>
               <button class="btn btn-ghost" id="expDayRefresh" type="button" aria-label="Actualizar gastos del día"><i class="ph-bold ph-arrows-clockwise"></i></button>
             </div>
           </div>
-          <div class="card costing-expense-history">
+          <div class="exp-overview" id="expDayOverview"></div>
+          <div class="card costing-expense-history exp-day-history">
             <div class="costing-expense-history-head">
               <div><h3 id="expDayTitle"><i class="ph-bold ph-calendar-check"></i> Gastos de hoy</h3><p id="expDaySummary" aria-live="polite">Cargando gastos…</p></div>
             </div>
@@ -3300,6 +3297,7 @@
                   </div>
                 </div>
                 <div class="hint" style="margin-bottom:16px"><i class="ph-bold ph-info"></i> En tablet Android, el POS abre el diálogo de impresión. Vincular una impresora por Bluetooth no basta: debe aparecer en un servicio de impresión compatible instalado y habilitado en la tablet. Prueba primero desde aquí; QZ Tray solo funciona en computadora.</div>
+                <div class="toggle-row" data-owner-only><div class="t-info"><i class="ph-bold ph-cooking-pot"></i><div><b>Botón «Comanda» en Pedidos de las cajas</b><span>Encendido: las cajas imprimen comandas desde Pedidos. Apagado: el botón no les aparece. Tú lo sigues viendo, y las comandas que salen al cobrar no cambian.</span></div></div><label class="switch"><input type="checkbox" id="cfgCashierComandaButton" checked /><span class="track"></span></label></div>
                 <div class="cfg-test-print"><button class="btn btn-ghost" type="button" id="testBrowserTicketBtn"><i class="ph-bold ph-printer"></i> Probar impresión en este dispositivo</button></div>
                 <section class="direct-print-panel" data-owner-only>
                   <div class="direct-print-heading">
@@ -3341,7 +3339,7 @@
                   </div>
                 </section>
                 <div class="cfg-savebar">
-                  <p class="cfg-savebar-state"><i class="ph-bold ph-info"></i><span><b class="cfg-dirty-label">Tienes cambios sin guardar.</b> <span class="cfg-savebar-what">Este botón guarda el formato del ticket y las impresoras.</span></span></p>
+                  <p class="cfg-savebar-state"><i class="ph-bold ph-info"></i><span><b class="cfg-dirty-label">Tienes cambios sin guardar.</b> <span class="cfg-savebar-what">Este botón guarda el formato del ticket, las impresoras y la comanda de las cajas.</span></span></p>
                   <div class="cfg-savebar-actions">
                     <button class="btn btn-ghost cfg-discard" type="button" data-cfg-discard>Descartar</button>
                     <button class="btn btn-primary" type="submit"><i class="ph-bold ph-floppy-disk"></i> Guardar ticket</button>
@@ -5438,6 +5436,45 @@
     </div>
   </div>
 
+  <!-- Entrega de caja: quien abre ve con cuánto cerró el turno anterior y firma lo que recibe -->
+  <div class="modal-bg" id="posHandoverModal" role="dialog" aria-modal="true" aria-labelledby="posHandoverTitle" hidden>
+    <div class="modal pos-handover">
+      <h3 id="posHandoverTitle"><i class="ph-bold ph-hand-coins"></i> Recibe la caja</h3>
+      <div class="pos-handover-total">
+        <small>El último corte cerró con</small>
+        <b id="posHandoverAmount">$0.00</b>
+        <span id="posHandoverMeta"></span>
+      </div>
+      <p class="pos-handover-hint">Cuenta el efectivo antes de aceptar. Tu nombre queda guardado en el corte.</p>
+      <div class="field">
+        <label for="posHandoverName">Tu nombre</label>
+        <input type="text" id="posHandoverName" maxlength="60" autocomplete="off" placeholder="Nombre y apellido de quien recibe" />
+      </div>
+      <div id="posHandoverOtherBox" hidden>
+        <div class="field">
+          <label for="posHandoverOther">¿Cuánto efectivo hay en la caja?</label>
+          <input type="number" id="posHandoverOther" min="0" step="0.01" inputmode="decimal" autocomplete="off" />
+          <div class="pos-handover-gap" id="posHandoverGap" aria-live="polite"></div>
+        </div>
+        <div class="field">
+          <label for="posHandoverReason">¿Por qué no coincide? <small>(opcional)</small></label>
+          <input type="text" id="posHandoverReason" maxlength="240" autocomplete="off" placeholder="Ej. se sacó cambio para el banco" />
+        </div>
+      </div>
+      <div class="pos-handover-error" id="posHandoverError" role="alert"></div>
+      <div class="pos-handover-actions" id="posHandoverMainActions">
+        <button type="button" class="btn btn-primary" id="posHandoverAccept"><i class="ph-bold ph-check-circle"></i> <span id="posHandoverAcceptLabel">Aceptar y abrir</span></button>
+        <button type="button" class="btn btn-ghost" id="posHandoverShowOther">Hay otra cantidad</button>
+      </div>
+      <div class="pos-handover-actions" id="posHandoverOtherActions" hidden>
+        <button type="button" class="btn btn-primary" id="posHandoverOpenOther"><i class="ph-bold ph-play"></i> <span id="posHandoverOpenOtherLabel">Abrir con otra cantidad</span></button>
+        <small>La diferencia queda registrada en Cortes de caja.</small>
+        <button type="button" class="btn btn-ghost" id="posHandoverBack">Regresar</button>
+      </div>
+      <button type="button" class="pos-handover-later" id="posHandoverLater">Ahora no</button>
+    </div>
+  </div>
+
   <!-- ════════ Modal cambio de pago POS ════════ -->
   <div class="modal-bg" id="posPaymentEditModal">
     <div class="modal" style="max-width:560px">
@@ -6395,7 +6432,7 @@
           <h4><i class="ph-bold ph-chat-teardrop-text"></i> Mensajes para el cajero</h4>
           <p class="hint" style="margin:0 0 12px">Mensajes honestos y con datos reales: el cajero sabe qué se mide y cómo va. Se pueden apagar uno por uno.</p>
           <label class="sem-switch"><input type="checkbox" id="semNudgeEnabled" /><span class="sem-switch-ui"></span><span><b>Activar mensajes en la caja</b><small>Interruptor general de todo lo de abajo</small></span></label>
-          <label class="sem-switch"><input type="checkbox" id="semNudgeGreeting" /><span class="sem-switch-ui"></span><span><b>Saludo con nombre y racha</b><small>"Hola, Ana. Llevas 9 cortes seguidos sin faltante"</small></span></label>
+          <label class="sem-switch"><input type="checkbox" id="semNudgeGreeting" /><span class="sem-switch-ui"></span><span><b>Saludo y lectura del turno</b><small>Mensaje a color en apertura, operación y cierre; se actualiza cada 2 horas con su efectivo, cancelaciones, cambios de pago, reimpresiones y cortes</small></span></label>
           <label class="sem-switch"><input type="checkbox" id="semNudgeSaleConfirm" /><span class="sem-switch-ui"></span><span><b>Confirmación en cada cobro</b><small>Venta, hora, cambio en letra grande y el nombre de quien cobra</small></span></label>
           <label class="sem-switch"><input type="checkbox" id="semNudgeMirror" /><span class="sem-switch-ui"></span><span><b>Espejo personal</b><small>Su semana frente al promedio de otras cajas (nunca el dato de una persona)</small></span></label>
           <label class="sem-switch"><input type="checkbox" id="semNudgeTransparency" /><span class="sem-switch-ui"></span><span><b>"Qué se mide en tu caja"</b><small>Transparencia: el cajero ve la lista de lo que se revisa</small></span></label>
@@ -6414,9 +6451,9 @@
   <script src="/static/vendor/qz-tray.js?v=2.3.0"></script>
   <script src="/static/js/whatsapp.js?v=20261009-whatsapp-inbox-app"></script>
   <script src="/static/js/whatsapp-bot.js?v=20261101-activity-inbox-1"></script>
-  <script src="/static/js/app.js?v=20261223-webstore1-dist1-posalert1-websrc1"></script>
+  <script src="/static/js/app.js?v=20261223-webstore1-dist1-posalert1-websrc1-handover1-gastosbusca1-gastosui1"></script>
   <script src="/static/js/web-store-orders.js?v=20261223-1"></script>
-  <script src="/static/js/web-store.js?v=20261223-5"></script>
+  <script src="/static/js/web-store.js?v=20261223-webhook1"></script>
   <script src="/static/js/delivery-distance.js?v=20261223-4"></script>
   <script src="/static/js/insumos.js?v=20261221-dinein"></script>
   <script src="/static/js/recipe-bulk.js?v=20261216-rb-resale2"></script>
@@ -6429,6 +6466,6 @@
   <script src="/static/js/hourly-sales.js?v=20261218-ventas-hora1"></script>
   <script src="/static/js/channel-mix.js?v=20261218-canales1"></script>
   <script src="/static/js/cash-semaphore.js?v=20261217-semaforo1"></script>
-  <script src="/static/js/cashier-nudges.js?v=20261217-semaforo1"></script>
+  <script src="/static/js/cashier-nudges.js?v=20261223-turno1"></script>
 </body>
 </html>

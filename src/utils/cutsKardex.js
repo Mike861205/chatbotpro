@@ -8,8 +8,10 @@
  * ayer, el corte lo avisa. Solo mide y muestra; no bloquea ni oculta nada.
  *
  * Reglas:
- *  - "Anterior" = el turno inmediato previo (por fecha de apertura) de la
- *    misma sucursal; "General" (sin sucursal) es su propia cadena.
+ *  - "Anterior" = el turno previo (por fecha de apertura) de la misma sucursal
+ *    que no sea un turno vacío; "General" (sin sucursal) es su propia cadena.
+ *  - Turno vacío = cerrado, con 0 de fondo y 0 contado, sin ventas ni
+ *    movimientos (una apertura por error): no cambió el cajón, no es referencia.
  *  - Solo cuenta si ese turno ya está cerrado y tiene efectivo contado.
  *  - Brecha = fondo inicial − efectivo contado al cierre anterior.
  *      brecha < 0  → abrió de menos (faltó efectivo respecto al cierre)
@@ -76,18 +78,28 @@ const FOCUS_SQL = {
  * sucursal (LAG en una sola pasada, sin comparar cada fila contra todas) y la
  * brecha exacta en NUMERIC.
  */
-const CUTS_CHAIN_CTE = `WITH chain AS (
-  SELECT s.*,
-         LAG(s.id) OVER w AS prev_id,
-         LAG(s.status) OVER w AS prev_status,
-         LAG(s.closing_amount) OVER w AS prev_closing_amount,
-         LAG(s.closed_at) OVER w AS prev_closed_at,
-         LAG(s.closed_by) OVER w AS prev_closed_by
+/** Condición SQL de «turno vacío» para una fila de pos_sessions. */
+const emptyShiftSql = (alias) => `(${alias}.status = 'closed' AND COALESCE(${alias}.opening_amount, 0) = 0 AND COALESCE(${alias}.closing_amount, 0) = 0
+    AND NOT EXISTS (SELECT 1 FROM {s}.orders o WHERE o.pos_session_id = ${alias}.id OR o.credit_paid_session_id = ${alias}.id)
+    AND NOT EXISTS (SELECT 1 FROM {s}.pos_cash_movements m WHERE m.session_id = ${alias}.id))`;
+
+// Una sola pasada: cada turno cuenta cuántos turnos con actividad hubo antes en su sucursal y se une al último de ellos.
+const CUTS_CHAIN_CTE = `WITH flagged AS (
+  SELECT s.*, COALESCE(s.branch_id, 0) AS chain_key, ${emptyShiftSql('s')} AS is_empty
   FROM {s}.pos_sessions s
-  WINDOW w AS (PARTITION BY COALESCE(s.branch_id, 0) ORDER BY s.opened_at, s.id)
+), numbered AS (
+  SELECT f.*, COUNT(*) FILTER (WHERE NOT f.is_empty)
+           OVER (PARTITION BY f.chain_key ORDER BY f.opened_at, f.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS before_count
+  FROM flagged f
+), chain AS (
+  SELECT c.*, p.id AS prev_id, p.status AS prev_status, p.closing_amount AS prev_closing_amount,
+         p.closed_at AS prev_closed_at, p.closed_by AS prev_closed_by
+  FROM numbered c
+  LEFT JOIN numbered p ON p.chain_key = c.chain_key AND NOT p.is_empty AND p.before_count = c.before_count - 1
 ), cut_base AS (
   SELECT c.id, c.status, c.opening_amount, c.closing_amount, c.expected_amount, c.difference_amount,
          c.branch_id, c.branch_name, c.notes, c.opened_by, c.closed_by, c.opened_at, c.closed_at,
+         h.received_by, h.accepted AS handover_accepted, h.note AS handover_note,
          CASE WHEN k.comparable THEN c.prev_id END AS prev_id,
          CASE WHEN k.comparable THEN c.prev_closing_amount END AS prev_closing_amount,
          CASE WHEN k.comparable THEN c.prev_closed_at END AS prev_closed_at,
@@ -97,6 +109,7 @@ const CUTS_CHAIN_CTE = `WITH chain AS (
   CROSS JOIN LATERAL (
     SELECT (c.prev_status = 'closed' AND c.prev_closing_amount IS NOT NULL) AS comparable
   ) k
+  LEFT JOIN {s}.pos_handovers h ON h.session_id = c.id
 )`;
 
 /** Conteos y montos de todo el conjunto filtrado (no solo la página visible). */
@@ -136,6 +149,7 @@ module.exports = {
   FOCUS_SQL,
   CUTS_CHAIN_CTE,
   CUTS_SUMMARY_SELECT,
+  emptyShiftSql,
   normalizeFocus,
   normalizePeriod,
   classifyOpening,

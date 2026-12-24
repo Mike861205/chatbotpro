@@ -9,7 +9,7 @@
   const ME_TTL_MS = 120 * 1000;
   const DONE_MS = 9000;
 
-  const STATE = { me: null, meAt: 0, loading: null, done: null, doneTimer: 0, lastPublished: '', publishTimer: 0 };
+  const STATE = { me: null, meAt: 0, sessionId: null, loading: null, done: null, doneTimer: 0, lastPublished: '', publishTimer: 0, dayTimer: 0, dayKey: '' };
 
   const METHOD_LABEL = { cash: 'Efectivo', card: 'Tarjeta', transfer: 'Transferencia', platform: 'Plataforma', mixed: 'Pago mixto', credit: 'Crédito' };
   const TIPS = [
@@ -30,11 +30,13 @@
 
   // ───────────────────────── Datos de la caja ─────────────────────────
 
+  const openSessionId = () => (typeof POS_OVERVIEW !== 'undefined' ? POS_OVERVIEW?.activeSession?.id ?? null : null);
+
   async function loadMe(force = false) {
     if (!force && STATE.me && Date.now() - STATE.meAt < ME_TTL_MS) return STATE.me;
     if (STATE.loading) return STATE.loading;
     STATE.loading = api('/api/semaphore/me')
-      .then((data) => { STATE.me = data; STATE.meAt = Date.now(); return data; })
+      .then((data) => { STATE.me = data; STATE.meAt = Date.now(); STATE.sessionId = openSessionId(); return data; })
       .catch(() => STATE.me)
       .finally(() => { STATE.loading = null; });
     return STATE.loading;
@@ -77,14 +79,100 @@
     return chips.join('');
   }
 
+  const greetingWord = () => {
+    const hour = new Date().getHours();
+    return hour < 12 ? 'Buenos días' : hour < 19 ? 'Buenas tardes' : 'Buenas noches';
+  };
+
+  const bindMeasured = () => $id('cnMeasuredToggle')?.addEventListener('click', (event) => {
+    const panel = $id('cnMeasured');
+    panel.hidden = !panel.hidden;
+    event.currentTarget.setAttribute('aria-expanded', String(!panel.hidden));
+  });
+
+  const measuredPanel = (measured) => (measured.length ? `<div class="cn-measured" id="cnMeasured" hidden>
+        <p>Esto es lo que se revisa para proteger tu trabajo y el de todo el equipo:</p>
+        <ul>${measured.map((item) => `<li><i class="ph-bold ${escape(item.icon)}"></i>${escape(item.text)}</li>`).join('')}</ul>
+      </div>` : '');
+
+  // ───────────────────── Lectura del turno (apertura, operación y cierre) ─────────────────────
+
+  const MOOD_ICON = { opening: 'ph-sun-horizon', good: 'ph-thumbs-up', warn: 'ph-eye', closing: 'ph-lock-key', closed: 'ph-check-circle' };
+  const dayStorageKey = () => `cbp_coach_min_${meObj()?.username || 'x'}`;
+
+  function dayTile(tile) {
+    const isCash = tile.id === 'cash';
+    const big = isCash ? money(tile.amount) : String(tile.value ?? '');
+    const note = isCash ? tile.value : tile.difference !== undefined ? money(tile.difference) : '';
+    return `<article class="cn-tile" data-tone="${escape(tile.tone)}" data-tile="${escape(tile.id)}">
+        <header><i class="ph-fill ${escape(tile.icon)}"></i><span>${escape(tile.title)}</span></header>
+        <strong>${escape(big)}</strong>
+        ${note ? `<small>${escape(note)}</small>` : ''}
+        <p>${escape(tile.text)}</p>
+      </article>`;
+  }
+
+  function scheduleDayRefresh(day) {
+    clearTimeout(STATE.dayTimer);
+    if (!day?.refreshInSeconds) return;
+    STATE.dayTimer = setTimeout(() => loadMe(true).then(renderWelcome), day.refreshInSeconds * 1000);
+  }
+
+  function renderDay(host, me) {
+    const day = me.day;
+    // Al cerrarlo queda reducido a una franja; con el siguiente mensaje se vuelve a abrir solo.
+    const minimized = sessionStorage.getItem(dayStorageKey()) === day.key;
+    const isNew = STATE.dayKey !== day.key;
+    STATE.dayKey = day.key;
+    const measured = me.measured || [];
+    const card = document.createElement('div');
+    card.id = 'cnWelcome';
+    card.className = `cn-day${minimized ? ' is-min' : ''}${isNew ? ' is-new' : ''}`;
+    card.dataset.mood = day.mood;
+    card.setAttribute('role', 'region');
+    card.setAttribute('aria-label', 'Mensaje de tu turno');
+    const badge = `<span class="cn-day-badge"><i class="ph-fill ${MOOD_ICON[day.mood] || 'ph-hand-waving'}"></i></span>`;
+    const pending = day.warnings ? `<span class="cn-day-count">${day.warnings === 1 ? '1 punto por cuidar' : `${day.warnings} puntos por cuidar`}</span>` : '';
+    card.innerHTML = minimized
+      ? `<div class="cn-day-head">${badge}
+          <div class="cn-day-title"><p class="cn-day-headline">${escape(day.headline)}</p></div>
+          ${pending}<button type="button" class="cn-day-btn" id="cnDayOpen">Ver mi turno</button>
+        </div>`
+      : `<div class="cn-day-head">${badge}
+          <div class="cn-day-title">
+            <span class="cn-day-phase">${escape(day.phaseLabel)} · actualizado ${hhmm(new Date(STATE.meAt || Date.now()))}</span>
+            <h3>${greetingWord()}, ${escape(firstName(me.name))}</h3>
+            <p class="cn-day-headline">${escape(day.headline)}</p>
+          </div>
+          ${pending}<button type="button" class="cn-day-btn cn-day-x" id="cnDayClose" aria-label="Reducir mensaje"><i class="ph-bold ph-minus"></i></button>
+        </div>
+        <div class="cn-day-tiles">${day.tiles.map(dayTile).join('')}</div>
+        <div class="cn-day-foot">
+          <span><i class="ph-fill ph-shield-check"></i> Cada movimiento queda registrado a tu nombre y se revisa junto con tu corte: es tu respaldo.</span>
+          ${measured.length ? '<button type="button" class="cn-day-btn" id="cnMeasuredToggle" aria-expanded="false">Qué se mide en tu caja</button>' : ''}
+        </div>
+        ${measuredPanel(measured)}`;
+    host.insertBefore(card, host.firstChild);
+    $id('cnDayClose')?.addEventListener('click', () => {
+      sessionStorage.setItem(dayStorageKey(), day.key);
+      renderWelcome();
+    });
+    $id('cnDayOpen')?.addEventListener('click', () => {
+      sessionStorage.removeItem(dayStorageKey());
+      renderWelcome();
+    });
+    bindMeasured();
+  }
+
   function renderWelcome() {
     const host = $id('view-pos');
     const me = STATE.me;
     $id('cnWelcome')?.remove();
     if (!host || !me?.active || !me.nudges?.greeting) return;
+    scheduleDayRefresh(me.day);
+    if (me.day) return renderDay(host, me);
     if (sessionStorage.getItem(welcomeKey())) return;
-    const hour = new Date().getHours();
-    const word = hour < 12 ? 'Buenos días' : hour < 19 ? 'Buenas tardes' : 'Buenas noches';
+    const word = greetingWord();
     const gold = (me.streak?.streak || 0) >= 15;
     const tip = TIPS[dayIndex() % TIPS.length];
     const measured = me.measured || [];
@@ -105,20 +193,13 @@
         <button type="button" class="cn-dismiss" id="cnWelcomeClose" aria-label="Cerrar mensaje"><i class="ph-bold ph-x"></i></button>
         ${measured.length ? '<button type="button" class="cn-link" id="cnMeasuredToggle" aria-expanded="false">Qué se mide en tu caja</button>' : ''}
       </div>
-      ${measured.length ? `<div class="cn-measured" id="cnMeasured" hidden>
-        <p>Esto es lo que se revisa para proteger tu trabajo y el de todo el equipo:</p>
-        <ul>${measured.map((item) => `<li><i class="ph-bold ${escape(item.icon)}"></i>${escape(item.text)}</li>`).join('')}</ul>
-      </div>` : ''}`;
+      ${measuredPanel(measured)}`;
     host.insertBefore(card, host.firstChild);
     $id('cnWelcomeClose').addEventListener('click', () => {
       sessionStorage.setItem(welcomeKey(), '1');
       card.remove();
     });
-    $id('cnMeasuredToggle')?.addEventListener('click', (event) => {
-      const panel = $id('cnMeasured');
-      panel.hidden = !panel.hidden;
-      event.currentTarget.setAttribute('aria-expanded', String(!panel.hidden));
-    });
+    bindMeasured();
   }
 
   // ───────────────────────── Confirmación de cobro ─────────────────────────
@@ -288,7 +369,8 @@
   }
 
   function onPosLoaded() {
-    loadMe().then(() => {
+    // Abrir o cerrar la caja cambia de etapa: ahí no sirve el dato guardado.
+    loadMe(Boolean(STATE.me) && STATE.sessionId !== openSessionId()).then(() => {
       addDisplayButton();
       renderWelcome();
       publish();

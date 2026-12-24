@@ -653,6 +653,8 @@ router.get('/expenses', requireModules('gastos'), async (req, res, next) => {
 
 router.post('/expenses', requireModules('gastos'), async (req, res, next) => {
   try {
+    // Las cajas registran sus gastos como movimiento de caja en el Punto de venta, no desde Gastos.
+    if (req.user.role === 'cashier') return res.status(403).json({ error: 'Registra tus gastos desde el Punto de venta' });
     const branchId = Number(req.body?.branchId || 0) || null;
     if (req.user.role !== 'owner' && (!req.user.branchId || branchId !== Number(req.user.branchId))) {
       return res.status(403).json({ error: 'Solo puedes registrar gastos de tu sucursal' });

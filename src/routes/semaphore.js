@@ -2,6 +2,7 @@ const express = require('express');
 const { requireAuth, requireModules } = require('../middleware/auth');
 const { q, getSetting, setSetting } = require('../db');
 const cs = require('../utils/cashSemaphore');
+const coach = require('../utils/cashierCoach');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -150,6 +151,76 @@ const MEASURED = Object.freeze([
   { icon: 'ph-chart-donut', text: 'Cómo se reparten las ventas por forma de pago' },
 ]);
 
+const COACH_HISTORY_DAYS = 56;
+
+// Lectura del turno: lo de hoy de esta caja y cómo suele ir su sucursal a esta misma hora.
+async function loadDayReading(req, { today, branchId, closed, config }) {
+  const { tdb, timezone: timeZone, user } = req;
+  const session = await tdb.get(
+    `SELECT id, (EXTRACT(EPOCH FROM (now() - opened_at)) / 3600.0)::float AS hours_open, ${localDay('opened_at')} AS day, opened_by
+     FROM {s}.pos_sessions
+     WHERE status = 'open' AND COALESCE(branch_id, 0) = $2 AND ($2::int > 0 OR opened_by = $3)
+     ORDER BY opened_at DESC LIMIT 1`,
+    [timeZone, branchId, user.username]
+  );
+  // Las ventas se ligan a quien abrió la caja: si hay turno abierto, se lee ese.
+  const cashier = session?.opened_by || user.username;
+  // Un turno que cruzó la medianoche sigue contando desde que abrió.
+  const from = session && session.day < today ? session.day : today;
+
+  const [dayRows, removals, history, closedToday] = await Promise.all([
+    fetchDayRows(tdb, { timeZone, from, to: today, tolerance: config.shortageTolerance }),
+    tdb.get(
+      `SELECT COUNT(*)::int AS total
+       FROM {s}.sales_audit_log sal
+       LEFT JOIN {s}.pos_sessions s ON s.id = sal.session_id
+       WHERE sal.event_type IN ('table_round_edited', 'table_round_deleted')
+         AND COALESCE(NULLIF(s.opened_by, ''), sal.actor_username) = $3
+         AND COALESCE(s.branch_id, sal.branch_id, 0) = $4
+         AND sal.created_at >= ${LOWER}`,
+      [timeZone, from, cashier, branchId]
+    ),
+    tdb.all(
+      `SELECT ${localDay(EVENT_TIME)} AS day,
+              EXTRACT(DOW FROM (${EVENT_TIME} AT TIME ZONE $1::text))::int AS weekday,
+              COUNT(*)::int AS tickets,
+              COALESCE(SUM(${methodAmount('cash')}), 0)::float AS cash,
+              COALESCE(SUM(${EFFECTIVE_TOTAL}), 0)::float AS collected
+       FROM {s}.orders o
+       JOIN {s}.pos_sessions s ON s.id = COALESCE(o.credit_paid_session_id, o.pos_session_id)
+       WHERE o.channel = 'pos' AND ${SALE_COUNTS} AND COALESCE(s.branch_id, 0) = $4
+         AND ${EVENT_TIME} >= ${LOWER} AND ${EVENT_TIME} < ${UPPER}
+         AND (${EVENT_TIME} AT TIME ZONE $1::text)::time <= (now() AT TIME ZONE $1::text)::time
+       GROUP BY 1, 2`,
+      [timeZone, cs.addDays(today, -COACH_HISTORY_DAYS), today, branchId]
+    ),
+    tdb.get(
+      `SELECT COUNT(*)::int AS total FROM {s}.pos_sessions
+       WHERE opened_by = $3 AND COALESCE(branch_id, 0) = $4 AND status = 'closed' AND closed_at >= ${LOWER}`,
+      [timeZone, today, user.username, branchId]
+    ),
+  ]);
+
+  const own = cs.emptyAgg();
+  for (const row of dayRows) {
+    if (row.key !== `${branchId}:${cashier}`) continue;
+    for (const field of cs.SUM_FIELDS) own[field] += Number(row[field]) || 0;
+  }
+  const weekday = cs.weekdayOf(today);
+  return coach.buildCoach({
+    session: session ? { id: session.id, hoursOpen: session.hours_open } : null,
+    closedToday: Number(closedToday?.total) > 0,
+    durations: closed.map((row) => row.hours),
+    own: { ...own, collected: own.cash + own.card + own.transfer + own.platform + own.other },
+    corrections: { paymentEdits: own.paymentEdits, reprints: own.reprints, productRemovals: removals?.total },
+    branchToday: history.find((row) => row.day === today),
+    usual: coach.usualAtThisHour(history, today, weekday),
+    streak: cs.streakStats(closed, config.shortageTolerance),
+    tolerance: config.shortageTolerance,
+    variant: weekday,
+  });
+}
+
 router.get('/me', async (req, res, next) => {
   try {
     const config = await loadConfig(req.tdb);
@@ -168,13 +239,22 @@ router.get('/me', async (req, res, next) => {
     const [dayRows, closed] = await Promise.all([
       nudges.mirror ? fetchDayRows(req.tdb, { timeZone, from: period.start, to: period.end, tolerance: config.shortageTolerance }) : [],
       req.tdb.all(
-        `SELECT difference_amount::float AS difference FROM {s}.pos_sessions
+        `SELECT difference_amount::float AS difference,
+                (EXTRACT(EPOCH FROM (closed_at - opened_at)) / 3600.0)::float AS hours
+         FROM {s}.pos_sessions
          WHERE opened_by = $1 AND COALESCE(branch_id, 0) = $2 AND status = 'closed' AND difference_amount IS NOT NULL
          ORDER BY closed_at DESC LIMIT 60`,
         [req.user.username, branchId]
       ),
     ]);
     const cajas = new Map(dayRows.map((row) => [row.key, { branchId: row.branchId }]));
+    // Si la lectura falla, la caja conserva su saludo de siempre.
+    const day = nudges.greeting
+      ? await loadDayReading(req, { today, branchId, closed, config }).catch((error) => {
+        console.warn('[semaforo] No se pudo armar la lectura del turno:', error.message);
+        return null;
+      })
+      : null;
     res.json({
       ...base,
       active: true,
@@ -184,6 +264,7 @@ router.get('/me', async (req, res, next) => {
       streak: cs.streakStats(closed, config.shortageTolerance),
       mirror: nudges.mirror ? cs.buildMirror({ dayRows, key, branchId, cajas, config, period }) : null,
       measured: nudges.transparency ? MEASURED : [],
+      day,
     });
   } catch (error) {
     next(error);

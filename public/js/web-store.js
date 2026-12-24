@@ -34,16 +34,22 @@
       name: 'Mercado Pago', text: 'Tarjetas y saldo de Mercado Pago.', url: 'https://www.mercadopago.com/developers/panel/app',
       steps: ['Entra a Tus integraciones con la cuenta donde quieres recibir el dinero.', 'Crea una aplicación de tipo Checkout Pro (o abre la que ya tengas).', 'En Credenciales de producción copia el Access Token y pégalo aquí.'],
       fields: [['accessToken', 'Access Token', 'APP_USR-…']],
+      hook: {
+        intro: 'No es obligatorio: en cada cobro ya le mandamos esta dirección a Mercado Pago. Dala de alta si quieres un respaldo.',
+        steps: ['Abre tu aplicación en Mercado Pago y entra a <b>Configuración de webhooks</b>, pestaña <b>Producción</b>.', 'Pega la dirección en <b>URL de producción</b>.', 'En <b>Otros eventos</b> marca sólo <b>Pagos (legacy)</b>: es el aviso de los cobros con Checkout Pro. Deja lo demás sin marcar.', 'Guarda. No necesitas copiar la firma secreta.'],
+      },
     },
     stripe: {
       name: 'Stripe', text: 'Crédito y débito. Al cliente le aparece como «Tarjeta en línea».', url: 'https://dashboard.stripe.com/apikeys',
       steps: ['Entra a Desarrolladores, Claves de API.', 'Copia la Clave secreta y pégala aquí.'],
-      fields: [['secretKey', 'Clave secreta', 'sk_live_…']], webhook: 'checkout.session.completed',
+      fields: [['secretKey', 'Clave secreta', 'sk_live_…']],
+      hook: { steps: ['Entra a <b>Desarrolladores</b>, <b>Webhooks</b>, y agrega un destino.', 'Pega la dirección como URL del destino.', 'Elige sólo el evento <b>checkout.session.completed</b> y guarda.'] },
     },
     paypal: {
       name: 'PayPal', text: 'Cuenta de PayPal o tarjeta.', url: 'https://developer.paypal.com/dashboard/applications/live',
       steps: ['Entra a Apps & Credentials con tu cuenta Business, en modo Live.', 'Crea una app y copia su Client ID y su Secret.'],
-      fields: [['clientId', 'Client ID', ''], ['clientSecret', 'Secret', '']], webhook: 'CHECKOUT.ORDER.APPROVED y PAYMENT.CAPTURE.COMPLETED',
+      fields: [['clientId', 'Client ID', ''], ['clientSecret', 'Secret', '']],
+      hook: { steps: ['Abre tu app en PayPal y busca <b>Webhooks</b>, <b>Add Webhook</b>.', 'Pega la dirección como Webhook URL.', 'Marca <b>Checkout order approved</b> y <b>Payment capture completed</b>, y guarda.'] },
     },
   };
   const STATUS = { completed: ['Pagado', 'ok'], pending: ['Esperando pago', 'wait'], creating: ['Sin terminar', 'wait'], rejected: ['No se completó', 'off'], failed: ['No se abrió el pago', 'off'], review: ['Revisar monto', 'bad'] };
@@ -255,7 +261,11 @@
         ${info.fields.map(([key, label, placeholder]) => `<label class="field ws-field"><span>${label}</span><input type="password" name="${key}" autocomplete="new-password" spellcheck="false" placeholder="${placeholder}" required></label>`).join('')}
         ${provider.id === 'paypal' ? '<label class="ws-inline"><input type="checkbox" name="sandbox"> Son llaves de prueba (Sandbox)</label>' : ''}
         <button type="submit" class="btn btn-primary">Probar y conectar</button></form></details>` : '<p class="hint">Sólo el dueño puede conectar cuentas de cobro.</p>';
-    const webhook = connected && info.webhook ? `<details><summary>Aviso automático (opcional)</summary><p class="hint">Confirmamos cada pago aunque no configures esto. Si quieres que sea inmediato incluso cuando el cliente cierra la página, agrega esta dirección como webhook en ${info.name} con el evento ${info.webhook}:</p><div class="ws-link">${esc(`${location.origin}/api/store/${STATE.path.split('/').pop()}/webhook/${provider.id}`)}</div><button type="button" class="btn btn-ghost" data-copy="${esc(`${location.origin}/api/store/${STATE.path.split('/').pop()}/webhook/${provider.id}`)}">Copiar dirección</button></details>` : '';
+    const hookUrl = `${location.origin}/api/store/${STATE.path.split('/').pop()}/webhook/${provider.id}`;
+    const webhook = connected && info.hook ? `<details class="ws-hook" open><summary>Webhook (aviso automático, opcional)</summary>
+        <p class="hint">${info.hook.intro || 'Confirmamos cada pago aunque no configures esto. Con el webhook es inmediato incluso cuando el cliente cierra la página.'}</p>
+        <div class="ws-link">${esc(hookUrl)}</div><button type="button" class="btn btn-ghost" data-copy="${esc(hookUrl)}">Copiar dirección</button>
+        <ol>${info.hook.steps.map((step) => `<li>${step}</li>`).join('')}</ol><p><a href="${info.url}" target="_blank" rel="noopener">Abrir panel de ${info.name}</a></p></details>` : '';
     return `<div class="ws-provider ${connected ? 'on' : ''}"><div class="ws-provider-head"><div><b>${info.name}</b><span>${connected ? `Conectado${provider.account ? `: ${esc(provider.account)}` : ''}, termina en ${esc(provider.ending)}` : info.text}</span></div>${connected && provider.test ? '<span class="ws-pill wait">Modo de prueba</span>' : ''}${connected ? `<label class="switch"><input type="checkbox" data-path="payments.${provider.id}" aria-label="Cobrar con ${info.name}" ${read(`payments.${provider.id}`) ? 'checked' : ''}><span class="track"></span></label>` : ''}</div>${form}${webhook}${connected && STATE.canEditPayments ? `<button type="button" class="ws-text-btn" data-disconnect="${provider.id}">Desconectar</button>` : ''}</div>`;
   }
 

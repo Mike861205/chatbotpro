@@ -69,6 +69,7 @@ function makeEnvironment({ today = '2026-12-20', responder } = {}) {
     EXP_MEASURE: { from: '2026-12-01', period: 'month' }, expMeasureApplyPeriod: () => {}, reloadExpenseMeasure: () => {},
   };
   vm.createContext(context);
+  vm.runInContext(app.slice(app.indexOf('// ── Categoría a color'), app.indexOf('function renderExpenseTable(')), context);
   const start = app.indexOf('// ── Gastos del día');
   const end = app.indexOf('// ── Medición de gastos');
   assert.ok(start >= 0 && end > start, 'no se encontró el bloque de Gastos del día');
@@ -222,10 +223,85 @@ test('los retiros no se mezclan en el total de gastos y un gasto capturado otro 
   const env = makeEnvironment({ responder: () => dataFor(rows) });
   env.context.resetExpenseDay();
   await env.context.loadExpenseDay();
-  assert.equal(env.$('#expDaySummary').textContent, 'Total gastos: $150.00 · 2 gastos · Retiros de caja: $250.00 (1)');
-  assert.match(env.$('#expDayTable').innerHTML, /<td>Retiro<\/td><td>—<\/td>/);
+  const overview = env.$('#expDayOverview').innerHTML;
+  assert.match(overview, /<strong>\$150\.00<\/strong>/);
+  assert.match(overview, /2 gastos · promedio \$75\.00/);
+  assert.match(overview, /Retiros de caja: \$250\.00 \(1\), no suman al gasto/);
+  assert.match(env.$('#expDayTable').innerHTML, /<\/i>Retiro de caja<\/span>/);
   assert.match(env.$('#expDayTable').innerHTML, /<small>capturado el 21\/12<\/small>/);
   assert.doesNotMatch(env.$('#expDayTable').innerHTML, /capturado el 20\/12/);
+});
+
+test('el buscador filtra al teclear, sin acentos, con varias palabras o por monto, y ajusta totales', async () => {
+  const rows = [
+    row(1, { concept: 'adelanto guille · Guillermina', amount: 500 }),
+    row(2, { concept: 'comisión repartidor', category_name: 'COMISION REPARTIDOR', amount: 220 }),
+    row(3, { concept: 'taxi guille', amount: 50 }),
+    row(4, { concept: 'Retiro de caja', movement_kind: 'withdrawal', category_name: null, amount: 1500 }),
+  ];
+  const env = makeEnvironment({ responder: () => dataFor(rows) });
+  env.context.resetExpenseDay();
+  await env.context.loadExpenseDay();
+  const requestsBefore = env.requests.length;
+  const type = (value) => { env.$('#expDaySearch').value = value; env.$('#expDaySearch').fire('input'); };
+
+  type('GUILLE');
+  assert.equal(countRows(env.$('#expDayTable').innerHTML), 2);
+  assert.equal(env.$('#expDaySummary').textContent, '2 de 4 movimientos');
+  assert.match(env.$('#expDayOverview').innerHTML, /<strong>\$550\.00<\/strong>/);
+  type('guille adelanto');
+  assert.equal(countRows(env.$('#expDayTable').innerHTML), 1);
+  type('comision');
+  assert.match(env.$('#expDayTable').innerHTML, /comisión repartidor/);
+  type('1500');
+  assert.match(env.$('#expDayTable').innerHTML, /Retiro de caja/);
+  assert.equal(countRows(env.$('#expDayTable').innerHTML), 1);
+  type('<gas>');
+  assert.match(env.$('#expDayTable').innerHTML, /EMPTY:Sin resultados para “&lt;gas>”/);
+  assert.equal(env.requests.length, requestsBefore, 'buscar no vuelve a consultar');
+
+  // se conserva al cambiar de periodo y se limpia al volver a entrar al módulo
+  type('guille');
+  env.periodButtons[2].fire('click');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(countRows(env.$('#expDayTable').innerHTML), 2);
+  env.context.resetExpenseDay();
+  await env.context.loadExpenseDay();
+  assert.equal(env.$('#expDaySearch').value, '');
+  assert.equal(countRows(env.$('#expDayTable').innerHTML), 4);
+});
+
+test('el resumen reparte por categoría y sucursal, y tocar una barra filtra', async () => {
+  const rows = [
+    row(1, { amount: 600 }),
+    row(2, { amount: 300, category_name: 'COMISION REPARTIDOR', branch_id: 2, branch_name: 'Suc Lomas del Sol' }),
+    row(3, { amount: 100 }),
+  ];
+  const env = makeEnvironment({ responder: () => dataFor(rows) });
+  env.context.resetExpenseDay();
+  await env.context.loadExpenseDay();
+  const overview = () => env.$('#expDayOverview').innerHTML;
+  assert.match(overview(), /exp-bar-name">NOMINA<\/span><span class="exp-bar-amount">\$700\.00/);
+  assert.match(overview(), /exp-bar-share">70%/);
+  assert.match(overview(), /Por sucursal/);
+  const click = (dataset) => env.$('#expDayOverview').fire('click', { target: { closest: () => ({ dataset }) } });
+
+  click({ expDayCategory: '1' });
+  assert.equal(countRows(env.$('#expDayTable').innerHTML), 1);
+  assert.match(overview(), /<strong>\$300\.00<\/strong>/);
+  assert.match(overview(), /NOMINA/, 'las demás categorías siguen a la vista para cambiar');
+  click({ expDayCategory: '1' });
+  assert.equal(countRows(env.$('#expDayTable').innerHTML), 3);
+
+  click({ expDayBranch: '2' });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(parse(env.requests.at(-1)).get('branch'), '2');
+
+  const cashier = makeEnvironment({ responder: () => dataFor(rows, { branchRestricted: true, branch: '1' }) });
+  cashier.context.resetExpenseDay();
+  await cashier.context.loadExpenseDay();
+  assert.doesNotMatch(cashier.$('#expDayOverview').innerHTML, /Por sucursal/);
+  assert.doesNotMatch(cashier.$('#expDayTable').innerHTML, /<th>Sucursal<\/th>/);
 });
 
 test('sin movimientos muestra un mensaje claro y una respuesta tardía no pisa a la más reciente', async () => {

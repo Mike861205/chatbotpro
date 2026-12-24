@@ -4629,7 +4629,7 @@ async function loadCostingExpenses() {
   filterCategory.value = COSTING_EXPENSE_CATEGORY;
   $('#costingExpenseTotal').textContent = `Total: ${fmtMoney(data.total)}`;
   renderExpenseCards(data);
-  $('#expenseCategorySummary').innerHTML = (data.categoryTotals || []).map((row) => `<div class="expense-summary-card"><i class="ph-bold ph-tag"></i><span>${esc(row.name)}</span><strong>${fmtMoney(row.total)}</strong><small>${row.count} movimiento${row.count === 1 ? '' : 's'}</small></div>`).join('');
+  $('#expenseCategorySummary').innerHTML = (data.categoryTotals || []).map((row) => `<div class="expense-summary-card exp-k-${expenseCategoryKind(row.name).tone}"><i class="ph-bold ${expenseCategoryKind(row.name).icon}"></i><span>${esc(row.name)}</span><strong>${fmtMoney(row.total)}</strong><small>${row.count} movimiento${row.count === 1 ? '' : 's'}</small></div>`).join('');
   renderDeletedExpenses(data.deletedExpenses || []);
   $('#costingDeletedExpenseTotal').textContent = `${data.deletedCount || 0} reversos · ${fmtMoney(data.deletedTotal || 0)}`;
   $('#costingExpensePdf').disabled = !data.expenses.length && !data.deletedExpenses?.length;
@@ -4646,6 +4646,31 @@ function renderExpensePageControls(total, page, infoId, prevId, nextId) {
   $(nextId).disabled = page >= pages;
 }
 
+// ── Categoría a color: cada familia de gasto tiene su ícono y tono ──
+const EXPENSE_KINDS = [
+  [/retiro/, 'ph-money', 'slate'],
+  [/nomina|sueldo|salario|adelanto/, 'ph-users-three', 'blue'],
+  [/repart|comision|domicilio|envio/, 'ph-moped', 'teal'],
+  [/gasolina|combustible|transporte|taxi/, 'ph-gas-pump', 'orange'],
+  [/\bgas\b|\bluz\b|\bagua\b|energia|internet|telefono|servicio/, 'ph-lightning', 'amber'],
+  [/renta|alquiler/, 'ph-house-line', 'violet'],
+  [/insumo|compra|verdura|proveedor|materia|abarrote/, 'ph-shopping-cart-simple', 'green'],
+  [/manten|repara|limpieza/, 'ph-wrench', 'pink'],
+];
+
+function expenseCategoryKind(name) {
+  const text = String(name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const found = EXPENSE_KINDS.find(([pattern]) => pattern.test(text));
+  return found ? { icon: found[1], tone: found[2] } : { icon: 'ph-receipt', tone: 'slate' };
+}
+
+function expenseCategoryTag(row) {
+  const withdrawal = row.movement_kind === 'withdrawal';
+  const name = withdrawal ? 'Retiro de caja' : row.category_name || 'Sin categoría (histórico)';
+  const kind = withdrawal ? { icon: 'ph-money', tone: 'slate' } : expenseCategoryKind(name);
+  return `<span class="exp-cat exp-k-${kind.tone}"><i class="ph-bold ${kind.icon}" aria-hidden="true"></i>${esc(name)}</span>`;
+}
+
 function renderExpenseTable(expenses) {
   const rows = Array.isArray(expenses) ? expenses : [];
   COSTING_EXPENSE_PAGE = Math.min(COSTING_EXPENSE_PAGE, Math.max(1, Math.ceil(rows.length / COSTING_EXPENSE_PAGE_SIZE)));
@@ -4657,9 +4682,10 @@ function renderExpenseTable(expenses) {
     return;
   }
   const pageRows = rows.slice((COSTING_EXPENSE_PAGE - 1) * COSTING_EXPENSE_PAGE_SIZE, COSTING_EXPENSE_PAGE * COSTING_EXPENSE_PAGE_SIZE);
-  host.innerHTML = `<table><thead><tr><th>Fecha</th><th>Sucursal</th><th>Tipo</th><th>Categoría</th><th>Concepto</th><th>Origen</th><th>Monto</th><th>Usuario</th><th>Acciones</th></tr></thead><tbody>${pageRows.map((expense) => `<tr>
-    <td>${esc(String(expense.expense_date || '').slice(0, 10))}</td><td>${esc(expense.branch_name)}</td><td>${expense.movement_kind === 'withdrawal' ? 'Retiro' : 'Gasto'}</td><td>${esc(expense.movement_kind === 'withdrawal' ? '—' : expense.category_name || 'Sin categoría (histórico)')}</td><td><b>${esc(expense.concept)}</b>${expense.notes ? `<small class="costing-expense-note">${esc(expense.notes)}</small>` : ''}</td>
-    <td><span class="costing-source ${expense.source}">${expense.source === 'pos' ? 'Punto de venta' : 'Manual'}</span></td><td><b>${fmtMoney(expense.amount)}</b></td><td>${esc(expense.created_by || '—')}</td>
+  host.innerHTML = `<table class="exp-report-table"><thead><tr><th>Fecha</th><th>Concepto</th><th>Categoría</th><th>Sucursal</th><th>Registró</th><th class="exp-amount">Monto</th><th>Acciones</th></tr></thead><tbody>${pageRows.map((expense) => `<tr>
+    <td>${esc(String(expense.expense_date || '').slice(0, 10))}</td><td><b>${esc(expense.concept)}</b>${expense.notes ? `<small class="costing-expense-note">${esc(expense.notes)}</small>` : ''}</td>
+    <td>${expenseCategoryTag(expense)}</td><td>${esc(expense.branch_name)}</td>
+    <td><span class="exp-who">${esc(expense.created_by || '—')}<small>${expense.source === 'pos' ? 'Punto de venta' : 'Manual'}</small></span></td><td class="exp-amount"><b>${fmtMoney(expense.amount)}</b></td>
     <td>${ME?.role === 'owner' || isCashierUser() ? `<button type="button" class="btn btn-ghost btn-sm costing-delete-expense" data-expense-id="${expense.id}" title="Borrar operación" aria-label="Borrar operación ${esc(expense.concept)}"><i class="ph-bold ph-trash"></i> Borrar</button>` : ''}</td></tr>`).join('')}</tbody></table>`;
   host.querySelectorAll('.costing-delete-expense').forEach((button) => button.addEventListener('click', () => {
     const expense = rows.find((row) => Number(row.id) === Number(button.dataset.expenseId));
@@ -4967,7 +4993,7 @@ $('#costingExpenseAllDates')?.addEventListener('click', () => {
 $('#costingExpensePdf')?.addEventListener('click', exportExpensesPdf);
 $('#costingExpenseExcel')?.addEventListener('click', exportExpensesExcel);
 // ── Gastos del día: lo de hoy siempre a la vista; periodo y sucursal a elegir, hora de captura y paginación ──
-const EXP_DAY = { period: 'day', from: '', to: '', branch: 'all', pageSize: 10, page: 1, data: null, request: 0 };
+const EXP_DAY = { period: 'day', from: '', to: '', branch: 'all', search: '', category: '', categoryNames: [], pageSize: 10, page: 1, data: null, request: 0 };
 const EXP_DAY_PAGE_SIZES = [10, 25, 50];
 
 function expDayFmtDate(iso) {
@@ -5008,7 +5034,16 @@ function expDayStamp(row) {
 }
 
 function resetExpenseDay() {
-  Object.assign(EXP_DAY, { period: 'day', from: '', to: '', branch: 'all', page: 1, data: null });
+  Object.assign(EXP_DAY, { period: 'day', from: '', to: '', branch: 'all', search: '', category: '', categoryNames: [], page: 1, data: null });
+}
+
+// Buscador: sin acentos ni mayúsculas; con varias palabras deben aparecer todas.
+const expDayPlain = (value) => String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+function expDayMatches(row, terms) {
+  const amount = Number(row.amount || 0);
+  const text = expDayPlain([row.concept, row.notes, row.movement_kind === 'withdrawal' ? 'Retiro' : row.category_name, row.branch_name, row.created_by, amount.toFixed(2), fmtMoney(amount)].join(' '));
+  return terms.every((term) => text.includes(term));
 }
 
 function syncExpenseDayControls() {
@@ -5017,6 +5052,7 @@ function syncExpenseDayControls() {
   for (const selector of ['#expDayFromField', '#expDayToField']) { const field = $(selector); if (field) field.hidden = !custom; }
   if (custom) { $('#expDayFrom').value = EXP_DAY.from; $('#expDayTo').value = EXP_DAY.to; }
   $('#expDayPageSize').value = String(EXP_DAY.pageSize);
+  $('#expDaySearch').value = EXP_DAY.search;
 }
 
 function populateExpenseDayBranches(data) {
@@ -5040,39 +5076,103 @@ function renderExpenseDayPager(total) {
   $('#expDayNext').disabled = EXP_DAY.page >= pages;
 }
 
+const expDaySum = (list) => list.reduce((total, row) => total + Number(row.amount || 0), 0);
+const expDayCategoryName = (row) => row.category_name || 'Sin categoría (histórico)';
+
+// Suma por nombre o sucursal, de mayor a menor.
+function expDayGroups(list, keyOf) {
+  const groups = new Map();
+  for (const row of list) {
+    const name = keyOf(row);
+    const group = groups.get(name) || { name, total: 0, branchId: row.branch_id };
+    group.total += Number(row.amount || 0);
+    groups.set(name, group);
+  }
+  return [...groups.values()].sort((a, b) => b.total - a.total);
+}
+
+// Barra de un grupo: el largo compara contra el mayor y el porcentaje contra el total.
+function expDayBar(group, max, total, { attr, selected, icon, tone }) {
+  const share = total ? Math.round((group.total / total) * 100) : 0;
+  return `<button type="button" class="exp-bar${selected ? ' on' : ''}" aria-pressed="${selected}" ${attr}>
+    <span class="exp-bar-ic exp-k-${tone}"><i class="ph-bold ${icon}" aria-hidden="true"></i></span>
+    <span class="exp-bar-name">${esc(group.name)}</span><span class="exp-bar-amount">${fmtMoney(group.total)}</span>
+    <span class="exp-bar-track"><i style="width:${max ? Math.max(2, Math.round((group.total / max) * 100)) : 0}%"></i></span><span class="exp-bar-share">${share}%</span></button>`;
+}
+
+function expDayOverviewHTML(data, rows, categories, searched) {
+  if (!searched.length) return '';
+  const spent = rows.filter((row) => row.movement_kind !== 'withdrawal');
+  const withdrawn = rows.filter((row) => row.movement_kind === 'withdrawal');
+  const total = expDaySum(spent);
+  const largest = spent.reduce((top, row) => (!top || Number(row.amount) > Number(top.amount) ? row : top), null);
+  const when = { day: 'hoy', week: 'esta semana', month: 'este mes' }[EXP_DAY.period] || 'en el periodo';
+  const hero = `<article class="exp-total">
+    <h4>Gastado ${when}</h4><strong>${fmtMoney(total)}</strong>
+    <p>${spent.length} gasto${spent.length === 1 ? '' : 's'}${spent.length > 1 ? ` · promedio ${fmtMoney(total / spent.length)}` : ''}</p>
+    ${largest ? `<dl><dt>El más alto</dt><dd><span>${esc(largest.concept)}</span><b>${fmtMoney(largest.amount)}</b></dd></dl>` : ''}
+    ${withdrawn.length ? `<p class="exp-total-withdrawals">Retiros de caja: ${fmtMoney(expDaySum(withdrawn))} (${withdrawn.length}), no suman al gasto</p>` : ''}</article>`;
+
+  EXP_DAY.categoryNames = categories.map((group) => group.name);
+  const categoryTotal = categories.reduce((sum, group) => sum + group.total, 0);
+  const shown = categories.length > 6 ? categories.slice(0, 5) : categories;
+  const rest = categories.slice(shown.length);
+  const categoryPanel = categories.length ? `<article class="exp-panel"><h4>En qué se fue <small>${EXP_DAY.category ? 'Toca de nuevo para ver todo' : 'Toca una categoría para filtrar'}</small></h4>
+    ${shown.map((group, index) => expDayBar(group, categories[0].total, categoryTotal, { attr: `data-exp-day-category="${index}"`, selected: group.name === EXP_DAY.category, ...expenseCategoryKind(group.name) })).join('')}
+    ${rest.length ? `<p class="exp-panel-rest">Otras ${rest.length} categorías: ${fmtMoney(rest.reduce((sum, group) => sum + group.total, 0))}</p>` : ''}</article>` : '';
+
+  // Quien sólo ve su sucursal no necesita compararla con las demás.
+  const branches = data.branchRestricted ? [] : expDayGroups(spent, (row) => row.branch_name || 'Sin sucursal');
+  const branchPanel = branches.length ? `<article class="exp-panel"><h4>Por sucursal <small>${EXP_DAY.branch === 'all' ? 'Toca una para verla sola' : 'Toca de nuevo para ver todas'}</small></h4>
+    ${branches.map((group) => { const id = String(group.branchId || 'general'); return expDayBar(group, branches[0].total, total, { attr: `data-exp-day-branch="${id}"`, selected: EXP_DAY.branch === id, icon: 'ph-storefront', tone: 'slate' }); }).join('')}</article>` : '';
+  return hero + categoryPanel + branchPanel;
+}
+
 function renderExpenseDay() {
   const data = EXP_DAY.data;
   const host = $('#expDayTable');
+  const overview = $('#expDayOverview');
   const range = data?.range || expDayRange();
   $('#expDayTitle').innerHTML = `<i class="ph-bold ph-calendar-check"></i> ${esc(range.from && range.to ? expDayTitle(range) : 'Gastos del día')}`;
   if (!data) {
     $('#expDaySummary').textContent = 'Selecciona un rango válido';
     host.innerHTML = '';
+    overview.innerHTML = '';
     renderExpenseDayPager(0);
     return;
   }
-  const rows = Array.isArray(data.expenses) ? data.expenses : [];
-  const sum = (list) => list.reduce((total, row) => total + Number(row.amount || 0), 0);
-  const spent = rows.filter((row) => row.movement_kind !== 'withdrawal');
-  const withdrawn = rows.filter((row) => row.movement_kind === 'withdrawal');
-  $('#expDaySummary').textContent = `Total gastos: ${fmtMoney(sum(spent))} · ${spent.length} gasto${spent.length === 1 ? '' : 's'}`
-    + (withdrawn.length ? ` · Retiros de caja: ${fmtMoney(sum(withdrawn))} (${withdrawn.length})` : '');
+  const all = Array.isArray(data.expenses) ? data.expenses : [];
+  const terms = expDayPlain(EXP_DAY.search).split(/\s+/).filter(Boolean);
+  const searched = terms.length ? all.filter((row) => expDayMatches(row, terms)) : all;
+  const categories = expDayGroups(searched.filter((row) => row.movement_kind !== 'withdrawal'), expDayCategoryName);
+  if (EXP_DAY.category && !categories.some((group) => group.name === EXP_DAY.category)) EXP_DAY.category = '';
+  const rows = EXP_DAY.category ? searched.filter((row) => row.movement_kind !== 'withdrawal' && expDayCategoryName(row) === EXP_DAY.category) : searched;
+  overview.innerHTML = expDayOverviewHTML(data, rows, categories, searched);
+  $('#expDaySummary').textContent = terms.length || EXP_DAY.category
+    ? `${rows.length} de ${all.length} movimientos`
+    : `${all.length} movimiento${all.length === 1 ? '' : 's'}`;
   renderExpenseDayPager(rows.length);
+  if (!rows.length && terms.length && all.length) {
+    host.innerHTML = emptyHTML('ph-magnifying-glass', `Sin resultados para “${esc(EXP_DAY.search.trim())}”`, 'Prueba con otra palabra o busca en un periodo más amplio.');
+    return;
+  }
   if (!rows.length) {
     host.innerHTML = emptyHTML('ph-receipt', 'Sin gastos ni retiros en este filtro', EXP_DAY.period === 'day' ? 'Cuando alguna sucursal registre un gasto hoy aparecerá aquí con su hora.' : 'Prueba otro periodo o sucursal.');
     return;
   }
   const manyDays = range.from !== range.to;
+  const showBranch = !data.branchRestricted;
   const pageRows = rows.slice((EXP_DAY.page - 1) * EXP_DAY.pageSize, EXP_DAY.page * EXP_DAY.pageSize);
-  host.innerHTML = `<table class="exp-day-table"><thead><tr><th>Hora</th><th>Sucursal</th><th>Tipo</th><th>Categoría</th><th>Concepto</th><th>Origen</th><th>Monto</th><th>Usuario</th></tr></thead><tbody>${pageRows.map((row) => {
+  host.innerHTML = `<table class="exp-day-table"><thead><tr><th>Hora</th><th>Concepto</th><th>Categoría</th>${showBranch ? '<th>Sucursal</th>' : ''}<th>Registró</th><th class="exp-amount">Monto</th></tr></thead><tbody>${pageRows.map((row) => {
     const stamp = expDayStamp(row);
     const businessDate = expDayFmtDate(row.expense_date);
     const lateEntry = stamp.date && businessDate && stamp.date !== businessDate;
     return `<tr>
     <td class="exp-day-time"><b>${esc(stamp.time || '—')}</b>${manyDays && businessDate ? `<small>${esc(businessDate)}</small>` : ''}${lateEntry ? `<small>capturado el ${esc(stamp.date.slice(0, 5))}</small>` : ''}</td>
-    <td>${esc(row.branch_name)}</td><td>${row.movement_kind === 'withdrawal' ? 'Retiro' : 'Gasto'}</td><td>${esc(row.movement_kind === 'withdrawal' ? '—' : row.category_name || 'Sin categoría (histórico)')}</td>
     <td><b>${esc(row.concept)}</b>${row.notes ? `<small class="costing-expense-note">${esc(row.notes)}</small>` : ''}</td>
-    <td><span class="costing-source ${esc(row.source)}">${row.source === 'pos' ? 'Punto de venta' : 'Manual'}</span></td><td><b>${fmtMoney(row.amount)}</b></td><td>${esc(row.created_by || '—')}</td></tr>`;
+    <td class="exp-c-cat">${expenseCategoryTag(row)}</td>${showBranch ? `<td class="exp-c-branch">${esc(row.branch_name)}</td>` : ''}
+    <td class="exp-c-who"><span class="exp-who">${esc(row.created_by || '—')}<small>${row.source === 'pos' ? 'Punto de venta' : 'Manual'}</small></span></td>
+    <td class="exp-amount"><b>${fmtMoney(row.amount)}</b></td></tr>`;
   }).join('')}</tbody></table>`;
 }
 
@@ -5121,6 +5221,22 @@ function bindExpenseDay() {
   $('#expDayFrom')?.addEventListener('change', customChanged);
   $('#expDayTo')?.addEventListener('change', customChanged);
   $('#expDayBranch')?.addEventListener('change', (event) => { EXP_DAY.branch = event.target.value || 'all'; EXP_DAY.page = 1; reload(); });
+  // Filtra lo ya cargado: responde al teclear, sin volver a consultar.
+  $('#expDaySearch')?.addEventListener('input', (event) => { EXP_DAY.search = event.target.value; EXP_DAY.page = 1; renderExpenseDay(); });
+  $('#expDayOverview')?.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-exp-day-category], [data-exp-day-branch]');
+    if (!button) return;
+    EXP_DAY.page = 1;
+    const { expDayCategory, expDayBranch } = button.dataset;
+    if (expDayCategory !== undefined) {
+      const name = EXP_DAY.categoryNames[Number(expDayCategory)] || '';
+      EXP_DAY.category = EXP_DAY.category === name ? '' : name;
+      renderExpenseDay();
+    } else {
+      EXP_DAY.branch = EXP_DAY.branch === expDayBranch ? 'all' : expDayBranch;
+      reload();
+    }
+  });
   $('#expDayPageSize')?.addEventListener('change', (event) => {
     const size = Number(event.target.value);
     EXP_DAY.pageSize = EXP_DAY_PAGE_SIZES.includes(size) ? size : 10;
@@ -5144,8 +5260,18 @@ function setExpenseTab(tab) {
   }
 }
 
+// Las cajas capturan sus gastos sólo en el Punto de venta: en este módulo consultan, no registran.
+function syncExpenseRoleTabs() {
+  const cashier = isCashierUser();
+  document.querySelector('[data-expense-tab="register"]').hidden = cashier;
+  $('#expensesIntro').textContent = cashier
+    ? 'Consulta los gastos de tu sucursal. Para registrar uno nuevo, hazlo desde el Punto de venta.'
+    : 'Registra y consulta los gastos manuales y los capturados desde el punto de venta. Se reflejan en la utilidad del reporte de Ventas.';
+}
+
 // Al entrar al módulo siempre se ve lo de hoy, de todas las sucursales.
 async function loadExpensesView() {
+  syncExpenseRoleTabs();
   resetExpenseDay();
   setExpenseTab('today');
   await loadCostingExpenses();
@@ -6752,8 +6878,14 @@ async function openOrderComandaPrintWindow(order, reservedWindow = null) {
 }
 
 
+// El tenant puede quitar la comanda de Pedidos a las cajas; si no la ha tocado, sigue visible.
+function ordersComandaEnabled() {
+  return !(isCashierUser() && SETTINGS?.pos_cashier_comanda_button === '0');
+}
+
 function ordersTableHTML(orders, editable = true) {
-  const actionHead = editable ? '<th>Comanda</th>' : '';
+  const showComanda = editable && ordersComandaEnabled();
+  const actionHead = showComanda ? '<th>Comanda</th>' : '';
   const rows = orders
     .map((o) => {
       const items = o.items.map((it) => `${it.qty}× ${it.name}`).join(', ');
@@ -6795,7 +6927,7 @@ function ordersTableHTML(orders, editable = true) {
           ? `<div style="font-size:12px;color:#b42318;margin-top:4px"><i class="ph-bold ph-note-pencil"></i> Motivo: ${esc(o.cancel_note)}</div>`
           : '';
       const paymentText = `<span class="badge b-confirmado"><span style="display:none"></span>${esc(orderPaymentLabel(o.payment_method, o.payment_breakdown))}</span>`;
-      const comandaBtn = editable
+      const comandaBtn = showComanda
         ? `<button type="button" class="btn btn-ghost btn-sm order-print-comanda" data-order-print="${o.id}" title="Imprimir comanda"><i class="ph-bold ph-printer"></i> Comanda</button>`
         : '';
       return `<tr>
@@ -6808,7 +6940,7 @@ function ordersTableHTML(orders, editable = true) {
         <td>${paymentText}</td>
         <td>${statusCell}</td>
         <td style="white-space:nowrap;color:var(--ink-3);font-size:12.5px">${o.scheduled_for_label ? `<b style="color:var(--primary)"><i class="ph-bold ph-calendar-check"></i> Programado</b><br>${esc(o.scheduled_for_label)}<br><small>Capturado: ${esc(o.created_at)}</small>` : esc(o.created_at)}</td>
-        ${editable ? `<td style="white-space:nowrap">${comandaBtn}</td>` : ''}
+        ${showComanda ? `<td style="white-space:nowrap">${comandaBtn}</td>` : ''}
       </tr>`;
     })
     .join('');
@@ -8751,6 +8883,7 @@ function exportPosClosePdf(closeResult) {
     startY: 40,
     head: [['Concepto', 'Valor']],
     body: [
+      ...(session.received_by ? [['Recibió la caja', `${session.received_by} (${session.handover_accepted ? 'aceptó el cierre anterior' : 'declaró otra cantidad'})`]] : []),
       ['Fondo inicial', fmtMoney(session.opening_amount || 0)],
       ['Ventas del turno', fmtMoney(totals.totalSales || 0)],
       ...(Number(productTax.lines || 0) > 0 ? [
@@ -8881,6 +9014,7 @@ function printPosCloseReport(closeResult) {
   <p>Sucursal: ${esc(session.branch_name || 'General')}</p>
   <p>Apertura: ${esc(session.opened_at || '—')} · Cierre: ${esc(session.closed_at || 'Pendiente')}</p>
   <p>Abrió: ${esc(session.opened_by || '—')} · Cerró: ${closedBy}</p>
+  ${session.received_by ? `<p>Recibió la caja: ${esc(session.received_by)} (${session.handover_accepted ? 'aceptó el cierre anterior' : 'declaró otra cantidad'})</p>` : ''}
   <table>
     <tr><th>Concepto</th><th>Valor</th></tr>
     <tr><td>Fondo inicial</td><td>${esc(fmtMoney(session.opening_amount || 0))}</td></tr>
@@ -9843,6 +9977,7 @@ $('#posPaymentReportRefresh')?.addEventListener('click', () => openPosPaymentRep
 function renderPosSession() {
   const el = $('#posSessionCard');
   const session = POS_OVERVIEW?.activeSession;
+  if (session) closeModal('posHandoverModal'); // la caja ya se abrió (p. ej. desde otra pestaña)
   if (!session) {
     const branches = Array.isArray(POS_OVERVIEW?.branches) ? POS_OVERVIEW.branches : [];
     const openSessions = Array.isArray(POS_OVERVIEW?.openSessions) ? POS_OVERVIEW.openSessions : [];
@@ -9905,8 +10040,9 @@ function renderPosSession() {
       <p class="hint" style="margin:-8px 0 18px">Abre una caja para empezar a registrar ventas, ingresos, retiros y gastos del turno.</p>
       <form id="posOpenForm">
         ${branchField}
+        <div class="pos-handover-strip" id="posHandoverStrip" hidden></div>
         <div class="row-2">
-          <div class="field">
+          <div class="field" id="posOpeningAmountField">
             <label><i class="ph-bold ph-wallet"></i> Fondo inicial</label>
             <input type="number" id="posOpeningAmount" min="0" step="0.01" value="0" />
           </div>
@@ -9915,7 +10051,7 @@ function renderPosSession() {
             <input type="text" id="posOpeningNote" placeholder="Caja turno mañana" />
           </div>
         </div>
-        <button class="btn btn-primary" type="submit"><i class="ph-bold ph-play"></i> Abrir caja</button>
+        <button class="btn btn-primary" type="submit" id="posOpenSubmit"><i class="ph-bold ph-play"></i> Abrir caja</button>
       </form>`;
     el.querySelectorAll('[data-manage-pos-branch]').forEach((button) => button.addEventListener('click', async () => {
       setManagedPosBranchId(Number(button.dataset.managePosBranch));
@@ -9924,26 +10060,21 @@ function renderPosSession() {
     }));
     $('#posOpenForm')?.addEventListener('submit', async (e) => {
       e.preventDefault();
+      // Si hubo un cierre antes, se abre desde la ventana «Recibe la caja».
+      if (posHandoverBranchReady() && POS_HANDOVER?.branchId !== posHandoverBranchId()) await refreshPosHandover({ prompt: false });
+      if (POS_HANDOVER) { openPosHandoverModal(); return; }
       // Un doble clic en "Abrir caja" no debe intentar abrirla dos veces.
       await runPosActionOnce('pos-open-session', [e.submitter, e.currentTarget.querySelector('[type="submit"]')], async () => {
         try {
-          setManagedPosBranchId(null);
-          await api('/api/pos/session/open', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              branchId: Number($('#posBranchSelect')?.value || 0) || null,
-              openingAmount: Number($('#posOpeningAmount').value || 0),
-              notes: $('#posOpeningNote').value,
-            }),
-          });
-          toast('Caja abierta correctamente');
-          await loadPos();
+          await submitPosSessionOpen({ openingAmount: Number($('#posOpeningAmount').value || 0) });
         } catch (err) {
+          if (err.data?.error && /recibir la caja/.test(err.data.error)) { await refreshPosHandover(); return; }
           toast(err.message, true);
         }
       });
     });
+    $('#posBranchSelect')?.addEventListener('change', () => refreshPosHandover());
+    refreshPosHandover();
     return;
   }
   const openSessions = Array.isArray(POS_OVERVIEW?.openSessions) ? POS_OVERVIEW.openSessions : [];
@@ -9983,6 +10114,176 @@ function renderPosSession() {
     toast('Caja seleccionada para administración');
   });
 }
+
+/* ── Entrega de caja: quien abre ve con cuánto cerró el turno anterior y firma lo que recibe ── */
+let POS_HANDOVER = null;          // { branchId, sessionId, amount, closedBy, closedAt, branchName }
+let POS_HANDOVER_PROMPTED = '';   // la ventana salta sola una vez por cierre; después, con el botón
+let POS_HANDOVER_JUST_CLOSED = 0; // turno cerrado en esta pestaña: la ventana no le salta a quien acaba de cerrar
+
+function posHandoverBranchId() {
+  return Number($('#posBranchSelect')?.value || 0);
+}
+
+// Con sucursales, hasta que no se elige una no hay cierre que consultar.
+function posHandoverBranchReady() {
+  return posHandoverBranchId() > 0 || !(POS_OVERVIEW?.branches || []).length;
+}
+
+async function refreshPosHandover({ prompt = true } = {}) {
+  const form = $('#posOpenForm');
+  if (!form) return;
+  const branchId = posHandoverBranchId();
+  POS_HANDOVER = null;
+  paintPosHandover();
+  if (!posHandoverBranchReady()) return;
+  let reference = null;
+  try {
+    ({ reference } = await api(`/api/pos/session/handover?branchId=${branchId}`));
+  } catch (err) {
+    toast(err.message, true);
+    return;
+  }
+  // Mientras llegaba la respuesta pudo cambiar la sucursal o redibujarse la pantalla.
+  if (!form.isConnected || branchId !== posHandoverBranchId()) return;
+  POS_HANDOVER = reference ? { ...reference, branchId } : null;
+  paintPosHandover();
+  const modal = $('#posHandoverModal');
+  if (modal?.classList.contains('show')) {
+    // Ventana abierta mientras cambió el cierre: nunca se acepta una cantidad distinta a la que se ve.
+    if (!POS_HANDOVER) closeModal('posHandoverModal');
+    else if (modal.dataset.sessionId !== String(POS_HANDOVER.sessionId)) openPosHandoverModal();
+    return;
+  }
+  const key = POS_HANDOVER ? `${branchId}:${POS_HANDOVER.sessionId}` : '';
+  if (key && POS_HANDOVER.sessionId === POS_HANDOVER_JUST_CLOSED) POS_HANDOVER_PROMPTED = key;
+  if (prompt && key && key !== POS_HANDOVER_PROMPTED && CURRENT_VIEW === 'pos' && !document.querySelector('.modal-bg.show')) {
+    POS_HANDOVER_PROMPTED = key;
+    openPosHandoverModal();
+  }
+}
+
+// Con un cierre anterior ya no se teclea el fondo en el formulario: se recibe desde la ventana.
+function paintPosHandover() {
+  const strip = $('#posHandoverStrip');
+  if (!strip) return;
+  const amountField = $('#posOpeningAmountField');
+  const submit = $('#posOpenSubmit');
+  strip.hidden = !POS_HANDOVER;
+  if (amountField) amountField.hidden = Boolean(POS_HANDOVER);
+  if (submit) {
+    submit.innerHTML = POS_HANDOVER
+      ? '<i class="ph-bold ph-hand-coins"></i> Recibir caja y abrir'
+      : '<i class="ph-bold ph-play"></i> Abrir caja';
+  }
+  strip.innerHTML = POS_HANDOVER
+    ? `<i class="ph-fill ph-vault"></i>
+       <div><small>El último corte cerró con</small><b>${fmtMoney(POS_HANDOVER.amount)}</b>
+       <span>Corte #${esc(String(POS_HANDOVER.sessionId))} · cerró ${esc(POS_HANDOVER.closedBy || '—')} · ${esc(POS_HANDOVER.closedAt)}</span></div>`
+    : '';
+}
+
+function openPosHandoverModal() {
+  if (!POS_HANDOVER) return;
+  $('#posHandoverModal').dataset.sessionId = String(POS_HANDOVER.sessionId);
+  $('#posHandoverAmount').textContent = fmtMoney(POS_HANDOVER.amount);
+  $('#posHandoverMeta').textContent = [`Corte #${POS_HANDOVER.sessionId}`, POS_HANDOVER.branchName, `cerró ${POS_HANDOVER.closedBy || '—'}`, POS_HANDOVER.closedAt]
+    .filter(Boolean).join(' · ');
+  $('#posHandoverAcceptLabel').textContent = `Sí hay ${fmtMoney(POS_HANDOVER.amount)} · Aceptar y abrir`;
+  $('#posHandoverName').value = '';
+  $('#posHandoverOther').value = '';
+  $('#posHandoverReason').value = '';
+  $('#posHandoverError').textContent = '';
+  showPosHandoverOther(false);
+  openModal('posHandoverModal');
+  $('#posHandoverName').focus();
+}
+
+function showPosHandoverOther(show) {
+  $('#posHandoverOtherBox').hidden = !show;
+  $('#posHandoverMainActions').hidden = show;
+  $('#posHandoverOtherActions').hidden = !show;
+  $('#posHandoverError').textContent = '';
+  paintPosHandoverGap();
+}
+
+function paintPosHandoverGap() {
+  const raw = $('#posHandoverOther').value;
+  const gapEl = $('#posHandoverGap');
+  const button = $('#posHandoverOpenOtherLabel');
+  const amount = Number(raw);
+  const valid = raw !== '' && Number.isFinite(amount) && amount >= 0 && POS_HANDOVER;
+  const gap = valid ? moneyNum(amount - POS_HANDOVER.amount) : 0;
+  gapEl.className = `pos-handover-gap ${!valid ? '' : gap < 0 ? 'short' : gap > 0 ? 'over' : 'match'}`;
+  gapEl.textContent = !valid ? '' : gap < 0 ? `Faltan ${fmtMoney(-gap)}` : gap > 0 ? `Sobran ${fmtMoney(gap)}` : 'Coincide con el cierre';
+  button.textContent = !valid ? 'Abrir con otra cantidad' : `Abrir con ${fmtMoney(amount)}`;
+}
+
+async function submitPosSessionOpen(extra) {
+  setManagedPosBranchId(null);
+  await api('/api/pos/session/open', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      branchId: posHandoverBranchId() || null,
+      notes: $('#posOpeningNote')?.value || '',
+      ...extra,
+    }),
+  });
+  toast('Caja abierta correctamente');
+  await loadPos();
+}
+
+async function receivePosRegister(openingAmount, button) {
+  if (!POS_HANDOVER) return;
+  const error = $('#posHandoverError');
+  const receivedBy = $('#posHandoverName').value.trim();
+  error.textContent = '';
+  if ((receivedBy.match(/\p{L}/gu) || []).length < 3) {
+    error.textContent = 'Escribe tu nombre para recibir la caja';
+    $('#posHandoverName').focus();
+    return;
+  }
+  if (!Number.isFinite(openingAmount) || openingAmount < 0 || openingAmount > POS_MAX_AMOUNT) {
+    error.textContent = 'Escribe cuánto efectivo hay en la caja';
+    $('#posHandoverOther').focus();
+    return;
+  }
+  await runPosActionOnce('pos-open-session', button, async () => {
+    try {
+      await submitPosSessionOpen({
+        openingAmount,
+        receivedBy,
+        prevSessionId: POS_HANDOVER.sessionId,
+        handoverNote: $('#posHandoverReason').value,
+      });
+      closeModal('posHandoverModal');
+    } catch (err) {
+      if (err.data?.errorCode === 'HANDOVER_CHANGED') {
+        await refreshPosHandover({ prompt: false });
+        if (POS_HANDOVER) openPosHandoverModal(); else closeModal('posHandoverModal');
+        toast(err.message, true);
+        return;
+      }
+      error.textContent = err.message;
+    }
+  });
+}
+
+$('#posHandoverAccept')?.addEventListener('click', (event) => receivePosRegister(Number(POS_HANDOVER?.amount), event.currentTarget));
+$('#posHandoverShowOther')?.addEventListener('click', () => { showPosHandoverOther(true); $('#posHandoverOther').focus(); });
+$('#posHandoverBack')?.addEventListener('click', () => { $('#posHandoverOther').value = ''; showPosHandoverOther(false); });
+$('#posHandoverOther')?.addEventListener('input', paintPosHandoverGap);
+$('#posHandoverModal')?.addEventListener('input', () => { $('#posHandoverError').textContent = ''; });
+$('#posHandoverOpenOther')?.addEventListener('click', (event) => {
+  const raw = $('#posHandoverOther').value;
+  receivePosRegister(raw === '' ? NaN : moneyNum(raw), event.currentTarget);
+});
+$('#posHandoverLater')?.addEventListener('click', () => closeModal('posHandoverModal'));
+// El Enter de un lector de códigos no debe abrir la caja ni firmar por nadie.
+$('#posHandoverModal')?.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && event.target.matches('input')) event.preventDefault();
+  if (event.key === 'Escape') closeModal('posHandoverModal');
+});
 
 function renderPosCatalog() {
   const cats = POS_OVERVIEW?.categories || [];
@@ -12351,6 +12652,7 @@ async function submitPosClose() {
     POS_TABLE_ACCOUNT = null;
     clearPosCart();
     setManagedPosBranchId(null);
+    POS_HANDOVER_JUST_CLOSED = Number(POS_OVERVIEW?.activeSession?.id || 0);
     $('#posCloseConfirmModal').classList.remove('show');
     $('#posCloseModal').classList.remove('show');
     toast(`Caja cerrada. Diferencia: ${fmtMoney(result.differenceAmount)}`);
@@ -17492,6 +17794,7 @@ async function fillConfigForm() {
   $('#cfgTicketShowLogo').value = SETTINGS.ticket_show_logo === '0' ? '0' : '1';
   $('#cfgTicketPrintMode').value = SETTINGS.ticket_print_mode === 'bluetooth' ? 'bluetooth' : 'thermal';
   $('#cfgTicketMobileZoom').value = String(Math.max(80, Math.min(120, Number(SETTINGS.ticket_mobile_zoom_percent || 100))));
+  $('#cfgCashierComandaButton').checked = SETTINGS.pos_cashier_comanda_button !== '0';
   renderDirectPrinterConfig();
   $('#logoPreview').innerHTML = SETTINGS.logo ? `<img src="${esc(SETTINGS.logo)}" alt="" />` : '<i class="ph ph-image"></i>';
   renderSwatches();
@@ -18037,7 +18340,7 @@ function renderCutRow(row) {
     : '<span class="ck-muted">—</span><small>Sin turno anterior</small>';
   return `<tr class="ck-row ${isOpen ? 'is-open' : ''} is-${check.status}">
     <td data-label="Corte"><div class="ck-id"><b>#${row.id}</b><span class="ck-pill ${row.status}">${isOpen ? 'Abierta' : 'Cerrada'}</span></div><span class="ck-branch"><i class="ph-fill ph-map-pin"></i>${esc(row.branch_name || 'General')}</span></td>
-    <td data-label="Turno"><div class="ck-turn"><span><i class="ph-bold ph-sun-horizon"></i><b>${esc(row.opened_at || '—')}</b><small>Abrió ${esc(row.opened_by || '—')}</small></span><span><i class="ph-bold ph-moon-stars"></i><b>${esc(row.closed_at || 'En curso')}</b><small>${isOpen ? 'Turno abierto' : `Cerró ${esc(row.closed_by || '—')}`}</small></span></div></td>
+    <td data-label="Turno"><div class="ck-turn"><span><i class="ph-bold ph-sun-horizon"></i><b>${esc(row.opened_at || '—')}</b><small>Abrió ${esc(row.opened_by || '—')}${row.received_by ? `<em class="ck-received">Recibió ${esc(row.received_by)}</em>` : ''}</small></span><span><i class="ph-bold ph-moon-stars"></i><b>${esc(row.closed_at || 'En curso')}</b><small>${isOpen ? 'Turno abierto' : `Cerró ${esc(row.closed_by || '—')}`}</small></span></div></td>
     <td data-label="Cierre anterior" class="ck-c-open ck-sep"><div class="ck-stack">${previous}</div></td>
     <td data-label="Fondo inicial" class="ck-c-open"><div class="ck-stack"><span class="ck-amt strong" title="Efectivo con el que se abrió la caja">${fmtMoney(row.opening_amount || 0)}</span></div></td>
     <td data-label="Dif. apertura" class="ck-c-open">${cutsOpeningChip(check)}</td>
@@ -18105,10 +18408,14 @@ function openCutDetail(id) {
   const openingAlert = check.status === 'short' || check.status === 'over'
     ? `<div class="ck-d-alert ${check.status}"><i class="ph-fill ph-warning-circle"></i><div><b>Este turno ${check.status === 'short' ? 'abrió de menos' : 'abrió de más'} por ${fmtMoney(Math.abs(check.gap))}</b><p>El corte #${check.prevId} cerró con ${fmtMoney(check.prevClosing)} contados y este turno abrió con ${fmtMoney(row.opening_amount || 0)}.</p></div></div>`
     : '';
+  const handoverNote = row.received_by
+    ? `<div class="ck-d-handover ${row.handover_accepted ? 'accepted' : 'declared'}"><i class="ph-fill ${row.handover_accepted ? 'ph-signature' : 'ph-hand-palm'}"></i><div><b>${esc(row.received_by)} ${row.handover_accepted ? 'recibió la caja y aceptó la cantidad del cierre anterior' : `recibió la caja declarando ${fmtMoney(row.opening_amount || 0)}`}</b>${row.handover_note ? `<p>Motivo: ${esc(row.handover_note)}</p>` : ''}</div></div>`
+    : '';
   $('#cutsDetailTitle').innerHTML = `<i class="ph-bold ph-receipt"></i> Corte #${row.id} · ${esc(row.branch_name || 'General')}`;
   $('#cutsDetailContent').innerHTML = `
     <div class="cut-detail-meta"><span><i class="ph-bold ph-user"></i><b>Abrió</b>${esc(row.opened_by || '—')}</span><span><i class="ph-bold ph-door-open"></i><b>Apertura</b>${esc(row.opened_at || '—')}</span><span><i class="ph-bold ph-lock-key"></i><b>Cierre</b>${esc(row.closed_at || 'Pendiente')}</span></div>
     ${openingAlert}
+    ${handoverNote}
     <div class="ck-d-kpis"><article class="sales"><i class="ph-bold ph-chart-line-up"></i><span>Ventas</span><b>${fmtMoney(totals.totalSales || 0)}</b><small>${cutsPlural(Number(totals.tickets || 0), 'ticket', 'tickets')}</small></article>${Number(productTax.lines || 0) > 0 ? `<article class="tax"><i class="ph-bold ph-percent"></i><span>IVA productos</span><b>${fmtMoney(productTax.tax || 0)}</b><small>Base ${fmtMoney(productTax.base || 0)}</small></article>` : ''}${openCredit.tickets ? `<article class="credit"><i class="ph-bold ph-credit-card"></i><span>Crédito abierto</span><b>${fmtMoney(openCredit.total || 0)}</b><small>${Number(openCredit.tickets)} sin cobrar</small></article>` : ''}${cancellations > 0 ? `<article class="cancel"><i class="ph-bold ph-prohibit"></i><span>Cancelaciones</span><b>${fmtMoney(cancellations)}</b></article>` : ''}</div>
     <div class="ck-d-main">${cutsLedgerHtml(row)}<section class="ck-methods"><h4><i class="ph-bold ph-credit-card"></i> Ventas por medio</h4><div><span>Efectivo <b>${fmtMoney(methods.cash || 0)}</b></span><span>Tarjeta <b>${fmtMoney(methods.card || 0)}</b></span><span>Transferencia <b>${fmtMoney(methods.transfer || 0)}</b></span><span>Plataforma <b>${fmtMoney(methods.platform || 0)}</b></span>${customPayments.map((method) => `<span>${esc(method.label)} <b>${fmtMoney(method.total || 0)}</b></span>`).join('')}<span>Mixto <b>${fmtMoney(methods.mixed || 0)}</b></span></div></section></div>
     ${openCredit.tickets ? `<div class="cut-detail-notes"><i class="ph-bold ph-warning"></i><div><b>Ventas a crédito abiertas al cierre · ${fmtMoney(openCredit.total || 0)}</b><p>${(openCredit.lines || []).map((line) => `#${line.id} ${esc(line.customerName || 'Cliente')} (${fmtMoney(line.amount || 0)})`).join(' · ')}</p></div></div>` : ''}
@@ -18403,6 +18710,7 @@ $('#ticketForm').addEventListener('submit', async (e) => {
   fd.append('ticket_print_mode', $('#cfgTicketPrintMode').value);
   fd.append('ticket_mobile_zoom_percent', $('#cfgTicketMobileZoom').value);
   fd.append('multi_printer_config_json', JSON.stringify(DIRECT_PRINT_CONFIG));
+  if (ME?.role === 'owner') fd.append('pos_cashier_comanda_button', $('#cfgCashierComandaButton').checked ? '1' : '0');
   await api('/api/settings', { method: 'PUT', body: fd });
   toast(DIRECT_PRINT_CONFIG.mode === 'qz' ? 'Ticket e impresoras directas guardados' : 'Configuración de ticket guardada');
   SETTINGS = await api('/api/settings');

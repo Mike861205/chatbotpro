@@ -239,14 +239,32 @@ const lookupProviderPayment = (providerId, secrets, checkout) => DRIVERS[provide
 const testProvider = (providerId, secrets, currency) => DRIVERS[providerId].test(secrets, currency);
 
 /** Referencia del cobro dentro de un aviso. Sólo sirve para encontrar cuál revisar; no prueba nada. */
-function webhookReference(providerId, body) {
+function webhookReference(providerId, body, query = {}) {
+  if (providerId === 'mercadopago') {
+    // El webhook dado de alta en el panel de Mercado Pago sólo trae el número de pago.
+    const topic = String(body?.type || query.type || query.topic || '');
+    const id = String(body?.data?.id || query['data.id'] || query.id || '');
+    return topic === 'payment' && /^\d{1,20}$/.test(id) ? id : '';
+  }
   if (providerId === 'stripe') return String(body?.data?.object?.id || '');
   if (providerId === 'paypal') return String(body?.resource?.supplementary_data?.related_ids?.order_id || body?.resource?.id || '');
   return '';
 }
 
+/** A qué cobro de la tienda pertenece un pago de Mercado Pago; vacío si la cuenta no lo reconoce. */
+async function mercadoPagoCheckoutToken(secrets, paymentId) {
+  try {
+    const payment = await request(`${MP}/v1/payments/${encodeURIComponent(paymentId)}`, { headers: mpHeaders(secrets) }, 'Mercado Pago');
+    return String(payment.external_reference || '');
+  } catch (error) {
+    if (error.providerStatus === 404) return '';
+    throw error;
+  }
+}
+
 module.exports = {
   PROVIDERS,
+  mercadoPagoCheckoutToken,
   createProviderCheckout,
   isTestSecret,
   lookupProviderPayment,
