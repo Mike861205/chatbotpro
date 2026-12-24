@@ -14542,3 +14542,6 @@ body.cashier-mode #view-checador .chk-panel:not(#chkPanelAttendance) { display: 
 @media (prefers-reduced-motion: reduce) {
   .pos-chatbot-alert-icon i, .pos-action-btn.has-pending .pos-action-badge { animation: none; }
 }
+
+/* Total junto al costo de envío en la caja */
+.pos-total-line.pos-delivery-total { margin: 8px 0 6px; padding: 10px 12px; border: 2px solid var(--primary); border-radius: 12px; background: color-mix(in srgb, var(--primary) 8%, #fff); font-weight: 800; }

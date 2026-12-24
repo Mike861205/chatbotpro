@@ -10370,16 +10370,34 @@ $('#posProductSearch')?.addEventListener('keydown', (event) => {
   addPosProduct(product.id);
 });
 
+// Totales del ticket (subtotal, envío y total). Van aparte para repintarlos mientras se escribe el envío,
+// sin redibujar el formulario: el cajero debe ver el total real antes de cobrar, no sólo en el ticket impreso.
+function posTotalsHtml() {
+  const total = posGrandTotal();
+  const subtotalItems = posCartTotal();
+  const deliveryFeeAmt = POS_IS_DELIVERY && !POS_TABLE_ACCOUNT ? moneyNum(Number(POS_DELIVERY_FEE) || 0) : 0;
+  const sarRelief = POS_SAR_EXONERATION.enabled && ME?.tenant?.phoneCountry === 'HN' ? moneyNum(subtotalItems + deliveryFeeAmt - total) : 0;
+  const taxSummary = productTaxSummary(POS_CART);
+  return `${deliveryFeeAmt > 0
+      ? `<div class="pos-total-line pos-subtotal-line"><span>Subtotal</span><b>${fmtMoney(subtotalItems)}</b></div>
+         <div class="pos-total-line pos-delivery-fee-line"><i class="ph-bold ph-moped"></i><span>Envío</span><b>+ ${fmtMoney(deliveryFeeAmt)}</b></div>
+         <div class="pos-total-line"><span>Total</span><b>${fmtMoney(total)}${convertedMoneyHtml(total, 'pos')}</b></div>`
+      : `<div class="pos-total-line"><span>Total</span><b>${fmtMoney(total)}${convertedMoneyHtml(total, 'pos')}</b></div>`}
+    ${taxSummary ? `<div class="pos-total-line pos-subtotal-line"><span>Base gravable</span><b>${fmtMoney(taxSummary.base)}</b></div><div class="pos-total-line pos-subtotal-line"><span>IVA${taxSummary.rate === null ? '' : ` ${taxSummary.rate * 100}%`}</span><b>${fmtMoney(taxSummary.tax)}</b></div>` : ''}
+    ${sarRelief > 0 ? `<div class="pos-total-line pos-subtotal-line"><span>ISV exonerado</span><b>− ${fmtMoney(sarRelief)}</b></div>` : ''}`;
+}
+
+// El total junto al campo del envío: es donde el cajero está mirando cuando lo captura.
+function posDeliveryTotalHtml() {
+  return `<span>${Number(POS_DELIVERY_FEE) > 0 ? 'Total con envío' : 'Total sin envío'}</span><b>${fmtMoney(posGrandTotal())}</b>`;
+}
+
 function renderPosCart() {
   const el = $('#posCartCard');
   const creditEdit = POS_EDITING_CREDIT_SALE;
   const total = posGrandTotal();
   updatePosCartToggle();
   window.CbpNudges?.syncDisplay?.();
-  const subtotalItems = posCartTotal();
-  const deliveryFeeAmt = POS_IS_DELIVERY ? moneyNum(Number(POS_DELIVERY_FEE) || 0) : 0;
-  const sarRelief = POS_SAR_EXONERATION.enabled && ME?.tenant?.phoneCountry === 'HN' ? moneyNum(subtotalItems + deliveryFeeAmt - total) : 0;
-  const taxSummary = productTaxSummary(POS_CART);
   const session = POS_OVERVIEW?.activeSession;
   const tableAccount = POS_TABLE_ACCOUNT;
   const tableNumber = tableAccount?.table_number || tableAccount?.tableNumber;
@@ -10488,13 +10506,7 @@ function renderPosCart() {
           </div>`;
         }).join('')}
       </div>
-      ${POS_IS_DELIVERY && deliveryFeeAmt > 0
-        ? `<div class="pos-total-line pos-subtotal-line"><span>Subtotal</span><b>${fmtMoney(subtotalItems)}</b></div>
-           <div class="pos-total-line pos-delivery-fee-line"><i class="ph-bold ph-moped"></i><span>Envío</span><b>+ ${fmtMoney(deliveryFeeAmt)}</b></div>
-           <div class="pos-total-line"><span>Total</span><b>${fmtMoney(total)}${convertedMoneyHtml(total, 'pos')}</b></div>`
-        : `<div class="pos-total-line"><span>Total</span><b>${fmtMoney(total)}${convertedMoneyHtml(total, 'pos')}</b></div>`}
-      ${taxSummary ? `<div class="pos-total-line pos-subtotal-line"><span>Base gravable</span><b>${fmtMoney(taxSummary.base)}</b></div><div class="pos-total-line pos-subtotal-line"><span>IVA${taxSummary.rate === null ? '' : ` ${taxSummary.rate * 100}%`}</span><b>${fmtMoney(taxSummary.tax)}</b></div>` : ''}
-      ${sarRelief > 0 ? `<div class="pos-total-line pos-subtotal-line"><span>ISV exonerado</span><b>− ${fmtMoney(sarRelief)}</b></div>` : ''}
+      <div id="posTotals">${posTotalsHtml()}</div>
       <form id="posCheckoutForm">
         ${ME?.tenant?.phoneCountry === 'HN' && !tableAccount && !creditEdit ? `<div class="field"><label><input type="checkbox" id="posSarExonerated" ${POS_SAR_EXONERATION.enabled ? 'checked' : ''}> Venta a comprador exonerado (SAR)</label><div class="hint">Verifica la constancia antes de cobrar. El sistema quita el ISV de los productos gravados y conserva el dato en la factura.</div></div>${POS_SAR_EXONERATION.enabled ? `<div class="row-2"><div class="field"><label>Nombre fiscal</label><input id="posSarBuyerName" value="${esc(POS_SAR_EXONERATION.name)}" required maxlength="180"></div><div class="field"><label>RTN</label><input id="posSarBuyerRtn" value="${esc(POS_SAR_EXONERATION.rtn)}" required maxlength="14"></div></div><div class="row-2"><div class="field"><label>Documento de exoneración</label><select id="posSarEvidenceType"><option value="OCE" ${POS_SAR_EXONERATION.evidenceType === 'OCE' ? 'selected' : ''}>OCE</option><option value="CONSTANCIA" ${POS_SAR_EXONERATION.evidenceType === 'CONSTANCIA' ? 'selected' : ''}>Constancia de exonerado</option><option value="SAG" ${POS_SAR_EXONERATION.evidenceType === 'SAG' ? 'selected' : ''}>Registro SAG</option></select></div><div class="field"><label>No. documento</label><input id="posSarEvidenceNumber" value="${esc(POS_SAR_EXONERATION.evidenceNumber)}" required maxlength="100"></div></div>` : ''}` : ''}
         <div class="field">
@@ -10517,6 +10529,7 @@ function renderPosCart() {
         ${POS_IS_DELIVERY ? `<div class="field">
           <label><i class="ph-bold ph-currency-circle-dollar"></i> Costo de envío</label>
           <input type="number" id="posDeliveryFee" step="0.01" min="0" value="${esc(String(POS_DELIVERY_FEE || ''))}" placeholder="0.00" />
+          <div class="pos-total-line pos-delivery-total" id="posDeliveryTotal" aria-live="polite">${posDeliveryTotalHtml()}</div>
           <div class="hint">Se suma al total y suma al turno en el rubro domicilios.</div>
         </div>
         <div class="field">
@@ -10569,7 +10582,7 @@ function renderPosCart() {
     button.addEventListener('click', () => {
       POS_PAYMENT_METHOD = button.dataset.posMethod;
       if (POS_PAYMENT_METHOD === 'cash' && (POS_PAYMENT_FORM.cashReceived === '' || POS_PAYMENT_FORM.cashReceived === null)) {
-        POS_PAYMENT_FORM.cashReceived = String(total || '');
+        POS_PAYMENT_FORM.cashReceived = String(posGrandTotal() || '');
       }
       renderPosCart();
     })
@@ -10635,12 +10648,15 @@ function renderPosCart() {
     renderPosCart();
   });
   $('#posDeliveryFee')?.addEventListener('input', (e) => {
+    const previousTotal = posGrandTotal();
     POS_DELIVERY_FEE = e.target.value;
     updatePosCartToggle();
+    $('#posTotals').innerHTML = posTotalsHtml();
+    $('#posDeliveryTotal').innerHTML = posDeliveryTotalHtml();
     if (POS_PAYMENT_METHOD === 'cash') {
       const newTotal = posGrandTotal();
       const cashInput = $('#posCashReceived');
-      if (cashInput && moneyNum(cashInput.value) < newTotal) {
+      if (cashInput && (moneyNum(cashInput.value) === previousTotal || moneyNum(cashInput.value) < newTotal)) {
         cashInput.value = String(newTotal);
         POS_PAYMENT_FORM.cashReceived = String(newTotal);
       }
