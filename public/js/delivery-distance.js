@@ -3,7 +3,7 @@
   const el = (id) => document.getElementById(id);
   const COLORS = ['#2563eb', '#e8590c', '#0b8f6a', '#c2255c', '#7c3aed', '#c27c00', '#0e7c99', '#5c6b1f'];
   const FACTOR = { road: 1.3, straight: 1 }; // sólo para dibujar los círculos; el costo lo calcula el servidor
-  const blank = () => ({ measure: 'road', tiers: [{ upTo: 3, fee: 50 }, { upTo: 4, fee: 60 }], branches: [], areas: [] });
+  const blank = () => ({ measure: 'road', tiers: [{ upTo: 3, fee: 50 }, { upTo: 4, fee: 60 }], tables: [], branches: [], areas: [] });
   let DRAFT = blank();
   let SAVED = JSON.stringify(DRAFT);
   let VIEW = 'zones';
@@ -21,7 +21,10 @@
   const located = (id) => DRAFT.branches.find((branch) => branch.id === Number(id));
   const nameOf = (id) => BRANCHES.find((branch) => Number(branch.id) === Number(id))?.name || located(id)?.name || 'Sucursal';
   const colorOf = (id) => COLORS[Math.max(0, BRANCHES.map((branch) => Number(branch.id)).sort((a, b) => a - b).indexOf(Number(id))) % COLORS.length];
-  const lastKm = (branch) => Number((branch.tiers || DRAFT.tiers).at(-1)?.upTo) || 1;
+  // Cada sucursal cobra con el tabulador al que está ligada; si no está en ninguno, con el general.
+  const tableOf = (id) => DRAFT.tables.find((table) => table.branchIds.includes(Number(id))) || null;
+  const tiersFor = (id) => tableOf(id)?.tiers || DRAFT.tiers;
+  const lastKm = (branch) => Number(tiersFor(branch.id).at(-1)?.upTo) || 1;
   const circleKm = (branch) => (branch.coverage?.type === 'circle' ? branch.coverage.km : lastKm(branch));
   const metersOf = (value) => (value / FACTOR[DRAFT.measure]) * 1000;
   const round1 = (value) => Math.round(value * 10) / 10;
@@ -39,6 +42,10 @@
       let stored = null;
       try { stored = JSON.parse(SETTINGS?.delivery_distance_json || 'null'); } catch { /* se empieza de cero */ }
       DRAFT = { ...blank(), ...(stored || {}) };
+      // Lo guardado antes de los tabuladores: cada «tabla propia» pasa a ser el tabulador de su sucursal.
+      if (!Array.isArray(stored?.tables)) DRAFT.tables = DRAFT.branches.filter((branch) => Array.isArray(branch.tiers)).map((branch) => ({ id: `branch-${branch.id}`, name: branch.name || nameOf(branch.id), branchIds: [branch.id], tiers: branch.tiers }));
+      DRAFT.branches.forEach((branch) => { delete branch.tiers; });
+      TABLE = 'general';
       SAVED = JSON.stringify(DRAFT);
       VIEW = activeMode();
     }
@@ -80,7 +87,7 @@
       const placing = TOOL.type === 'pin' && TOOL.branchId === Number(branch.id);
       const areas = DRAFT.areas.filter((area) => area.branchId === Number(branch.id));
       return `<div class="dd-branch" style="--dd:${colorOf(branch.id)}">
-        <div class="dd-branch-head"><span class="dd-dot"></span><div><b>${esc(branch.name)}</b><small>${pin ? coverageLabel(pin) : 'Falta ubicarla en el mapa'}</small></div>
+        <div class="dd-branch-head"><span class="dd-dot"></span><div><b>${esc(branch.name)}</b><small>${pin ? coverageLabel(pin) : 'Falta ubicarla en el mapa'}${DRAFT.tables.length ? ` · ${esc(tableOf(branch.id)?.name || 'Tabulador general')}` : ''}</small></div>
           ${pin ? `<button type="button" class="btn btn-primary" data-dd-adjust="${branch.id}">Ajustar área</button>` : ''}<button type="button" class="btn ${pin ? 'btn-ghost' : 'btn-primary'}" data-dd-pin="${branch.id}">${placing ? 'Cancelar' : pin ? 'Mover' : 'Ubicar'}</button></div>
         ${pin ? `<div class="dd-areas">${areas.map((area) => `<div class="dd-area"><input type="text" maxlength="60" value="${esc(area.name)}" data-dd-area-name="${esc(area.id)}" aria-label="Nombre de la zona"><button type="button" class="btn btn-danger btn-icon" data-dd-area-del="${esc(area.id)}" title="Quitar zona" aria-label="Quitar ${esc(area.name)}"><i class="ph-bold ph-trash"></i></button></div>`).join('')}
           <button type="button" class="dd-link" data-dd-area="${branch.id}"><i class="ph-bold ph-polygon"></i> ${areas.length ? 'Agregar otra zona extra' : 'Agregar una zona extra (opcional)'}</button></div>` : ''}
@@ -88,33 +95,44 @@
     }).join('') : emptyHTML('ph-storefront', 'Aún no tienes sucursales', 'Agrégalas en Mi negocio y vuelve aquí para ubicarlas.');
   }
 
-  const tableTiers = () => (TABLE === 'general' ? DRAFT.tiers : located(TABLE)?.tiers || null);
+  const currentTable = () => DRAFT.tables.find((table) => table.id === TABLE) || null;
+  const tableTiers = () => currentTable()?.tiers || DRAFT.tiers;
+
+  /** Pestañas de tabuladores y, del elegido, su nombre y las sucursales ligadas. */
+  function renderTables() {
+    const table = currentTable();
+    const count = (id) => branchList().filter((branch) => (tableOf(branch.id)?.id || 'general') === id).length;
+    const tab = (id, name) => `<button type="button" data-dd-table="${esc(id)}" aria-pressed="${TABLE === id}"><span>${esc(name)}</span><em>${count(id)}</em></button>`;
+    el('ddTableTabs').innerHTML = `${tab('general', 'General')}${DRAFT.tables.map((item) => tab(item.id, item.name)).join('')}<button type="button" class="dd-new" data-dd-table-add="1"><i class="ph-bold ph-plus"></i> Nuevo tabulador</button>`;
+    el('ddTableInfo').innerHTML = `${table ? `<div class="dd-table-name"><input type="text" id="ddTableName" maxlength="60" value="${esc(table.name)}" aria-label="Nombre del tabulador"><button type="button" class="btn btn-danger" data-dd-table-del="1"><i class="ph-bold ph-trash"></i> Eliminar</button></div>` : ''}
+      <p class="dd-picks-title">${table ? 'Marca las sucursales que cobran con este tabulador' : 'Sucursales que cobran con el tabulador general'}</p>
+      <div class="dd-picks">${branchList().map((branch) => {
+        const own = tableOf(branch.id);
+        const checked = (own?.id || 'general') === TABLE;
+        // Del general no se «desmarca»: la sucursal sale de él al marcarla en otro tabulador.
+        return `<label class="dd-pick${checked ? ' is-on' : ''}" style="--dd:${colorOf(branch.id)}"><input type="checkbox" data-dd-link="${branch.id}" ${checked ? 'checked' : ''} ${!table && checked ? 'disabled' : ''}><span class="dd-dot"></span><span><b>${esc(branch.name)}</b>${checked ? '' : `<small>Ahora en ${esc(own?.name || 'General')}</small>`}</span></label>`;
+      }).join('')}</div>
+      ${table && !count(table.id) ? '<p class="hint">Todavía no tiene sucursales: márcalas para que cobren con estos costos.</p>' : ''}`;
+  }
 
   function renderTiers() {
-    if (TABLE !== 'general' && !located(TABLE)) TABLE = 'general';
-    const select = el('ddTable');
-    select.innerHTML = `<option value="general">Todas las sucursales</option>${DRAFT.branches.map((branch) => `<option value="${branch.id}">Sólo ${esc(nameOf(branch.id))}${branch.tiers ? ' (tabla propia)' : ''}</option>`).join('')}`;
-    select.value = String(TABLE);
+    if (TABLE !== 'general' && !currentTable()) TABLE = 'general';
+    renderTables();
     el('ddMeasure').value = DRAFT.measure;
     const tiers = tableTiers();
-    if (!tiers) {
-      el('ddTiers').innerHTML = `<p class="hint">${esc(nameOf(TABLE))} cobra con la tabla de todas las sucursales.</p><button type="button" class="btn btn-ghost" data-dd-own="1"><i class="ph-bold ph-plus"></i> Ponerle costos propios</button>`;
-      return;
-    }
     el('ddTiers').innerHTML = `<div class="dd-tier dd-tier-head"><span>Desde</span><span>Hasta (km)</span><span>Costo</span><span></span></div>
       ${tiers.map((tier, index) => `<div class="dd-tier"><span class="dd-from">${index ? km(tiers[index - 1].upTo) : 0} km</span>
         <input type="number" inputmode="decimal" min="0.1" step="0.1" value="${esc(tier.upTo ?? '')}" data-dd-tier="${index}" data-field="upTo" aria-label="Hasta qué km llega el rango ${index + 1}">
         <input type="number" inputmode="decimal" min="0" step="0.01" value="${esc(tier.fee ?? '')}" data-dd-tier="${index}" data-field="fee" aria-label="Costo del rango ${index + 1}">
         <button type="button" class="btn btn-ghost btn-icon" data-dd-tier-del="${index}" title="Quitar rango" aria-label="Quitar rango ${index + 1}" ${tiers.length === 1 ? 'disabled' : ''}><i class="ph-bold ph-trash"></i></button></div>`).join('')}
-      <div class="dd-tier-actions"><button type="button" class="btn btn-ghost" data-dd-tier-add="1"><i class="ph-bold ph-plus"></i> Agregar rango</button>
-      ${TABLE === 'general' ? '' : '<button type="button" class="dd-link" data-dd-own="0">Volver a la tabla de todas</button>'}</div>
+      <div class="dd-tier-actions"><button type="button" class="btn btn-ghost" data-dd-tier-add="1"><i class="ph-bold ph-plus"></i> Agregar rango</button></div>
       <p class="hint" id="ddLimit"></p>`;
     renderLimit();
   }
 
   function renderLimit() {
     const tiers = tableTiers();
-    if (el('ddLimit') && tiers) el('ddLimit').textContent = `A más de ${km(tiers[tiers.length - 1].upTo)} km se cobra este último costo si el cliente está dentro del área que ajustaste en el mapa. Fuera del área, el envío queda por confirmar.`;
+    if (el('ddLimit')) el('ddLimit').textContent = `A más de ${km(tiers[tiers.length - 1].upTo)} km se cobra este último costo si el cliente está dentro del área que ajustaste en el mapa. Fuera del área, el envío queda por confirmar.`;
   }
 
   function renderTool() {
@@ -174,7 +192,7 @@
       const color = colorOf(branch.id);
       const shape = branch.coverage?.type === 'shape';
       // Anillos punteados = dónde cambia el costo; línea continua = hasta dónde atiende.
-      for (const tier of branch.tiers || DRAFT.tiers) {
+      for (const tier of tiersFor(branch.id)) {
         if (Number(tier.upTo) > 0 && (shape || Number(tier.upTo) < circleKm(branch))) L.circle([branch.lat, branch.lng], { ...fixed, radius: metersOf(Number(tier.upTo)), color, weight: 1, dashArray: '4,5', fill: false }).addTo(LAYER);
       }
       const editing = TOOL.type === 'adjust' && TOOL.branchId === branch.id;
@@ -301,7 +319,7 @@
       // La forma libre se mueve junto con su sucursal.
       if (current.coverage?.type === 'shape') current.coverage.points = current.coverage.points.map((point) => [point[0] + lat - current.lat, point[1] + lng - current.lng]);
       Object.assign(current, { lat, lng, name: nameOf(id) });
-    } else DRAFT.branches.push({ id: Number(id), name: nameOf(id), lat, lng, tiers: null, coverage: null });
+    } else DRAFT.branches.push({ id: Number(id), name: nameOf(id), lat, lng, coverage: null });
     // Recién ubicada, lo natural es ajustar hasta dónde llega.
     const placing = TOOL.type === 'pin';
     TOOL = { type: 'adjust', branchId: Number(id) };
@@ -352,7 +370,40 @@
   });
   el('deliveryMethodStatus')?.addEventListener('click', (event) => { if (event.target.closest('#deliveryMethodUse')) save(VIEW); });
   el('ddSave')?.addEventListener('click', () => save());
-  el('ddTable')?.addEventListener('change', (event) => { TABLE = event.target.value === 'general' ? 'general' : Number(event.target.value); renderTiers(); });
+  const tablesChanged = () => { renderBranches(); renderTiers(); renderSave(); drawMap(); };
+  el('ddTableTabs')?.addEventListener('click', (event) => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    if (button.dataset.ddTable) { TABLE = button.dataset.ddTable; renderTiers(); return; }
+    if (DRAFT.tables.length >= 50) { toast('Puedes usar hasta 50 tabuladores', true); return; }
+    let number = DRAFT.tables.length + 2;
+    while (DRAFT.tables.some((table) => table.name === `Tabulador ${number}`)) number += 1;
+    TABLE = `tab_${Date.now().toString(36)}`;
+    // Empieza con los costos del general: casi siempre sólo cambian algunos.
+    DRAFT.tables.push({ id: TABLE, name: `Tabulador ${number}`, branchIds: [], tiers: DRAFT.tiers.map((tier) => ({ ...tier })) });
+    tablesChanged();
+  });
+  el('ddTableInfo')?.addEventListener('change', (event) => {
+    const id = Number(event.target.dataset.ddLink);
+    if (!id) return;
+    DRAFT.tables.forEach((table) => { table.branchIds = table.branchIds.filter((item) => item !== id); });
+    if (event.target.checked) currentTable()?.branchIds.push(id);
+    tablesChanged();
+  });
+  el('ddTableInfo')?.addEventListener('input', (event) => {
+    const table = currentTable();
+    if (event.target.id !== 'ddTableName' || !table) return;
+    table.name = event.target.value;
+    // Sin volver a dibujar el campo, para no quitarle el cursor a quien escribe.
+    el('ddTableTabs').querySelector('[aria-pressed="true"] span').textContent = table.name;
+    renderBranches(); renderSave();
+  });
+  el('ddTableInfo')?.addEventListener('click', (event) => {
+    if (!event.target.closest('[data-dd-table-del]')) return;
+    DRAFT.tables = DRAFT.tables.filter((table) => table.id !== TABLE);
+    TABLE = 'general';
+    tablesChanged();
+  });
   el('ddMeasure')?.addEventListener('change', (event) => { DRAFT.measure = event.target.value; renderSave(); drawMap(); });
 
   el('ddBranches')?.addEventListener('click', (event) => {
@@ -382,13 +433,12 @@
     const button = event.target.closest('button');
     if (!button) return;
     const tiers = tableTiers();
-    const { ddTierAdd, ddTierDel, ddOwn } = button.dataset;
+    const { ddTierAdd, ddTierDel } = button.dataset;
     if (ddTierAdd) {
       if (tiers.length >= 20) { toast('Puedes usar hasta 20 rangos', true); return; }
       const last = tiers[tiers.length - 1];
       tiers.push({ upTo: Math.round((Number(last.upTo || 0) + 1) * 10) / 10, fee: '' });
     } else if (ddTierDel) tiers.splice(Number(ddTierDel), 1);
-    else if (ddOwn) located(TABLE).tiers = ddOwn === '1' ? DRAFT.tiers.map((tier) => ({ ...tier })) : null;
     renderTiers(); renderSave(); drawMap();
     if (ddTierAdd) el('ddTiers').querySelector(`[data-dd-tier="${tiers.length - 1}"][data-field="fee"]`)?.focus();
   });

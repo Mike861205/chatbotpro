@@ -22,7 +22,7 @@
   <link rel="stylesheet" href="/static/css/cuts-kardex.css?v=20261223-handover1" />
   <link rel="stylesheet" href="/static/css/expenses.css?v=20261223-1" />
   <link rel="stylesheet" href="/static/css/web-store.css?v=20261223-webhook1" />
-  <link rel="stylesheet" href="/static/css/delivery-distance.css?v=20261223-4" />
+  <link rel="stylesheet" href="/static/css/delivery-distance.css?v=20261224-tabuladores1" />
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="icon" type="image/png" href="/static/chatbotpro100.png" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
@@ -2446,10 +2446,10 @@
               </div>
               <div class="card">
                 <h3><i class="ph-bold ph-currency-circle-dollar"></i> 2. Pon tus costos por km</h3>
-                <div class="row-2">
-                  <div class="field"><label for="ddTable">Costos para</label><select id="ddTable"></select></div>
-                  <div class="field"><label for="ddMeasure">Medir la distancia</label><select id="ddMeasure"><option value="road">Aproximada por calles (+30 %)</option><option value="straight">En línea recta</option></select></div>
-                </div>
+                <div class="field"><label for="ddMeasure">Medir la distancia</label><select id="ddMeasure"><option value="road">Aproximada por calles (+30 %)</option><option value="straight">En línea recta</option></select></div>
+                <p class="hint" style="margin-bottom:8px">Crea un tabulador por cada lista de precios y liga las sucursales que la usan.</p>
+                <div id="ddTableTabs" class="dd-tabs" role="group" aria-label="Tabuladores"></div>
+                <div id="ddTableInfo"></div>
                 <div id="ddTiers"></div>
               </div>
             </div>
@@ -3387,6 +3387,7 @@
                     <div class="toggle-row" data-owner-only><div class="t-info"><i class="ph-bold ph-lock-key"></i><div><b>Autorizar cierre de caja con enlace</b><span>El cajero comparte el corte con el dueño. El dueño lo revisa y aprueba con el NIP antes de que el cajero cierre.</span></div></div><label class="switch"><input type="checkbox" id="cfgCloseRequireApproval" /><span class="track"></span></label></div>
                     <div class="toggle-row" data-owner-only><div class="t-info"><i class="ph-bold ph-trash"></i><div><b>Solicitar NIP al borrar operaciones de caja</b><span>Protege ingresos, retiros y gastos borrados desde Punto de venta.</span></div></div><label class="switch"><input type="checkbox" id="cfgMovementDeleteRequirePin" /><span class="track"></span></label></div>
                     <div class="toggle-row" data-owner-only><div class="t-info"><i class="ph-bold ph-credit-card"></i><div><b>Solicitar NIP al cambiar medio de pago</b><span>Protege las correcciones de pago de ventas ya cobradas.</span></div></div><label class="switch"><input type="checkbox" id="cfgPaymentChangeRequirePin" /><span class="track"></span></label></div>
+                    <div class="toggle-row" data-owner-only><div class="t-info"><i class="ph-bold ph-calendar-x"></i><div><b>Cajas pueden borrar gastos de días anteriores</b><span>Encendido: como siempre. Apagado: las cajas sólo borran gastos y retiros de hoy, siempre con NIP. Cada borrado queda en el historial de gastos borrados.</span></div></div><label class="switch"><input type="checkbox" id="cfgCashierDeletePast" checked /><span class="track"></span></label></div>
                   </div>
                 </div>
                 <div class="cfg-pin">
@@ -6451,10 +6452,10 @@
   <script src="/static/vendor/qz-tray.js?v=2.3.0"></script>
   <script src="/static/js/whatsapp.js?v=20261009-whatsapp-inbox-app"></script>
   <script src="/static/js/whatsapp-bot.js?v=20261101-activity-inbox-1"></script>
-  <script src="/static/js/app.js?v=20261223-webstore1-dist1-posalert1-websrc1-handover1-gastosbusca1-gastosui1"></script>
+  <script src="/static/js/app.js?v=20261223-webstore1-dist1-posalert1-websrc1-handover1-gastosbusca1-gastosui1-gastoscandado1-ticketpago1"></script>
   <script src="/static/js/web-store-orders.js?v=20261223-1"></script>
   <script src="/static/js/web-store.js?v=20261223-webhook1"></script>
-  <script src="/static/js/delivery-distance.js?v=20261223-4"></script>
+  <script src="/static/js/delivery-distance.js?v=20261224-tabuladores1"></script>
   <script src="/static/js/insumos.js?v=20261221-dinein"></script>
   <script src="/static/js/recipe-bulk.js?v=20261216-rb-resale2"></script>
   <script src="/static/js/sales-products.js?v=20261218-livecost"></script>

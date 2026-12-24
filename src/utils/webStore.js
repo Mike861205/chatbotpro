@@ -333,7 +333,7 @@ function availablePayments(context) {
   const list = [];
   for (const provider of Object.values(PROVIDERS)) {
     if (config.payments[provider.id] && secretsConfigured(provider.id, secrets[provider.id]) && providerSupportsCurrency(provider.id, currency)) {
-      list.push({ id: provider.id, label: provider.label, online: true, hint: provider.hint });
+      list.push({ id: provider.id, label: provider.storeLabel || provider.label, online: true, hint: provider.hint });
     }
   }
   if (config.payments.cash) list.push({ id: 'cash', label: 'Efectivo', online: false, hint: 'Pagas al recibir tu pedido' });

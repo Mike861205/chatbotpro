@@ -10,6 +10,7 @@ const {
   normalizeSupplyCategory,
 } = require('../utils/recipes');
 const { getSetting } = require('../db');
+const { PAST_EXPENSE_DELETE_KEY, PAST_EXPENSE_DELETE_MESSAGE, pastExpenseDeleteAllowed } = require('../utils/expenseDeletePolicy');
 const { isPayrollCategoryName, listAdvanceEmployees, resolveAdvanceEmployee, advanceConcept, recordAdvance, releaseAdvance } = require('../utils/payrollAdvances');
 const { ensureAdvanceAuthSchema, gateAdvance, markAuthorizationMovement } = require('../utils/advancePolicy');
 const { createRateLimiter } = require('../middleware/security');
@@ -541,7 +542,8 @@ router.get('/expenses', requireModules('gastos'), async (req, res, next) => {
                 e.branch_id, COALESCE(NULLIF(e.branch_name, ''), b.name, 'Sin sucursal') AS branch_name,
                 e.concept, e.amount::float AS amount, e.notes, e.created_by, e.category_id, e.category_name,
                 to_char(e.created_at AT TIME ZONE '${req.timezone}', 'DD/MM/YYYY HH24:MI') AS created_at,
-                e.created_at AS created_at_iso
+                e.created_at AS created_at_iso,
+                (e.expense_date = (now() AT TIME ZONE '${req.timezone}')::date) AS is_today
          FROM {s}.business_expenses e
          LEFT JOIN {s}.branches b ON b.id = e.branch_id
          WHERE TRUE
@@ -554,7 +556,8 @@ router.get('/expenses', requireModules('gastos'), async (req, res, next) => {
                 COALESCE(NULLIF(m.note, ''), CASE WHEN m.kind='withdrawal' THEN 'Retiro de caja' ELSE 'Gasto de caja' END) AS concept,
                 m.amount::float AS amount, ''::text AS notes, m.created_by, m.category_id, m.category_name,
                 to_char(m.created_at AT TIME ZONE '${req.timezone}', 'DD/MM/YYYY HH24:MI') AS created_at,
-                m.created_at AS created_at_iso
+                m.created_at AS created_at_iso,
+                ((m.created_at AT TIME ZONE '${req.timezone}')::date = (now() AT TIME ZONE '${req.timezone}')::date) AS is_today
          FROM {s}.pos_cash_movements m
          JOIN {s}.pos_sessions ps ON ps.id = m.session_id
          LEFT JOIN {s}.branches b ON b.id = ps.branch_id
@@ -619,6 +622,7 @@ router.get('/expenses', requireModules('gastos'), async (req, res, next) => {
       return { id: Number(row.id), name: row.name, active: Number(row.active), total: money(expenseRows.reduce((sum, expense) => sum + Number(expense.amount || 0), 0)), count: expenseRows.length };
     });
     const generalRows = branchRestricted ? [] : categoryRows.filter((row) => !row.branch_id);
+    const todayOnly = req.user.role === 'cashier' && !pastExpenseDeleteAllowed(await getSetting(req.tdb, PAST_EXPENSE_DELETE_KEY, '1'));
     res.json({
       year,
       month,
@@ -628,6 +632,7 @@ router.get('/expenses', requireModules('gastos'), async (req, res, next) => {
       branch,
       category,
       branchRestricted,
+      cashierTodayOnly: todayOnly,
       search,
       branches: branches.map((row) => ({ id: Number(row.id), name: row.name, active: Number(row.active) })),
       globalTotal: money(categoryRows.reduce((sum, row) => sum + Number(row.amount || 0), 0)),
@@ -643,7 +648,7 @@ router.get('/expenses', requireModules('gastos'), async (req, res, next) => {
         const item = map.get(key) || { id: row.category_id ? Number(row.category_id) : null, name: row.movement_kind === 'withdrawal' ? 'Retiros de caja' : row.category_name || 'Sin categoría (histórico)', total: 0, count: 0 };
         item.total = money(item.total + Number(row.amount || 0)); item.count += 1; map.set(key, item); return map;
       }, new Map()).values()].sort((a, b) => b.total - a.total),
-      expenses: visibleRows.map((row) => ({ ...row, id: Number(row.id), amount: money(row.amount), branch_id: row.branch_id ? Number(row.branch_id) : null })),
+      expenses: visibleRows.map((row) => ({ ...row, id: Number(row.id), amount: money(row.amount), branch_id: row.branch_id ? Number(row.branch_id) : null, ...(todayOnly && row.is_today !== true ? { locked: true } : {}) })),
       deletedExpenses: visibleDeletedRows.map(({ deleted_at_sort, ...row }) => ({ ...row, amount: money(row.amount) })),
     });
   } catch (error) {
@@ -753,12 +758,14 @@ router.delete('/expenses/:id', requireModules('gastos'), expenseDeleteLimiter, a
     }
     const source = id < 0 ? 'pos' : 'manual';
     const sourceId = Math.abs(id);
+    const todayOnly = cashier && !pastExpenseDeleteAllowed(await getSetting(req.tdb, PAST_EXPENSE_DELETE_KEY, '1'));
     await req.tdb.tx(async (tx) => {
       let expense;
       if (source === 'manual') {
         expense = await tx.get(
           `SELECT e.id, e.branch_id, e.branch_name, NULL::int AS session_id,
-                  e.expense_date, e.concept, e.amount, e.notes, e.created_by, e.created_at, e.category_id, e.category_name, 'expense'::text AS movement_kind
+                  e.expense_date, e.concept, e.amount, e.notes, e.created_by, e.created_at, e.category_id, e.category_name, 'expense'::text AS movement_kind,
+                  (e.expense_date = (now() AT TIME ZONE '${req.timezone}')::date) AS is_today
            FROM {s}.business_expenses e WHERE e.id=$1 ${cashier ? 'AND e.branch_id=$2' : ''} FOR UPDATE`,
           cashier ? [sourceId, req.user.branchId] : [sourceId]
         );
@@ -767,7 +774,8 @@ router.delete('/expenses/:id', requireModules('gastos'), expenseDeleteLimiter, a
           `SELECT m.id, ps.branch_id, ps.branch_name, ps.id AS session_id,
                   (m.created_at AT TIME ZONE $2)::date AS expense_date,
                   COALESCE(NULLIF(m.note, ''), CASE WHEN m.kind='withdrawal' THEN 'Retiro de caja' ELSE 'Gasto de caja' END) AS concept,
-                  m.amount, ''::text AS notes, m.created_by, m.created_at, m.category_id, m.category_name, m.kind AS movement_kind
+                  m.amount, ''::text AS notes, m.created_by, m.created_at, m.category_id, m.category_name, m.kind AS movement_kind,
+                  ((m.created_at AT TIME ZONE $2)::date = (now() AT TIME ZONE $2)::date) AS is_today
            FROM {s}.pos_cash_movements m
            JOIN {s}.pos_sessions ps ON ps.id=m.session_id
            WHERE m.id=$1 AND m.kind IN ('expense','withdrawal') ${cashier ? 'AND ps.branch_id=$3' : ''}
@@ -776,6 +784,7 @@ router.delete('/expenses/:id', requireModules('gastos'), expenseDeleteLimiter, a
         );
       }
       if (!expense) throw Object.assign(new Error('Gasto no encontrado en la sucursal autorizada'), { statusCode: 404 });
+      if (todayOnly && expense.is_today !== true) throw Object.assign(new Error(PAST_EXPENSE_DELETE_MESSAGE), { statusCode: 403 });
       if (source === 'pos') await tx.get('SELECT id FROM {s}.pos_sessions WHERE id=$1 FOR UPDATE', [expense.session_id]);
       await tx.run(
         `INSERT INTO {s}.deleted_expenses

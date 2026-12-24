@@ -24,6 +24,22 @@
 .dd-area input{flex:1;min-width:0;padding:8px 10px;font-size:13px}
 .dd-link{justify-self:start;padding:4px 0;border:0;background:none;color:var(--primary);font-size:13px;font-weight:700;text-align:left;cursor:pointer}
 .dd-link:hover{text-decoration:underline}
+.dd-tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.dd-tabs button{display:inline-flex;align-items:center;gap:8px;max-width:100%;padding:8px 12px;border:1.5px solid var(--line);border-radius:999px;background:#fff;color:var(--ink-2);font-size:13px;font-weight:700;cursor:pointer}
+.dd-tabs button span{overflow-wrap:anywhere}
+.dd-tabs button em{min-width:20px;padding:1px 6px;border-radius:999px;background:var(--soft,#f6f7fb);color:var(--ink-3);font-size:11px;font-style:normal}
+.dd-tabs button[aria-pressed=true]{border-color:var(--primary);background:color-mix(in srgb,var(--primary) 9%,white);color:var(--ink)}
+.dd-tabs .dd-new{border-style:dashed;color:var(--primary)}
+.dd-table-name{display:flex;gap:8px;margin-bottom:10px}
+.dd-table-name input{flex:1;min-width:0;padding:9px 11px;font-size:14px;font-weight:700}
+.dd-picks-title{margin:0 0 6px;color:var(--ink-3);font-size:12px;font-weight:700}
+.dd-picks{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+#deliveryDistancePane .dd-pick{display:flex;align-items:center;gap:8px;margin:0;padding:8px 12px;border:1.5px solid var(--line);border-radius:12px;background:#fff;color:var(--ink);font-size:13px;text-transform:none;letter-spacing:0;cursor:pointer}
+#deliveryDistancePane .dd-pick.is-on{border-color:var(--primary);background:color-mix(in srgb,var(--primary) 7%,white)}
+.dd-pick input{flex:none;width:16px;height:16px;margin:0;accent-color:var(--primary)}
+.dd-pick .dd-dot{width:10px;height:10px}
+.dd-pick b{display:block;overflow-wrap:anywhere}
+.dd-pick small{display:block;color:var(--ink-3);font-size:11px}
 .dd-tier{display:grid;grid-template-columns:64px minmax(0,1fr) minmax(0,1fr) 42px;align-items:center;gap:8px;margin-bottom:8px}
 .dd-tier input{width:100%;min-width:0}
 .dd-tier-head{margin-bottom:4px;color:var(--ink-3);font-size:12px;font-weight:700}

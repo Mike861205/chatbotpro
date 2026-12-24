@@ -13,7 +13,9 @@ const STRIPE_UNSUPPORTED = new Set(['CUP', 'VES']);
 
 const PROVIDERS = Object.freeze({
   mercadopago: {
-    id: 'mercadopago', label: 'Mercado Pago', source: 'Mercado Pago', hint: 'Tarjeta o saldo de Mercado Pago',
+    id: 'mercadopago', label: 'Mercado Pago', source: 'Mercado Pago', hint: 'Te llevamos a Mercado Pago para completar tu pago',
+    // Lo que lee el cliente en la tienda: que sepa que puede pagar con sus tarjetas.
+    storeLabel: 'Pago seguro con tarjeta de débito y crédito',
     fields: [{ key: 'accessToken', pattern: /^(APP_USR|TEST)-[\w-]{20,250}$/, error: 'El Access Token de Mercado Pago empieza con APP_USR- (o TEST- en pruebas).' }],
   },
   stripe: {

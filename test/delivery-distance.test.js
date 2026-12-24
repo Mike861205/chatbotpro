@@ -38,6 +38,22 @@ test('una sucursal puede tener su propia tabla y «por calles» suma 30 %', () =
   assert.ok(Math.abs(straightKm([22.9, LNG], [north(10), LNG]) - 10) < 0.01);
 });
 
+test('un tabulador lo comparten las sucursales ligadas y las demás usan el general', () => {
+  const branches = [1, 2, 3].map((id) => ({ id, name: `S${id}`, lat: north(id * 10), lng: LNG }));
+  const shared = plan({ branches, tables: [{ id: 'cabos', name: 'Los Cabos', branchIds: [1, 2], tiers: [{ upTo: 5, fee: 35 }] }] });
+  assert.deepEqual([1, 2, 3].map((id) => quoteByDistance(shared, north(id * 10 + 1), LNG).fee), [35, 35, 50]);
+  const twice = plan({ branches, tables: [{ name: 'A', branchIds: [1], tiers: [{ upTo: 5, fee: 10 }] }, { name: 'B', branchIds: [1, 2], tiers: [{ upTo: 5, fee: 20 }] }] });
+  assert.deepEqual(twice.tables.map((table) => table.branchIds), [[1], [2]], 'una sucursal pertenece a un solo tabulador');
+  assert.deepEqual(normalizeDistanceConfig(JSON.stringify(shared)), shared, 'guardar y volver a leer no cambia nada');
+  assert.throws(() => plan({ tables: [{ name: 'Centro', branchIds: [], tiers: [] }] }), /tabulador «Centro»/);
+});
+
+test('las tablas propias guardadas antes se convierten en tabuladores', () => {
+  const old = plan({ branches: [{ id: 1, name: 'Auroras', lat: 22.9, lng: LNG, tiers: [{ upTo: 5, fee: 25 }] }] });
+  assert.deepEqual(old.tables, [{ id: 'branch-1', name: 'Auroras', branchIds: [1], tiers: [{ upTo: 5, fee: 25 }] }]);
+  assert.equal(quoteByDistance(old, 22.9, LNG).fee, 25);
+});
+
 test('el área de cada sucursal se agranda en círculo y más allá de la tabla cobra el último costo', () => {
   const wide = plan({ branches: [{ id: 1, name: 'Auroras', lat: 22.9, lng: LNG, coverage: { type: 'circle', km: 8 } }] });
   const quote = quoteByDistance(wide, north(7), LNG);

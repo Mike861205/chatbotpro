@@ -1,5 +1,6 @@
 /**
- * Envío a domicilio por distancia: cada sucursal tiene un punto en el mapa y una tabla de costos por km.
+ * Envío a domicilio por distancia: cada sucursal tiene un punto en el mapa y un tabulador de costos por km.
+ * Un tabulador (`tables`) se comparte entre las sucursales que se le liguen; las que no están en ninguno usan el general.
  *
  * Cada sucursal tiene un área (`coverage`): automática (hasta el último rango), un círculo de N km o una forma libre.
  *
@@ -15,7 +16,7 @@ const CONFIG_KEY = 'delivery_distance_json';
 const MODES = ['zones', 'distance'];
 // «Por calles» = línea recta + 30 %, el rodeo típico dentro de una ciudad.
 const MEASURES = { road: 1.3, straight: 1 };
-const LIMITS = { tiers: 20, branches: 200, areas: 100, points: 200, km: 500, fee: 100000 };
+const LIMITS = { tiers: 20, tables: 50, branches: 200, areas: 100, points: 200, km: 500, fee: 100000 };
 const COLOR = /^#[0-9a-f]{6}$/i;
 
 function pointInPolygon(point, polygon) {
@@ -82,6 +83,26 @@ function normalizeCoverage(raw, name) {
   return null;
 }
 
+/** Tabuladores compartidos. Una sucursal pertenece a uno solo: si viene repetida, gana el primero. */
+function normalizeTables(input) {
+  // Lo guardado antes de los tabuladores: cada «tabla propia» de una sucursal pasa a ser su tabulador.
+  const raw = Array.isArray(input.tables) ? input.tables : (Array.isArray(input.branches) ? input.branches : [])
+    .filter((item) => Array.isArray(item?.tiers))
+    .map((item) => ({ id: `branch-${item.id}`, name: item.name, branchIds: [item.id], tiers: item.tiers }));
+  const taken = new Set();
+  return raw.slice(0, LIMITS.tables).map((table, index) => {
+    const name = String(table?.name || '').trim().slice(0, 60) || `Tabulador ${index + 2}`;
+    const branchIds = [];
+    for (const value of Array.isArray(table?.branchIds) ? table.branchIds.slice(0, LIMITS.branches) : []) {
+      const id = Number(value);
+      if (!Number.isInteger(id) || id <= 0 || taken.has(id)) continue;
+      taken.add(id);
+      branchIds.push(id);
+    }
+    return { id: String(table?.id || `tab-${index + 1}`).slice(0, 60), name, branchIds, tiers: normalizeTiers(table?.tiers, `el tabulador «${name}»`) };
+  });
+}
+
 /** Valida lo que manda el panel. Lanza un error que se puede mostrar tal cual. */
 function normalizeDistanceConfig(raw) {
   let input = raw;
@@ -90,6 +111,7 @@ function normalizeDistanceConfig(raw) {
   }
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('La configuración de envío por distancia no es válida');
 
+  const tables = normalizeTables(input);
   const branches = [];
   for (const item of Array.isArray(input.branches) ? input.branches.slice(0, LIMITS.branches) : []) {
     const id = Number(item?.id);
@@ -98,7 +120,7 @@ function normalizeDistanceConfig(raw) {
     const name = String(item.name || '').trim().slice(0, 100);
     branches.push({
       id, name, lat: point[0], lng: point[1],
-      tiers: Array.isArray(item.tiers) ? normalizeTiers(item.tiers, `la tabla de ${name || 'la sucursal'}`) : null,
+      tiers: tables.find((table) => table.branchIds.includes(id))?.tiers || null,
       coverage: normalizeCoverage(item.coverage, name),
     });
   }
@@ -112,7 +134,7 @@ function normalizeDistanceConfig(raw) {
     return { id: String(area?.id || `area-${index + 1}`).slice(0, 60), name, branchId, color: COLOR.test(area?.color) ? area.color : '#0ea5e9', points };
   });
 
-  return { measure: MEASURES[input.measure] ? input.measure : 'road', tiers: normalizeTiers(input.tiers, 'la tabla general'), branches, areas };
+  return { measure: MEASURES[input.measure] ? input.measure : 'road', tiers: normalizeTiers(input.tiers, 'la tabla general'), tables, branches, areas };
 }
 
 /** Lo que usa el pedido: `null` si el negocio cobra por zonas. Una configuración dañada queda sin sucursales → «por validar». */

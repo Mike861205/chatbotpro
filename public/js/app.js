@@ -4671,6 +4671,8 @@ function expenseCategoryTag(row) {
   return `<span class="exp-cat exp-k-${kind.tone}"><i class="ph-bold ${kind.icon}" aria-hidden="true"></i>${esc(name)}</span>`;
 }
 
+const PAST_EXPENSE_LOCK = '<span class="hint" title="Las cajas sólo borran gastos de hoy. Pide al dueño que borre este."><i class="ph-bold ph-lock-key" aria-hidden="true"></i> Sólo el dueño</span>';
+
 function renderExpenseTable(expenses) {
   const rows = Array.isArray(expenses) ? expenses : [];
   COSTING_EXPENSE_PAGE = Math.min(COSTING_EXPENSE_PAGE, Math.max(1, Math.ceil(rows.length / COSTING_EXPENSE_PAGE_SIZE)));
@@ -4686,7 +4688,7 @@ function renderExpenseTable(expenses) {
     <td>${esc(String(expense.expense_date || '').slice(0, 10))}</td><td><b>${esc(expense.concept)}</b>${expense.notes ? `<small class="costing-expense-note">${esc(expense.notes)}</small>` : ''}</td>
     <td>${expenseCategoryTag(expense)}</td><td>${esc(expense.branch_name)}</td>
     <td><span class="exp-who">${esc(expense.created_by || '—')}<small>${expense.source === 'pos' ? 'Punto de venta' : 'Manual'}</small></span></td><td class="exp-amount"><b>${fmtMoney(expense.amount)}</b></td>
-    <td>${ME?.role === 'owner' || isCashierUser() ? `<button type="button" class="btn btn-ghost btn-sm costing-delete-expense" data-expense-id="${expense.id}" title="Borrar operación" aria-label="Borrar operación ${esc(expense.concept)}"><i class="ph-bold ph-trash"></i> Borrar</button>` : ''}</td></tr>`).join('')}</tbody></table>`;
+    <td>${expense.locked ? PAST_EXPENSE_LOCK : ME?.role === 'owner' || isCashierUser() ? `<button type="button" class="btn btn-ghost btn-sm costing-delete-expense" data-expense-id="${expense.id}" title="Borrar operación" aria-label="Borrar operación ${esc(expense.concept)}"><i class="ph-bold ph-trash"></i> Borrar</button>` : ''}</td></tr>`).join('')}</tbody></table>`;
   host.querySelectorAll('.costing-delete-expense').forEach((button) => button.addEventListener('click', () => {
     const expense = rows.find((row) => Number(row.id) === Number(button.dataset.expenseId));
     if (expense) openDeleteExpenseModal(expense);
@@ -8442,8 +8444,12 @@ function buildThermalTicketDocument(ticket, widthOverride = null, autoPrint = tr
     ? (breakdownObj.cardType === 'debit' ? 'Tarjeta de débito' : breakdownObj.cardType === 'credit' ? 'Tarjeta de crédito' : 'Tarjeta')
     : posMethodLabel(method, breakdownObj);
   const isMixed = ticket.paymentMethod === 'mixed';
+  // El nombre del medio de pago puede partirse en dos renglones (los importes no). Si no cabe en el papel,
+  // la impresora encoge TODO el ticket: «Transferencia · Mercado Pago» lo dejaba al 86 % en 80 mm.
+  const onlineSource = ticket.paymentMethod === 'transfer' ? String(breakdownObj.transferSource || '') : '';
+  const methodCell = onlineSource ? `Transferencia<br>${esc(onlineSource)}` : esc(ticketPaymentLabel(ticket.paymentMethod || 'cash'));
   const breakdownLines = ['cash', 'card', 'transfer', 'platform']
-    .filter((method) => Number(breakdownObj[method]) > 0)
+    .filter((method) => Number(breakdownObj[method]) > 0 && !onlineSource) // con proveedor, «Método» ya lo dice y el total es el mismo
     .map((method) => `<tr><td>${esc(ticketPaymentLabel(method))}</td><td class="r">${esc(fmtMoney(breakdownObj[method], currency))}</td></tr>`)
     .join('');
 
@@ -8497,6 +8503,8 @@ function buildThermalTicketDocument(ticket, widthOverride = null, autoPrint = tr
     table { width: 100%; border-collapse: collapse; }
     td { padding: 4px 2px; vertical-align: top; }
     td.r { text-align: right; white-space: nowrap; }
+    td.r.wrap, td.r small { white-space: normal; }
+    td.paid-online { text-align: center; font-weight: 900; border: 2px solid #000; }
     .item-selection { margin-top: 2px; font-size: ${Math.max(fontPx - 1, 10)}px; font-weight: 700; line-height: 1.3; overflow-wrap: anywhere; }
     .item-selection span { font-weight: 900; }
     .item-price { font-size: ${Math.max(fontPx - 2, 10)}px; color: #555; }
@@ -8547,7 +8555,7 @@ function buildThermalTicketDocument(ticket, widthOverride = null, autoPrint = tr
     ${isRoundTicket
       ? `<tr><td>Total ronda ${esc(String(ticket.roundNumber))}</td><td class="r">${esc(fmtMoney(subtotal, currency))}</td></tr>
          <tr><td class="tot">ACUMULADO MESA</td><td class="tot r">${esc(fmtMoney(total, currency))}</td></tr>`
-      : `${ticket.paymentPending ? `<tr><td><b>ESTADO</b></td><td class="r"><b>PENDIENTE DE COBRO</b></td></tr><tr><td>Pago indicado</td><td class="r">${esc(ticketPaymentLabel(ticket.paymentMethod || 'cash'))}</td></tr>` : isPendingCredit ? `<tr><td><b>CONCEPTO</b></td><td class="r"><b>VENTA A CRÉDITO</b></td></tr><tr><td>Estado</td><td class="r"><b>SALDO PENDIENTE</b></td></tr>` : `<tr><td>Método</td><td class="r">${esc(ticketPaymentLabel(ticket.paymentMethod || 'cash'))}</td></tr>`}
+      : `${ticket.paymentPending ? `<tr><td><b>ESTADO</b></td><td class="r"><b>PENDIENTE DE COBRO</b></td></tr><tr><td>Pago indicado</td><td class="r wrap">${methodCell}</td></tr>` : isPendingCredit ? `<tr><td><b>CONCEPTO</b></td><td class="r"><b>VENTA A CRÉDITO</b></td></tr><tr><td>Estado</td><td class="r"><b>SALDO PENDIENTE</b></td></tr>` : `<tr><td>Método</td><td class="r wrap">${methodCell}</td></tr>${onlineSource && breakdownObj.online ? '<tr><td colspan="2" class="paid-online">PAGADO EN LÍNEA</td></tr>' : ''}`}
     ${breakdownLines}
     ${Number(ticket.deliveryFee || 0) > 0
       ? `<tr><td>Subtotal</td><td class="r">${esc(fmtMoney(subtotal, currency))}</td></tr><tr><td>&#x1F6F5; Envío domicilio</td><td class="r">+ ${esc(fmtMoney(Number(ticket.deliveryFee), currency))}</td></tr>`
@@ -11939,6 +11947,11 @@ function updatePosCloseDifference() {
   }
 }
 
+// Candado del dueño: con el interruptor apagado, la caja sólo borra gastos y retiros de hoy, con NIP.
+function posMovementTodayOnly(row) {
+  return ME?.role === 'cashier' && row.kind !== 'income' && POS_OVERVIEW?.policy?.cashierDeletePastExpenses === false;
+}
+
 function renderPosMovementHistory() {
   const session = POS_OVERVIEW?.activeSession;
   if (!session) return toast('Abre una caja para registrar operaciones', true);
@@ -11967,7 +11980,7 @@ function renderPosMovementHistory() {
                   <td><b class="pos-mov-amount">${fmtMoney(row.amount)}</b></td>
                   <td class="pos-mov-note" title="${esc(row.note || '')}">${row.category_name ? `<b>${esc(row.category_name)}</b><br>` : ''}${esc(row.note || '—')}</td>
                   <td class="pos-mov-time">${esc(row.created_at || '')}</td>
-                  <td><button type="button" class="btn btn-ghost btn-sm" data-delete-pos-movement="${Number(row.id)}" aria-label="Borrar ${esc(posMovementLabel(row.kind))}"><i class="ph-bold ph-trash"></i> Borrar</button></td>
+                  <td>${posMovementTodayOnly(row) && row.is_today !== true ? PAST_EXPENSE_LOCK : `<button type="button" class="btn btn-ghost btn-sm" data-delete-pos-movement="${Number(row.id)}" aria-label="Borrar ${esc(posMovementLabel(row.kind))}"><i class="ph-bold ph-trash"></i> Borrar</button>`}</td>
                 </tr>`).join('')}
             </tbody>
           </table>
@@ -12213,7 +12226,7 @@ $('#posMovementHistory')?.addEventListener('click', (event) => {
   if (!row) return toast('Actualiza la caja para encontrar esta operación', true);
   $('#posMovementDeleteDetail').textContent = `${posMovementLabel(row.kind)} · ${fmtMoney(row.amount)} · ${row.note || 'Sin motivo'}. El borrado quedará registrado.`;
   $('#posMovementDeleteModal').dataset.movementId = String(row.id);
-  const requirePin = Boolean(POS_OVERVIEW?.policy?.movementDeleteRequirePin);
+  const requirePin = Boolean(POS_OVERVIEW?.policy?.movementDeleteRequirePin) || posMovementTodayOnly(row);
   $('#posMovementDeletePinWrap').hidden = !requirePin;
   $('#posMovementDeletePin').required = requirePin;
   $('#posMovementDeletePin').value = '';
@@ -17786,6 +17799,7 @@ async function fillConfigForm() {
   $('#cfgReprintEnabled').checked = SETTINGS.pos_reprint_enabled === '1';
   $('#cfgReprintRequirePin').checked = SETTINGS.pos_reprint_require_pin === '1';
   $('#cfgPaymentChangeRequirePin').checked = SETTINGS.pos_payment_change_require_pin === '1';
+  $('#cfgCashierDeletePast').checked = SETTINGS.pos_cashier_delete_past_expenses !== '0';
   $('#cfgAuthorizationPin').value = '';
   $('#posAuthorizationPinStatus').textContent = SETTINGS.authorization_pin_configured ? 'NIP configurado' : 'NIP no configurado';
   $('#cfgTicketWidth').value = String(Number(SETTINGS.ticket_width_mm || 80));
@@ -17938,7 +17952,7 @@ $('#configForm').addEventListener('submit', async (e) => {
 $('#operationPolicyForm')?.addEventListener('submit', async (event) => {
   event.preventDefault();
   const pin = String($('#cfgAuthorizationPin').value || '').trim();
-  if (($('#cfgRoundEditRequirePin').checked || $('#cfgCancelRequirePin').checked || $('#cfgCloseRequireApproval').checked || $('#cfgMovementDeleteRequirePin').checked || $('#cfgReprintRequirePin').checked || $('#cfgPaymentChangeRequirePin').checked) && !pin && !SETTINGS.authorization_pin_configured) {
+  if (($('#cfgRoundEditRequirePin').checked || $('#cfgCancelRequirePin').checked || $('#cfgCloseRequireApproval').checked || $('#cfgMovementDeleteRequirePin').checked || $('#cfgReprintRequirePin').checked || $('#cfgPaymentChangeRequirePin').checked || (ME?.role === 'owner' && !$('#cfgCashierDeletePast').checked)) && !pin && !SETTINGS.authorization_pin_configured) {
     return toast('Configura un NIP antes de activar la autorización', true);
   }
   const fd = new FormData();
@@ -17952,6 +17966,7 @@ $('#operationPolicyForm')?.addEventListener('submit', async (event) => {
     fd.append('pos_reprint_enabled', $('#cfgReprintEnabled').checked ? '1' : '0');
     fd.append('pos_reprint_require_pin', $('#cfgReprintRequirePin').checked ? '1' : '0');
     fd.append('pos_payment_change_require_pin', $('#cfgPaymentChangeRequirePin').checked ? '1' : '0');
+    fd.append('pos_cashier_delete_past_expenses', $('#cfgCashierDeletePast').checked ? '1' : '0');
   }
   if (pin) fd.append('pos_authorization_pin', pin);
   await api('/api/settings', { method: 'PUT', body: fd });

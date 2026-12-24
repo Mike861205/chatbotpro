@@ -17,6 +17,7 @@ const { ensureBranchStockSchema, initializeBranchStock, applyBranchSaleStock, re
 const { attachStockDeductionsToItems, loadDineInSkipIds } = require('../utils/recipes');
 const { loadLiveCosts } = require('../utils/liveCosts');
 const { DUPLICATE_WINDOW_SECONDS, cleanRequestId, lockSubmission, duplicateMessage } = require('../utils/submissionGuard');
+const { PAST_EXPENSE_DELETE_KEY, PAST_EXPENSE_DELETE_MESSAGE, pastExpenseDeleteAllowed } = require('../utils/expenseDeletePolicy');
 const { ensureHandoverSchema, loadHandoverReference, readHandover, saveHandover } = require('../utils/cashHandover');
 const { emitNewOrder, emitSelfServiceStatus, sendTenantPush } = require('../notifications');
 const {
@@ -127,7 +128,7 @@ const SALES_HISTORY_FILTERS = new Set(['today', 'week', 'month', 'custom']);
 const CHATBOT_IMPORTABLE_STATUSES = new Set(['pendiente', 'confirmado', 'preparando', 'enviado']);
 
 async function getPosPolicy(t) {
-  const keys = ['pos_round_edit_enabled', 'pos_round_edit_require_pin', 'pos_same_day_cancel_enabled', 'pos_cancel_require_pin', 'pos_authorization_pin_hash', 'pos_cashier_cards_json', 'pos_close_require_approval', 'pos_movement_delete_require_pin', 'pos_reprint_enabled', 'pos_reprint_require_pin', 'pos_payment_change_require_pin'];
+  const keys = ['pos_round_edit_enabled', 'pos_round_edit_require_pin', 'pos_same_day_cancel_enabled', 'pos_cancel_require_pin', 'pos_authorization_pin_hash', 'pos_cashier_cards_json', 'pos_close_require_approval', 'pos_movement_delete_require_pin', 'pos_reprint_enabled', 'pos_reprint_require_pin', 'pos_payment_change_require_pin', PAST_EXPENSE_DELETE_KEY];
   const rows = await t.all('SELECT key, value FROM {s}.settings WHERE key = ANY($1::text[])', [keys]);
   const values = Object.fromEntries(rows.map((row) => [row.key, row.value]));
   return {
@@ -139,6 +140,7 @@ async function getPosPolicy(t) {
     cashierCards: (() => { try { const cards = JSON.parse(values.pos_cashier_cards_json || 'null'); return Array.isArray(cards) ? cards : null; } catch { return null; } })(),
     closeRequireApproval: values.pos_close_require_approval === '1',
     movementDeleteRequirePin: values.pos_movement_delete_require_pin === '1',
+    cashierDeletePastExpenses: pastExpenseDeleteAllowed(values[PAST_EXPENSE_DELETE_KEY]),
     reprintEnabled: values.pos_reprint_enabled === '1',
     reprintRequirePin: values.pos_reprint_require_pin === '1',
     paymentChangeRequirePin: values.pos_payment_change_require_pin === '1',
@@ -869,7 +871,8 @@ async function listRecentMovements(t, sessionId) {
   if (!sessionId) return [];
   return t.all(
     `SELECT id, kind, amount::float AS amount, note, created_by, category_name,
-            to_char(created_at AT TIME ZONE '${tenantTimeZone(t)}', 'DD Mon YYYY, HH24:MI') AS created_at
+            to_char(created_at AT TIME ZONE '${tenantTimeZone(t)}', 'DD Mon YYYY, HH24:MI') AS created_at,
+            ((created_at AT TIME ZONE '${tenantTimeZone(t)}')::date = (now() AT TIME ZONE '${tenantTimeZone(t)}')::date) AS is_today
      FROM {s}.pos_cash_movements
      WHERE session_id = $1
      ORDER BY id DESC`,
@@ -1655,6 +1658,7 @@ router.get('/overview', async (req, res, next) => {
         cashierCards: policy.cashierCards,
         closeRequireApproval: policy.closeRequireApproval,
         movementDeleteRequirePin: policy.movementDeleteRequirePin,
+        cashierDeletePastExpenses: policy.cashierDeletePastExpenses,
         reprintEnabled: policy.reprintEnabled,
         reprintRequirePin: policy.reprintRequirePin,
         paymentChangeRequirePin: policy.paymentChangeRequirePin,
@@ -2453,16 +2457,24 @@ router.delete('/movements/:id', movementDeleteLimiter, async (req, res, next) =>
     if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ error: 'Movimiento inválido' });
     if (!['owner', 'cashier'].includes(req.user.role)) return res.status(403).json({ error: 'No tienes permiso para borrar movimientos' });
     const policy = await getPosPolicy(req.tdb);
-    const authorizedBy = await authorizePosAction(req.tdb, req.body?.pin, policy.movementDeleteRequirePin);
+    let authorizedBy = await authorizePosAction(req.tdb, req.body?.pin, policy.movementDeleteRequirePin);
+    const todayOnly = req.user.role === 'cashier' && !policy.cashierDeletePastExpenses;
     const result = await req.tdb.tx(async (tx) => {
       const session = await getOpenSession(tx, userSessionContext(req.user, req));
       if (!session) throw Object.assign(new Error('Abre la caja correspondiente antes de borrar el movimiento'), { statusCode: 400 });
       await tx.get('SELECT id FROM {s}.pos_sessions WHERE id=$1 AND status=$2 FOR UPDATE', [session.id, 'open']);
       const movement = await tx.get(
-        'SELECT id, session_id, kind, amount, note, created_by, created_at, category_id, category_name FROM {s}.pos_cash_movements WHERE id=$1 AND session_id=$2 FOR UPDATE',
+        `SELECT id, session_id, kind, amount, note, created_by, created_at, category_id, category_name,
+                ((created_at AT TIME ZONE '${tenantTimeZone(req.tdb)}')::date = (now() AT TIME ZONE '${tenantTimeZone(req.tdb)}')::date) AS is_today
+           FROM {s}.pos_cash_movements WHERE id=$1 AND session_id=$2 FOR UPDATE`,
         [id, session.id]
       );
       if (!movement) throw Object.assign(new Error('Movimiento no encontrado en esta caja'), { statusCode: 404 });
+      // Candado del dueño: gastos y retiros de la caja sólo si son de hoy, y con NIP aunque no se pida para lo demás.
+      if (todayOnly && movement.kind !== 'income') {
+        if (movement.is_today !== true) throw Object.assign(new Error(PAST_EXPENSE_DELETE_MESSAGE), { statusCode: 403 });
+        if (!authorizedBy) authorizedBy = await authorizePosAction(tx, req.body?.pin, true);
+      }
       await tx.run(
         `INSERT INTO {s}.deleted_pos_cash_movements
          (movement_id, session_id, branch_id, kind, amount, note, created_by, original_created_at, deleted_by, authorized_by, category_id, category_name, deleted_role)
