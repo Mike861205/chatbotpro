@@ -6727,6 +6727,11 @@ function buildComandaHtml(order, areaItems, areaLabel, widthOverride = null, aut
     <div class="center headline">COMANDA #${esc(String(order.id || ''))}</div>
     ${reprintBannerHtml(order?.reprintCopy)}
     ${areaHeader}
+    ${areaLabel ? '' : webPaymentStampHtml(webPaymentStamp(
+      order?.source_channel || order?.sourceChannel,
+      order?.payment_method || order?.paymentMethod,
+      order?.payment_breakdown || order?.paymentBreakdown,
+    ), fontPx, widthMm)}
     <div class="center meta">${createdAt}</div>
     ${scheduledFor ? `<div class="center headline">PROGRAMADO: ${scheduledFor}</div>` : ''}
     <div class="meta"><b>Cliente:</b> ${customerName}${customerPhone ? ` · ${customerPhone}` : ''}</div>
@@ -8369,6 +8374,7 @@ function buildPosTicketData() {
       deliveryFee: Number(LAST_POS_SALE.deliveryFee || 0),
       total: Number(LAST_POS_SALE.total || 0),
       paymentBreakdown: LAST_POS_SALE.paymentBreakdown || null,
+      sourceChannel: LAST_POS_SALE.sourceChannel || LAST_POS_SALE.source_channel || '',
       cashReceived: moneyNum(LAST_POS_SALE.cashReceived || 0),
       cashChange: moneyNum(LAST_POS_SALE.cashChange || 0),
       notes: LAST_POS_SALE.notes || '',
@@ -8387,6 +8393,35 @@ function buildPosTicketData() {
     };
   }
   return null;
+}
+
+/**
+ * En caja la tienda web cobra todo como «Transferencia»; esto distingue lo que el cliente ya pagó
+ * en línea (Mercado Pago, Stripe, PayPal) de la transferencia que el negocio todavía debe comprobar.
+ */
+function webPaymentStamp(source, method, breakdown) {
+  if (method !== 'transfer') return null;
+  if (breakdown?.online) {
+    return { paid: true, title: 'CLIENTE YA PAGÓ', detail: `Pagado en línea${breakdown.transferSource ? ` · ${breakdown.transferSource}` : ''}` };
+  }
+  return source === 'web' ? { paid: false, title: 'PENDIENTE DE PAGO', detail: 'PEDIR FOTO DE LA TRANSFERENCIA' } : null;
+}
+
+/** Recuadro en letras grandes para el papel; el texto se parte antes que encoger el ticket. */
+function webPaymentStampHtml(stamp, fontPx, widthMm) {
+  if (!stamp) return '';
+  const max = widthMm >= 80 ? 30 : 22;
+  return `<div style="margin:9px 0;padding:8px 4px;border:4px ${stamp.paid ? 'solid' : 'dashed'} #000;text-align:center;font-weight:900;line-height:1.2;overflow-wrap:anywhere">
+    <div style="font-size:${Math.min(fontPx + 8, max)}px">${esc(stamp.title)}</div>
+    <div style="font-size:${Math.min(fontPx + 1, max - 6)}px">${esc(stamp.detail)}</div>
+  </div>`;
+}
+
+/** La misma señal, corta, para las listas de pedidos en pantalla. */
+function webPaymentBadge(order) {
+  const stamp = webPaymentStamp(order?.source_channel, order?.payment_method, order?.payment_breakdown);
+  if (!stamp) return '';
+  return `<br><span class="web-pay-badge ${stamp.paid ? 'paid' : 'pending'}">${stamp.paid ? 'YA PAGÓ' : 'PENDIENTE DE FOTO'}</span>`;
 }
 
 function buildThermalTicketDocument(ticket, widthOverride = null, autoPrint = true) {
@@ -8438,6 +8473,7 @@ function buildThermalTicketDocument(ticket, widthOverride = null, autoPrint = tr
     : '';
 
   const breakdownObj = ticket.paymentBreakdown || {};
+  const paymentStamp = ticket.paymentPending ? null : webPaymentStamp(ticket.sourceChannel, ticket.paymentMethod, breakdownObj);
   const isPendingCredit = ticket.paymentStatus === 'pending' || (ticket.paymentStatus == null && ticket.paymentMethod === 'credit');
   const isSettledCredit = !isPendingCredit && Number(breakdownObj.creditOriginalAmount || 0) > 0;
   const ticketPaymentLabel = (method) => method === 'card'
@@ -8504,7 +8540,6 @@ function buildThermalTicketDocument(ticket, widthOverride = null, autoPrint = tr
     td { padding: 4px 2px; vertical-align: top; }
     td.r { text-align: right; white-space: nowrap; }
     td.r.wrap, td.r small { white-space: normal; }
-    td.paid-online { text-align: center; font-weight: 900; border: 2px solid #000; }
     .item-selection { margin-top: 2px; font-size: ${Math.max(fontPx - 1, 10)}px; font-weight: 700; line-height: 1.3; overflow-wrap: anywhere; }
     .item-selection span { font-weight: 900; }
     .item-price { font-size: ${Math.max(fontPx - 2, 10)}px; color: #555; }
@@ -8537,6 +8572,7 @@ function buildThermalTicketDocument(ticket, widthOverride = null, autoPrint = tr
   <div class="center meta">Ticket ${esc(ticketId)}</div>
   <div class="center meta">${esc(ticket.createdAt)}</div>
   <div class="center meta">Cajero: ${seller}</div>
+  ${webPaymentStampHtml(paymentStamp, fontPx, widthMm)}
   ${ticket.isPreTicket ? '<div class="credit-state"><strong>PRE-CUENTA</strong><span>NO ES COMPROBANTE DE PAGO</span></div>' : ''}
   ${isPendingCredit ? `<div class="credit-state"><strong>VENTA A CRÉDITO</strong><span>SALDO PENDIENTE · NO PAGADO</span><span>${esc(fmtMoney(Number(ticket.amountDue ?? total), currency))}</span></div>` : ''}
   ${isSettledCredit ? `<div class="credit-state"><strong>CRÉDITO LIQUIDADO</strong><span>${sarCreditAdjustment >= total ? 'Saldado con nota de crédito SAR' : `Pagado con ${esc(ticketPaymentLabel(ticket.paymentMethod))}`}</span>${ticket.creditPaidAt ? `<span>${esc(String(ticket.creditPaidAt))}</span>` : ''}</div>` : ''}
@@ -8555,7 +8591,7 @@ function buildThermalTicketDocument(ticket, widthOverride = null, autoPrint = tr
     ${isRoundTicket
       ? `<tr><td>Total ronda ${esc(String(ticket.roundNumber))}</td><td class="r">${esc(fmtMoney(subtotal, currency))}</td></tr>
          <tr><td class="tot">ACUMULADO MESA</td><td class="tot r">${esc(fmtMoney(total, currency))}</td></tr>`
-      : `${ticket.paymentPending ? `<tr><td><b>ESTADO</b></td><td class="r"><b>PENDIENTE DE COBRO</b></td></tr><tr><td>Pago indicado</td><td class="r wrap">${methodCell}</td></tr>` : isPendingCredit ? `<tr><td><b>CONCEPTO</b></td><td class="r"><b>VENTA A CRÉDITO</b></td></tr><tr><td>Estado</td><td class="r"><b>SALDO PENDIENTE</b></td></tr>` : `<tr><td>Método</td><td class="r wrap">${methodCell}</td></tr>${onlineSource && breakdownObj.online ? '<tr><td colspan="2" class="paid-online">PAGADO EN LÍNEA</td></tr>' : ''}`}
+      : `${ticket.paymentPending ? `<tr><td><b>ESTADO</b></td><td class="r"><b>PENDIENTE DE COBRO</b></td></tr><tr><td>Pago indicado</td><td class="r wrap">${methodCell}</td></tr>` : isPendingCredit ? `<tr><td><b>CONCEPTO</b></td><td class="r"><b>VENTA A CRÉDITO</b></td></tr><tr><td>Estado</td><td class="r"><b>SALDO PENDIENTE</b></td></tr>` : `<tr><td>Método</td><td class="r wrap">${methodCell}</td></tr>`}
     ${breakdownLines}
     ${Number(ticket.deliveryFee || 0) > 0
       ? `<tr><td>Subtotal</td><td class="r">${esc(fmtMoney(subtotal, currency))}</td></tr><tr><td>&#x1F6F5; Envío domicilio</td><td class="r">+ ${esc(fmtMoney(Number(ticket.deliveryFee), currency))}</td></tr>`
@@ -8811,6 +8847,7 @@ function printPosSaleById(id) {
     total: Number(sale.total || 0),
     amountDue: Number(sale.amount_due ?? sale.total ?? 0),
     paymentBreakdown: sale.payment_breakdown || null,
+    sourceChannel: sale.source_channel || '',
     customerName: sale.payment_breakdown?.creditCustomerName || '',
     customerPhone: sale.payment_breakdown?.creditCustomerPhone || '',
     suppressInvoice: sale.payment_status === 'pending',
@@ -11576,7 +11613,7 @@ async function loadPosChatbotQueue(page = 1) {
             <div class="pos-chatbot-kv"><span>Cliente</span><div><b>${esc(order.customer_name || 'Cliente')}</b><br>${esc(order.customer_phone || '—')}</div></div>
             <div class="pos-chatbot-kv"><span>Total</span><b>${fmtMoney(order.total)}</b></div>
             <div class="pos-chatbot-kv"><span>Entrega</span><div>${esc(chatbotDeliveryLabel(order))}<br><small style="color:var(--ink-3)">${esc(locationText)}</small></div></div>
-            <div class="pos-chatbot-kv"><span>Pago</span><b>${esc(posMethodLabel(order.payment_method || 'cash', order.payment_breakdown))}</b></div>
+            <div class="pos-chatbot-kv"><span>Pago</span><div><b>${esc(posMethodLabel(order.payment_method || 'cash', order.payment_breakdown))}</b>${webPaymentBadge(order)}</div></div>
             <div class="pos-chatbot-kv"><span>Productos</span><div>${esc(items || '—')}</div></div>
             <div class="pos-chatbot-kv"><span>Estado</span><div>${chatbotOrderStatusBadge(order.status)}</div></div>
             <div class="pos-chatbot-kv"><span>${order.scheduled_for_label ? 'Programado' : 'Fecha'}</span><div>${esc(order.scheduled_for_label || order.created_at || '')}</div></div>
@@ -11603,7 +11640,7 @@ async function loadPosChatbotQueue(page = 1) {
           <td class="td-cliente"><b>${esc(order.customer_name || 'Cliente')}</b><div style="font-size:12px;color:var(--ink-3)">${esc(order.customer_phone || '—')}</div></td>
           <td class="td-productos">${esc(items || '—')}</td>
           <td class="td-entrega">${esc(chatbotDeliveryLabel(order))}${locationLine}${noteLine}</td>
-          <td class="td-pago">${esc(posMethodLabel(order.payment_method || 'cash', order.payment_breakdown))}</td>
+          <td class="td-pago">${esc(posMethodLabel(order.payment_method || 'cash', order.payment_breakdown))}${webPaymentBadge(order)}</td>
           <td class="td-total"><b>${fmtMoney(order.total)}</b></td>
           <td class="td-estado">${chatbotOrderStatusBadge(order.status)}</td>
           <td class="td-fecha">${order.scheduled_for_label ? `<b style="color:var(--primary)">Programado</b><br>${esc(order.scheduled_for_label)}` : esc(order.created_at || '')}</td>
@@ -11661,6 +11698,7 @@ async function importChatbotOrderToPos(orderId) {
       items: Array.isArray(sale.items) ? sale.items : [],
       paymentMethod: sale.payment_method || 'cash',
       paymentBreakdown: sale.payment_breakdown || null,
+      sourceChannel: sale.source_channel || '',
       cashReceived: Number(sale.cash_received || 0),
       cashChange: Number(sale.cash_change || 0),
       notes: String(sale.notes || ''),

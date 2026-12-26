@@ -183,6 +183,9 @@ button { font-family: inherit; cursor: pointer; border: 0; }
 .ck-action span { font-size: 16px; font-weight: 800; }
 .ck-action:active { transform: scale(0.97); }
 .ck-action:disabled { opacity: 0.45; cursor: not-allowed; }
+.ck-action.working:disabled { opacity: 1; cursor: progress; }
+.ck-action.working i { animation: ck-spin 0.9s linear infinite; }
+@keyframes ck-spin { to { transform: rotate(360deg); } }
 .ck-action-in i { color: var(--ck-green); }
 .ck-action-out i { color: var(--ck-red); }
 .ck-action-break i { color: var(--ck-amber); }

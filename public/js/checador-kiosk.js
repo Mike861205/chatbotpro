@@ -108,8 +108,9 @@
     });
   }
 
-  async function post(path, body) {
+  async function post(path, body, options = {}) {
     const response = await fetch(`${BASE}${path}`, {
+      ...options,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body || {}),
@@ -305,8 +306,9 @@
       </div>`;
     } else actions.innerHTML = STATE.available.map((type, index) => {
       const meta = PUNCH_LABELS[type] || PUNCH_LABELS.in;
-      return `<button type="button" class="ck-action ck-action-${meta.tone} ${index === 0 ? 'primary' : ''}" data-punch="${type}">
-        <i class="ph-fill ${meta.icon}"></i><span>${meta.label}</span>
+      const forgot = type === 'out' && STATE.missing_entry;
+      return `<button type="button" class="ck-action ck-action-${meta.tone} ${index === 0 ? 'primary' : ''}" data-punch="${type}"${forgot ? ' data-confirm="Toca otra vez para confirmar"' : ''}>
+        <i class="ph-fill ${meta.icon}"></i><span>${forgot ? 'Salida (olvidé mi entrada)' : meta.label}</span>
       </button>`;
     }).join('');
 
@@ -535,11 +537,42 @@
   }
 
   /* ─────────── Registro de la checada ─────────── */
+  /**
+   * Mientras se guarda, el botón elegido lo dice y la pantalla no se reinicia: sin esto
+   * el botón sólo se apagaba con la cuenta regresiva corriendo y parecía no haber hecho nada.
+   * Devuelve la función que deja la pantalla como estaba.
+   */
+  function showSaving(type) {
+    clearTimeout(idleTimer);
+    clearInterval(countdownTimer);
+    const controls = [...document.querySelectorAll('.ck-action'), $('#ckCancelBtn')];
+    controls.forEach((control) => { control.disabled = true; });
+    const button = document.querySelector(`.ck-action[data-punch="${type}"]`);
+    const icon = button?.querySelector('i');
+    const label = button?.querySelector('span');
+    const previous = { icon: icon?.className, label: label?.textContent };
+    if (button) {
+      button.classList.add('working');
+      icon.className = 'ph-bold ph-circle-notch';
+      label.textContent = `Registrando tu ${type === 'out' ? 'salida' : 'entrada'}…`;
+    }
+    $('#ckCountdown').textContent = 'Espera un momento, estamos guardando tu checada.';
+    return () => {
+      controls.forEach((control) => { control.disabled = false; });
+      if (button) {
+        button.classList.remove('working');
+        icon.className = previous.icon;
+        label.textContent = previous.label;
+      }
+      $('#ckCountdown').textContent = '';
+    };
+  }
+
   async function punch(type) {
     if (busy || !SESSION) return;
     busy = true;
     showError('#ckActionError', '');
-    document.querySelectorAll('.ck-action').forEach((button) => { button.disabled = true; });
+    const restore = showSaving(type);
     try {
       const body = { session: SESSION, type };
       if (DEVICE?.device?.require_photo) {
@@ -551,12 +584,15 @@
         if (!LAST_POSITION) throw new Error('Activa la ubicación del dispositivo para poder checar');
         Object.assign(body, LAST_POSITION);
       }
-      const data = await post('/punch', body);
+      const data = await post('/punch', body, { signal: AbortSignal.timeout(45000) });
+      restore();
       vibrate([20, 50, 20]);
       renderDone(type, data);
     } catch (error) {
-      showError('#ckActionError', error.message);
-      document.querySelectorAll('.ck-action').forEach((button) => { button.disabled = false; });
+      restore();
+      showError('#ckActionError', error.name === 'TimeoutError'
+        ? 'La conexión tardó demasiado. Cancela y vuelve a identificarte para ver si quedó guardada.'
+        : error.message);
       armIdleReset();
     } finally {
       busy = false;
@@ -675,9 +711,16 @@
   $('#ckCancelBtn').addEventListener('click', () => resetToIdentify());
   $('#ckActions').addEventListener('click', (event) => {
     const button = event.target.closest('button[data-punch]');
-    if (button) punch(button.dataset.punch);
+    if (!button) return;
+    // La salida sin entrada cierra el día: pide un segundo toque.
+    if (button.dataset.confirm) {
+      button.querySelector('span').textContent = button.dataset.confirm;
+      delete button.dataset.confirm;
+      return;
+    }
+    punch(button.dataset.punch);
   });
-  $('#ckStageAction').addEventListener('pointerdown', () => { if (SESSION) armIdleReset(); });
+  $('#ckStageAction').addEventListener('pointerdown', () => { if (SESSION && !busy) armIdleReset(); });
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { stopScanner(); stopCamera(); }

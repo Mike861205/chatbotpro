@@ -403,6 +403,7 @@
           <div class="chk-today-state">
             <span class="chk-tag ${tone}">${esc(label)}</span>
             ${day.late_minutes ? `<span class="chk-tag warn">+${day.late_minutes} min tarde</span>` : ''}
+            ${day.missing_punch ? `<span class="chk-tag warn">Sin ${day.missing_punch === 'in' ? 'entrada' : 'salida'} · jornada promedio</span>` : ''}
             ${day.overtime_minutes ? `<span class="chk-tag info">Extra ${hours(day.overtime_minutes)} h</span>` : ''}
           </div>
           ${weekProgress?.goal_minutes ? `<div class="chk-today-week"><small>${esc(OVERVIEW.period?.label || 'Semana')}</small>${progressBar(weekProgress, { compact: true })}</div>` : ''}
@@ -662,7 +663,7 @@
             <td>${day.schedule ? `${esc(day.schedule.start)}–${esc(day.schedule.end)}` : '—'}</td>
             <td>${employeeClockTime(record.first_in ? record.first_in_minutes : null)}${day.late_minutes ? ` <span class="chk-tag warn">+${day.late_minutes}m</span>` : ''}</td>
             <td>${record.open_shift ? '<span class="chk-tag warn">Turno abierto</span>' : employeeClockTime(record.last_out ? record.last_out_minutes : null)}${day.early_leave_minutes ? ` <span class="chk-tag warn">-${day.early_leave_minutes}m</span>` : ''}</td>
-            <td class="num"><b>${hours(record.worked_minutes)}</b>${day.recorded ? ' <span class="chk-tag rest">Solo consulta</span>' : ''}</td>
+            <td class="num"><b>${hours(record.worked_minutes)}</b>${day.recorded ? ' <span class="chk-tag rest">Solo consulta</span>' : ''}${day.missing_punch ? ` <span class="chk-tag warn" title="Se contó la jornada promedio, sin tiempo extra">Sin ${day.missing_punch === 'in' ? 'entrada' : 'salida'} · promedio</span>` : ''}</td>
             <td class="num">${hours(record.break_minutes)}</td>
             <td class="num">${hours(day.overtime_minutes)}</td>
             <td><span class="chk-tag ${tone}">${esc(day.incidence ? day.incidence.label : label)}</span></td>
@@ -1132,6 +1133,11 @@
     $c('#chkSundayPremium').checked = Boolean(config.sunday_premium);
     $c('#chkRestOvertime').checked = Boolean(config.rest_day_counts_as_overtime);
     $c('#chkOpenShiftPay').checked = Boolean(config.allow_open_shift_pay);
+    $c('#chkBlockEarlyIn').checked = Boolean(config.block_early_in);
+    $c('#chkEarlyInMargin').value = config.early_in_margin_min ?? 0;
+    $c('#chkBlockEarlyOut').checked = Boolean(config.block_early_out);
+    $c('#chkEarlyOutMargin').value = config.early_out_margin_min ?? 0;
+    $c('#chkCreditMissing').checked = Boolean(config.credit_missing_punch);
     $c('#chkShowProgress').checked = Boolean(config.show_progress_to_employees);
     $c('#chkWarnLate').checked = Boolean(config.warn_late_entry);
     $c('#chkWarnEarly').checked = Boolean(config.warn_early_leave);
@@ -1148,6 +1154,8 @@
     const weeklyProration = $c('#chkProrationBasis').value === 'weekly_daily';
     $c('#chkReferenceWorkdaysField').hidden = !weeklyProration;
     $c('#chkReferenceWorkdays').disabled = !weeklyProration;
+    $c('#chkEarlyInMarginField').hidden = !$c('#chkBlockEarlyIn').checked;
+    $c('#chkEarlyOutMarginField').hidden = !$c('#chkBlockEarlyOut').checked;
     $c('#chkOvertimeMultiplierField').hidden = $c('#chkOvertimeMode').value !== 'flat';
     $c('#chkLateAmountField').hidden = !['per_minute', 'per_incident'].includes($c('#chkLateMode').value);
   }
@@ -1185,6 +1193,11 @@
       sunday_premium: $c('#chkSundayPremium').checked ? 1 : 0,
       rest_day_counts_as_overtime: $c('#chkRestOvertime').checked ? 1 : 0,
       allow_open_shift_pay: $c('#chkOpenShiftPay').checked ? 1 : 0,
+      block_early_in: $c('#chkBlockEarlyIn').checked ? 1 : 0,
+      early_in_margin_min: Number($c('#chkEarlyInMargin').value),
+      block_early_out: $c('#chkBlockEarlyOut').checked ? 1 : 0,
+      early_out_margin_min: Number($c('#chkEarlyOutMargin').value),
+      credit_missing_punch: $c('#chkCreditMissing').checked ? 1 : 0,
       show_progress_to_employees: $c('#chkShowProgress').checked ? 1 : 0,
       warn_late_entry: $c('#chkWarnLate').checked ? 1 : 0,
       warn_early_leave: $c('#chkWarnEarly').checked ? 1 : 0,
@@ -2035,6 +2048,19 @@
     }, 60000);
   }
 
+  /** Botón de la caja que abre el checador de su sucursal para que el personal registre entrada o salida. */
+  async function loadCashierKiosk() {
+    const card = $c('#chkCashierPunch');
+    card.hidden = false;
+    try {
+      const data = await api('/api/checador/cashier-kiosk', { method: 'POST' });
+      card.innerHTML = `<div><b><i class="ph-bold ph-clock-user"></i> Registrar entrada o salida</b><span>${esc(data.name)} · cada empleado usa su número y NIP o su credencial</span></div>
+        <a class="btn btn-primary" href="${esc(data.path)}" target="_blank" rel="noopener"><i class="ph-bold ph-arrow-square-out"></i> Abrir checador</a>`;
+    } catch (error) {
+      card.innerHTML = `<div><b><i class="ph-bold ph-warning-circle"></i> Checador no disponible</b><span>${esc(error.message)}</span></div>`;
+    }
+  }
+
   /* ═══════════ Punto de entrada ═══════════ */
   async function loadCashierChecador() {
     try {
@@ -2047,10 +2073,12 @@
         $c('#chkPanelAttendance').hidden = false;
         $c('#view-checador').classList.add('chk-employee-view', 'chk-progress-only');
         ['#chkKpis', '#chkTabs', '#chkGroup', '#chkExportBtn', '#chkBranchFilter', '#chkTrackingNotice', '#chkAttendanceTotals'].forEach((selector) => { $c(selector).hidden = true; });
+        loadCashierKiosk();
         await loadCashierProgress();
         return;
       }
       $c('#view-checador').classList.remove('chk-progress-only');
+      $c('#chkCashierPunch').hidden = true;
       TAB = 'attendance';
       ['#chkPanelBoard', '#chkPanelEmployees', '#chkPanelPayroll', '#chkPanelConfig', '#chkDetailCard'].forEach((selector) => {
         const element = $c(selector);
@@ -2071,6 +2099,7 @@
     if (cashierMode()) return loadCashierChecador();
     if (employeeViewMode()) return loadCashierChecador();
     $c('#view-checador').classList.remove('chk-employee-view', 'chk-progress-only');
+    $c('#chkCashierPunch').hidden = true;
     ['#chkKpis', '#chkTabs', '#chkGroup', '#chkExportBtn', '#chkBranchFilter'].forEach((selector) => { $c(selector).hidden = false; });
     $c('#chkAttendanceTitle').innerHTML = '<i class="ph-bold ph-table"></i> Distribución de horas';
     try {
@@ -2733,6 +2762,8 @@
   $c('#chkProrationBasis')?.addEventListener('change', syncRuleVisibility);
   $c('#chkOvertimeMode')?.addEventListener('change', syncRuleVisibility);
   $c('#chkLateMode')?.addEventListener('change', syncRuleVisibility);
+  $c('#chkBlockEarlyIn')?.addEventListener('change', syncRuleVisibility);
+  $c('#chkBlockEarlyOut')?.addEventListener('change', syncRuleVisibility);
   $c('#chkSaveRulesBtn')?.addEventListener('click', guard(saveRules));
   $c('#chkAdvPolicySave')?.addEventListener('click', guard(saveAdvancePolicy));
   ['#chkAdvEnabled', '#chkAdvAlertOn', '#chkAdvLimitOn'].forEach((selector) => $c(selector)?.addEventListener('change', syncAdvanceVisibility));

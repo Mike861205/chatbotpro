@@ -58,6 +58,11 @@ const DEFAULT_CONFIG = Object.freeze({
   attendance_proration_basis: 'period_workdays', // period_workdays | weekly_daily (arranque parcial)
   attendance_reference_workdays: 6,
   allow_open_shift_pay: 0,           // pagar turnos sin salida registrada
+  block_early_in: 0,                 // no dejar checar la entrada antes de la hora del horario
+  early_in_margin_min: 0,            // minutos de anticipación que sí se permiten
+  block_early_out: 0,                // no dejar checar la salida antes de la hora del horario
+  early_out_margin_min: 0,
+  credit_missing_punch: 0,           // falta entrada o salida: contar la jornada promedio, sin extra
   show_progress_to_employees: 1,     // el empleado ve su avance en el periodo configurado
   warn_late_entry: 1,                // advertir al empleado sobre retardos de entrada
   warn_early_leave: 1,               // advertir al empleado sobre salidas anticipadas
@@ -208,6 +213,11 @@ function normalizeConfig(raw) {
     attendance_proration_basis: parsed.attendance_proration_basis === 'weekly_daily' ? 'weekly_daily' : 'period_workdays',
     attendance_reference_workdays: Math.round(clampNumber(parsed.attendance_reference_workdays, 1, 7, DEFAULT_CONFIG.attendance_reference_workdays)),
     allow_open_shift_pay: parsed.allow_open_shift_pay ? 1 : 0,
+    block_early_in: flag(parsed.block_early_in, DEFAULT_CONFIG.block_early_in),
+    early_in_margin_min: Math.round(clampNumber(parsed.early_in_margin_min, 0, 240, DEFAULT_CONFIG.early_in_margin_min)),
+    block_early_out: flag(parsed.block_early_out, DEFAULT_CONFIG.block_early_out),
+    early_out_margin_min: Math.round(clampNumber(parsed.early_out_margin_min, 0, 240, DEFAULT_CONFIG.early_out_margin_min)),
+    credit_missing_punch: flag(parsed.credit_missing_punch, DEFAULT_CONFIG.credit_missing_punch),
     show_progress_to_employees: flag(parsed.show_progress_to_employees, DEFAULT_CONFIG.show_progress_to_employees),
     warn_late_entry: flag(parsed.warn_late_entry, DEFAULT_CONFIG.warn_late_entry),
     warn_early_leave: flag(parsed.warn_early_leave, DEFAULT_CONFIG.warn_early_leave),
@@ -294,6 +304,53 @@ function measurementEnd(year, month, config) {
 
 function outsideMeasurement(date, config, period) {
   return config.attendance_period_mode === 'closed_30' && date.endsWith('-31') && period !== 'week';
+}
+
+/* ─────────────────────────────────────────────
+   Candados de hora al checar
+───────────────────────────────────────────── */
+/** Extremos del turno de un día en minutos; la salida de un turno nocturno queda arriba de 1440. */
+function shiftBounds(day) {
+  if (!day || day.is_rest) return null;
+  const start = timeToMinutes(day.start_time);
+  const end = timeToMinutes(day.end_time);
+  if (start === null || end === null) return null;
+  return { start, end: end > start ? end : end + 1440 };
+}
+
+/**
+ * Motivo por el que todavía no se puede checar, o '' si procede.
+ * `dayOffset` son los días entre la jornada y hoy (1 = salida de un turno que empezó ayer).
+ * Sin horario o en descanso no hay hora contra la cual bloquear.
+ */
+function earlyPunchBlock({ type, config, scheduleDay, previousDay = null, nowMinutes, dayOffset = 0 }) {
+  const isEntry = type === 'in';
+  if (isEntry ? !config.block_early_in : !config.block_early_out) return '';
+  const bounds = shiftBounds(scheduleDay);
+  if (!bounds || nowMinutes === null || !Number.isFinite(Number(nowMinutes))) return '';
+  const now = Number(nowMinutes) + 1440 * dayOffset;
+  // Quien llega tarde a un turno nocturno de ayer no está «antes» del turno de hoy.
+  if (isEntry) {
+    const previous = shiftBounds(previousDay);
+    if (previous && previous.end > 1440 && now < previous.end - 1440) return '';
+  }
+  const limit = (isEntry ? bounds.start : bounds.end) - (isEntry ? config.early_in_margin_min : config.early_out_margin_min);
+  if (now >= limit) return '';
+  const scheduled = minutesToTime(isEntry ? bounds.start : bounds.end);
+  return `Tu ${isEntry ? 'entrada' : 'salida'} es a las ${scheduled}; podrás checarla a partir de las ${minutesToTime(limit)}`;
+}
+
+/**
+ * Jornada a la que pertenece una salida sin entrada, o null si todavía no procede.
+ * Sólo se acepta pasada la mitad del turno, para que un toque equivocado al llegar
+ * no cierre el día.
+ */
+function exitWithoutEntryDate({ today, nowMinutes, scheduleDay, previousDay = null }) {
+  const previous = shiftBounds(previousDay);
+  if (previous && previous.end > 1440 && Number(nowMinutes) <= previous.end - 1440 + 240) return addDays(today, -1);
+  const bounds = shiftBounds(scheduleDay);
+  if (bounds && Number(nowMinutes) < (bounds.start + bounds.end) / 2) return null;
+  return today;
 }
 
 /* ─────────────────────────────────────────────
@@ -421,7 +478,7 @@ function pendingStatus({ date, scheduleDay, config, today, nowMinutes }) {
   return now > start + config.late_tolerance_min ? 'sin_entrada' : 'pendiente';
 }
 
-function summarizeDay({ date, punches = [], scheduleDay = null, incidence = null, config, nowEpoch, today = '', nowMinutes = null }) {
+function summarizeDay({ date, punches = [], scheduleDay = null, incidence = null, config, nowEpoch, today = '', nowMinutes = null, averageMinutes = 0 }) {
   const plannedMinutes = scheduledMinutes(scheduleDay);
   const trackingActive = !config.attendance_start_enabled || !isIsoDate(config.attendance_start_date)
     || date >= config.attendance_start_date;
@@ -486,6 +543,16 @@ function summarizeDay({ date, punches = [], scheduleDay = null, incidence = null
     if (config.overtime_max_daily_min > 0) overtimeMinutes = Math.min(overtimeMinutes, config.overtime_max_daily_min);
   }
 
+  // Falta la entrada o la salida: el día vale la jornada promedio, ni más ni menos.
+  // Un turno todavía dentro del auto-cierre no se da por olvidado.
+  let missingPunch = '';
+  if (config.credit_missing_punch && averageMinutes > 0) {
+    if (!firstIn && lastOut) missingPunch = 'in';
+    else if (firstIn && !lastOut && (nowEpoch ?? Math.floor(Date.now() / 1000)) - Number(firstIn.epoch) >= config.auto_close_hours * 3600) missingPunch = 'out';
+  }
+  const workedMinutes = missingPunch ? Math.round(averageMinutes) : sessionData.worked_minutes;
+  if (missingPunch) overtimeMinutes = 0;
+
   const incidenceType = incidence ? String(incidence.incidence_type || 'falta') : '';
   const incidenceMeta = INCIDENCE_TYPES[incidenceType] || null;
   const payFactor = incidence
@@ -495,7 +562,7 @@ function summarizeDay({ date, punches = [], scheduleDay = null, incidence = null
   let status = 'sin_horario';
   let pending = '';
   // Una entrada registrada nunca es falta, aunque el turno siga abierto o sin salida.
-  if (sessionData.worked_minutes > 0 || firstIn) status = 'trabajado';
+  if (workedMinutes > 0 || firstIn) status = 'trabajado';
   else if (incidence) status = incidenceType;
   else if (isRest) status = 'descanso';
   else if (expectedMinutes > 0) {
@@ -511,25 +578,26 @@ function summarizeDay({ date, punches = [], scheduleDay = null, incidence = null
     weekday: weekdayOf(date),
     is_rest: isRest,
     expected_minutes: expectedMinutes,
-    worked_minutes: sessionData.worked_minutes,
+    worked_minutes: workedMinutes,
     break_minutes: sessionData.break_minutes,
     overtime_minutes: overtimeMinutes,
-    regular_minutes: Math.max(0, sessionData.worked_minutes - overtimeMinutes),
+    regular_minutes: Math.max(0, workedMinutes - overtimeMinutes),
     late_minutes: lateMinutes,
     early_leave_minutes: earlyLeaveMinutes,
-    balance_minutes: sessionData.worked_minutes - expectedMinutes,
+    balance_minutes: workedMinutes - expectedMinutes,
+    missing_punch: missingPunch,
     first_in: firstIn ? firstIn.punched_at : null,
     first_in_minutes: firstIn ? Number(firstIn.local_minutes) : null,
     last_out: lastOut ? lastOut.punched_at : null,
     last_out_minutes: lastOut ? Number(lastOut.local_minutes) : null,
-    open_shift: sessionData.open_shift,
+    open_shift: missingPunch ? false : sessionData.open_shift,
     missing_out: sessionData.missing_out,
     punch_count: validPunches.length,
     schedule: scheduleDay ? { start: scheduleDay.start_time, end: scheduleDay.end_time, break_minutes: Number(scheduleDay.break_minutes) || 0 } : null,
     incidence: incidence
       ? { id: incidence.id, type: incidenceType, label: incidenceMeta?.label || incidenceType, pay_factor: payFactor, notes: incidence.notes || '' }
       : null,
-    counts_absent: Boolean(!pending && !firstIn && !isRest && expectedMinutes > 0 && sessionData.worked_minutes === 0 && (!incidence || incidenceMeta?.countsAbsent)),
+    counts_absent: Boolean(!pending && !firstIn && !isRest && expectedMinutes > 0 && workedMinutes === 0 && (!incidence || incidenceMeta?.countsAbsent)),
     pending: Boolean(pending),
     status: trackingActive ? status : 'antes_inicio',
   };
@@ -720,6 +788,11 @@ function buildAttendance({
     const personalSchedules = new Map(scheduleMap);
     if (personalSchedule) personalSchedules.set(positiveInt(employee.schedule_id), personalSchedule);
     const referencePeriod = goal.period === 'custom' || goal.period === 'day' ? measurementPeriod(cfg).preset : goal.period;
+    // Jornada promedio de cada día: la meta del periodo entre sus días laborables.
+    const workDaysPerWeek = scheduleWorkDays(personalSchedule);
+    const averages = cfg.credit_missing_punch
+      ? averageDailyMinutes(dates, cfg, personalSchedules, employee.schedule_id, workDaysPerWeek)
+      : null;
     const days = dates.map((date) => {
       const incidence = incidenceByEmployeeDate.get(`${employeeId}|${date}`)
         || incidenceByEmployeeDate.get(`all|${date}`)
@@ -733,6 +806,7 @@ function buildAttendance({
         nowEpoch,
         today: isIsoDate(today) ? today : '',
         nowMinutes,
+        averageMinutes: averages?.get(date) || 0,
       });
       day.measurement_active = !outsideMeasurement(date, cfg, referencePeriod);
       if (!day.measurement_active) {
@@ -746,7 +820,6 @@ function buildAttendance({
 
     const overtime = splitOvertime(days, cfg);
     const totals = days.reduce(accumulate, emptyTotals());
-    const workDaysPerWeek = scheduleWorkDays(personalSchedule);
     const goalPlan = goal.minutes === null || cfg.attendance_proration_basis === 'weekly_daily'
       ? periodDailyGoals(days, cfg, personalSchedules, employee.schedule_id, workDaysPerWeek, goal.minutes === null ? null : goal.period)
       : null;
@@ -863,6 +936,22 @@ function periodDailyGoals(days, config, scheduleMap, scheduleId, workDaysPerWeek
   }));
   return { days: dailyGoals, calculation: config.attendance_proration_basis === 'weekly_daily' && cache.size === 1
     ? [...cache.values()][0].calculation : null };
+}
+
+/**
+ * Jornada promedio de un día: horas del periodo de medición (semana, quincena o mes) entre los
+ * días laborables de ese periodo. Sin horario no se sabe cuáles son, así que se usan las horas
+ * semanales entre los días de referencia.
+ */
+function averageDailyMinutes(dates, config, scheduleMap, scheduleId, workDaysPerWeek) {
+  if (!workDaysPerWeek) {
+    const perDay = (config.standard_weekly_hours * 60) / config.attendance_reference_workdays;
+    return new Map(dates.map((date) => [date, perDay]));
+  }
+  // El 31 fuera de medición no tiene meta propia: vale lo mismo que el 30.
+  const measured = dates.map((date) => ({ date: outsideMeasurement(date, config, measurementPeriod(config).preset) ? addDays(date, -1) : date }));
+  const goals = periodDailyGoals(measured, config, scheduleMap, scheduleId, workDaysPerWeek).days;
+  return new Map(dates.map((date, index) => [date, goals.get(measured[index].date) || 0]));
 }
 
 /** Días de la semana con jornada programada en el horario del empleado (0 si no tiene horario). */
@@ -1268,6 +1357,8 @@ module.exports = {
   computePayroll,
   computePayrollItem,
   dateRange,
+  earlyPunchBlock,
+  exitWithoutEntryDate,
   formatDuration,
   hoursProgress,
   daysBetween,
@@ -1284,6 +1375,7 @@ module.exports = {
   periodPreset,
   scheduleWorkDays,
   scheduledMinutes,
+  employeeSchedule,
   summarizeDay,
   timeToMinutes,
   weekdayOf,

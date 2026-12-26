@@ -49,7 +49,7 @@ const CASHIER_GRANTABLE_MODULES = Object.freeze([
   ['stock-sucursales', 'Stock por sucursal', 'Existencias de su sucursal (solo consulta)'],
   ['compras', 'Compras', 'Crear órdenes de compra para su sucursal'],
   ['compras-recibir', 'Recibir compras', 'Recibir en inventario las órdenes de su sucursal (mueve existencias y costos)'],
-  ['checador', 'Reloj checador', 'Distribución de horas del personal de su sucursal (solo consulta)'],
+  ['checador', 'Reloj checador', 'Checar entrada y salida en su sucursal y ver el avance de horas del personal'],
 ]);
 const CASHIER_GRANTABLE_KEYS = new Set(CASHIER_GRANTABLE_MODULES.map(([key]) => key));
 // Permisos de caja que afinan un módulo (no son módulos del panel): sólo valen junto con él.

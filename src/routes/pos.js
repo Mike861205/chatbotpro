@@ -699,7 +699,7 @@ async function listRecentSales(t, sessionId = null) {
         `SELECT id, invoice_code, invoice_token, total::float AS total, status, payment_status, payment_method, payment_breakdown, cash_received::float AS cash_received,
           credit_paid_session_id, credit_paid_at, credit_paid_by,
             cash_change::float AS cash_change, COALESCE(NULLIF(order_notes, ''), notes) AS notes, items, table_account_id, table_number, waiter_name,
-            service_branch_id, service_branch_name,
+            service_branch_id, service_branch_name, source_channel,
             delivery, delivery_fee::float AS delivery_fee, receiving_mode_label, receiving_mode_behavior, delivery_address, delivery_neighborhood, delivery_reference,
             to_char(created_at AT TIME ZONE '${tenantTimeZone(t)}', 'DD Mon YYYY, HH24:MI') AS created_at
      FROM {s}.orders
@@ -829,7 +829,7 @@ async function listSalesHistoryPage(t, options = {}) {
           (total-COALESCE(sar_credit_adjustment_total,0))::float AS amount_due, status, payment_status, payment_method, payment_breakdown, cash_received::float AS cash_received,
           credit_paid_session_id, credit_paid_at, credit_paid_by,
             cash_change::float AS cash_change, COALESCE(NULLIF(order_notes, ''), notes) AS notes, items, table_account_id, table_number, waiter_name,
-            service_branch_id, service_branch_name,
+            service_branch_id, service_branch_name, source_channel,
             delivery, delivery_fee::float AS delivery_fee, receiving_mode_label, receiving_mode_behavior, delivery_address, delivery_neighborhood, delivery_reference,
             to_char(created_at AT TIME ZONE '${tenantTimeZone(t)}', 'DD Mon YYYY, HH24:MI') AS created_at,
             to_char(created_at AT TIME ZONE '${tenantTimeZone(t)}', 'YYYY-MM-DD') AS business_date,
@@ -2008,7 +2008,7 @@ router.post('/chatbot-orders/:id/import', async (req, res, next) => {
       `SELECT id, invoice_code, invoice_token, subtotal::float AS subtotal, total::float AS total, delivery_fee::float AS delivery_fee,
               status, payment_method, payment_breakdown, cash_received::float AS cash_received,
               cash_change::float AS cash_change, notes, order_notes, items, delivery, receiving_mode_label, receiving_mode_behavior,
-              delivery_address, delivery_neighborhood, delivery_reference,
+              delivery_address, delivery_neighborhood, delivery_reference, source_channel,
               to_char(created_at AT TIME ZONE '${req.timezone}', 'DD Mon YYYY, HH24:MI') AS created_at
        FROM {s}.orders
        WHERE id = $1`,

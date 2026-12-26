@@ -11,9 +11,9 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/fill/style.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/duotone/style.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="/static/css/styles.css?v=20261223-webstore1-posalert1-handover1-gastosbusca1-totalenvio1" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261223-webstore1-posalert1-handover1-gastosbusca1-totalenvio1-webpago1" />
   <link rel="stylesheet" href="/static/css/sar.css?v=20260929-tabs-1" />
-  <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261221-advguard1" />
+  <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261226-punchrules" />
   <link rel="stylesheet" href="/static/css/cash-semaphore.css?v=20261223-turno1" />
   <link rel="stylesheet" href="/static/css/hourly-sales.css?v=20261218-ventas-hora1" />
   <link rel="stylesheet" href="/static/css/channel-mix.css?v=20261218-canales1" />
@@ -1856,6 +1856,8 @@
           <button class="btn btn-ghost" type="button" id="chkRefreshBtn"><i class="ph-bold ph-arrows-clockwise"></i> Actualizar</button>
         </div>
 
+        <div class="card chk-cashier-punch" id="chkCashierPunch" hidden></div>
+
         <div id="chkTrackingNotice" class="chk-measurement-note" role="status" data-owner-only hidden></div>
 
         <div id="chkAdvAuthBanner" class="chk-adv-banner" role="status" data-owner-only hidden>
@@ -2188,6 +2190,29 @@
                 <div class="toggle-row chk-span">
                   <div class="t-info"><i class="ph-bold ph-door-open"></i><div><b>Pagar turnos sin salida registrada</b><span>Si se apaga, un turno sin salida no acumula horas</span></div></div>
                   <label class="switch"><input type="checkbox" id="chkOpenShiftPay" /><span class="track"></span></label>
+                </div>
+                <h4 class="chk-subhead chk-span chk-rules-section"><i class="ph-bold ph-lock-key"></i> Candados de hora al checar</h4>
+                <div class="toggle-row chk-span">
+                  <div class="t-info"><i class="ph-bold ph-sign-in"></i><div><b>No permitir la entrada antes de su hora</b><span>Con un horario de 12:00 a 21:00 no se puede checar entrada antes de las 12:00</span></div></div>
+                  <label class="switch"><input type="checkbox" id="chkBlockEarlyIn" /><span class="track"></span></label>
+                </div>
+                <div class="field chk-span" id="chkEarlyInMarginField" hidden>
+                  <label for="chkEarlyInMargin"><i class="ph-bold ph-hourglass-low"></i> Minutos de anticipación permitidos en la entrada</label>
+                  <input type="number" id="chkEarlyInMargin" min="0" max="240" step="1" />
+                  <div class="hint">0 = sólo a partir de la hora exacta. 10 = desde las 11:50.</div>
+                </div>
+                <div class="toggle-row chk-span">
+                  <div class="t-info"><i class="ph-bold ph-sign-out"></i><div><b>No permitir la salida antes de su hora</b><span>Con un horario de 12:00 a 21:00 no se puede checar salida antes de las 21:00. Si alguien sale antes con permiso, captura su salida desde el tablero</span></div></div>
+                  <label class="switch"><input type="checkbox" id="chkBlockEarlyOut" /><span class="track"></span></label>
+                </div>
+                <div class="field chk-span" id="chkEarlyOutMarginField" hidden>
+                  <label for="chkEarlyOutMargin"><i class="ph-bold ph-hourglass-low"></i> Minutos de anticipación permitidos en la salida</label>
+                  <input type="number" id="chkEarlyOutMargin" min="0" max="240" step="1" />
+                  <div class="hint">0 = sólo a partir de la hora exacta. 10 = desde las 20:50.</div>
+                </div>
+                <div class="toggle-row chk-span">
+                  <div class="t-info"><i class="ph-bold ph-equals"></i><div><b>Si falta la entrada o la salida, contar la jornada promedio</b><span>El día vale las horas del periodo entre sus días laborables (44 h a la semana en 6 días = 7 h 20 min), sin tiempo extra. Permite registrar la salida aunque se haya olvidado la entrada y manda sobre «Pagar turnos sin salida»</span></div></div>
+                  <label class="switch"><input type="checkbox" id="chkCreditMissing" /><span class="track"></span></label>
                 </div>
                 <h4 class="chk-subhead chk-span chk-rules-section"><i class="ph-bold ph-user-focus"></i> Lo que ve el empleado al checar</h4>
                 <div class="toggle-row chk-span">
@@ -6452,7 +6477,7 @@
   <script src="/static/vendor/qz-tray.js?v=2.3.0"></script>
   <script src="/static/js/whatsapp.js?v=20261009-whatsapp-inbox-app"></script>
   <script src="/static/js/whatsapp-bot.js?v=20261101-activity-inbox-1"></script>
-  <script src="/static/js/app.js?v=20261223-webstore1-dist1-posalert1-websrc1-handover1-gastosbusca1-gastosui1-gastoscandado1-ticketpago1-totalenvio1"></script>
+  <script src="/static/js/app.js?v=20261223-webstore1-dist1-posalert1-websrc1-handover1-gastosbusca1-gastosui1-gastoscandado1-ticketpago1-totalenvio1-webpago1"></script>
   <script src="/static/js/web-store-orders.js?v=20261223-1"></script>
   <script src="/static/js/web-store.js?v=20261224-bienvenida"></script>
   <script src="/static/js/delivery-distance.js?v=20261224-tabuladores1"></script>
@@ -6463,7 +6488,7 @@
   <script src="/static/js/cost-history.js?v=20261223-categorias1"></script>
   <script src="/static/js/platforms.js?v=20261220-platforms-detail"></script>
   <script src="/static/js/sar.js?v=20260929-tabs-1"></script>
-  <script src="/static/js/checador.js?v=20261221-advguard1"></script>
+  <script src="/static/js/checador.js?v=20261226-punchrules"></script>
   <script src="/static/js/hourly-sales.js?v=20261218-ventas-hora1"></script>
   <script src="/static/js/channel-mix.js?v=20261218-canales1"></script>
   <script src="/static/js/cash-semaphore.js?v=20261217-semaforo1"></script>

@@ -237,7 +237,9 @@ function accountsText(accounts) {
 
 function summaryText(payload, orderId, paid, orderUrl = '') {
   const base = { ...payload.customer, address: deliveryAddress(payload.customer, payload.delivery) };
-  const customer = paid ? { ...base, paymentMethodLabel: `${payload.onlineLabel} ✅ PAGADO EN LÍNEA` } : base;
+  const customer = paid ? { ...base, paymentMethodLabel: `${payload.onlineLabel} ✅ PAGADO EN LÍNEA` }
+    : base.paymentMethod === 'transfer' ? { ...base, paymentMethodLabel: `${base.paymentMethodLabel} ⏳ PENDIENTE: falta la foto del comprobante` }
+      : base;
   // El nombre ya trae la variante ("Pizza · Grande"); sin esto saldría dos veces.
   const items = payload.items.map((item) => ({ ...item, variantName: '' }));
   const order = buildOrderText(payload.businessName, items, customer, payload.delivery, payload.currency,
