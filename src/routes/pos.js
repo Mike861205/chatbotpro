@@ -1924,7 +1924,8 @@ router.post('/chatbot-orders/:id/import', async (req, res, next) => {
         );
         const moved = await tx.run(
           `UPDATE {s}.orders
-           SET channel = 'table_account', source_channel = 'chatbot', status = 'preparando', service_branch_id = $1, service_branch_name = $2,
+           SET channel = 'table_account', source_channel = CASE WHEN source_channel = 'web' THEN 'web' ELSE 'chatbot' END,
+               status = 'preparando', service_branch_id = $1, service_branch_name = $2,
                items = $3, cogs_total = $4, table_account_id = $5, table_number = $6, waiter_name = $7
            WHERE id = $8 AND channel IN ('chatbot', 'whatsapp') AND status = ANY($9::text[])
            RETURNING id`,

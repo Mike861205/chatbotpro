@@ -1,6 +1,7 @@
 const express = require('express');
 const { requireAuth, requireOwner, requireModules } = require('../middleware/auth');
 const { decrypt } = require('../utils/crypto');
+const { buildCustomerReport, resolveCustomerPeriod } = require('../utils/customerReport');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -16,70 +17,82 @@ function decodeCustomerField(value, fallback = '') {
   return raw;
 }
 
+// Un pedido en línea sigue siéndolo después de cobrarse en caja: ahí `channel` pasa a 'pos' y el
+// origen queda en `source_channel`.
+const ONLINE_ORDER_SQL = `customer_id IS NOT NULL AND COALESCE(status, '') <> 'cancelado'
+  AND (channel IN ('chatbot', 'whatsapp') OR source_channel IN ('chatbot', 'whatsapp', 'whatsapp_bot', 'web'))`;
+
 router.get('/', async (req, res, next) => {
   try {
-    const { startDate, endDate, sort } = req.query;
-    const limit = Math.min(Math.max(Number(req.query.limit) || 300, 10), 1000);
+    const todayRow = await req.tdb.get("SELECT to_char((now() AT TIME ZONE $1::text)::date, 'YYYY-MM-DD') AS today", [req.timezone]);
+    const today = todayRow.today;
+    const period = resolveCustomerPeriod(req.query, today);
+    const branch = String(req.query.branch || 'all');
+    const origin = String(req.query.origin || 'all');
 
-    const validDate = /^\d{4}-\d{2}-\d{2}$/;
-    const dateFilters = [`channel IN ('chatbot', 'whatsapp')`];
-    const params = [];
-
-    if (startDate && validDate.test(String(startDate))) {
-      params.push(String(startDate));
-      dateFilters.push(`(created_at AT TIME ZONE '${req.timezone}')::date >= $${params.length}::date`);
+    // Los filtros sólo deciden qué se cuenta en el periodo; el historial completo de cada cliente
+    // hace falta para saber si es nuevo y cuántas veces ha pedido.
+    const params = [req.timezone];
+    const inFilter = [];
+    if (period.start) {
+      params.push(period.start);
+      inFilter.push(`(o.created_at AT TIME ZONE $1)::date >= $${params.length}::date`);
     }
-    if (endDate && validDate.test(String(endDate))) {
-      params.push(String(endDate));
-      dateFilters.push(`(created_at AT TIME ZONE '${req.timezone}')::date <= $${params.length}::date`);
+    if (period.end) {
+      params.push(period.end);
+      inFilter.push(`(o.created_at AT TIME ZONE $1)::date <= $${params.length}::date`);
     }
+    if (branch === 'none') inFilter.push('o.branch IS NULL');
+    else if (/^\d{1,9}$/.test(branch) && Number(branch) > 0) {
+      params.push(Number(branch));
+      inFilter.push(`o.branch = $${params.length}`);
+    }
+    if (origin === 'web') inFilter.push("o.source_channel = 'web'");
+    else if (origin === 'chatbot') inFilter.push("COALESCE(o.source_channel, '') <> 'web'");
+    const match = inFilter.length ? inFilter.join(' AND ') : 'TRUE';
 
-    const sortMap = {
-      orders_desc: 'orders_count DESC, total_spent DESC, last_order_raw DESC NULLS LAST',
-      orders_asc: 'orders_count ASC, total_spent ASC, last_order_raw DESC NULLS LAST',
-      amount_desc: 'total_spent DESC, orders_count DESC, last_order_raw DESC NULLS LAST',
-      recent_desc: 'last_order_raw DESC NULLS LAST, orders_count DESC, total_spent DESC',
-      name_asc: 'customer_name ASC, orders_count DESC, total_spent DESC',
-    };
-    const orderBy = sortMap[String(sort || '')] || sortMap.orders_desc;
+    const [rows, branches] = await Promise.all([
+      req.tdb.all(
+        `WITH online AS (
+           SELECT customer_id, total, created_at, source_channel,
+                  COALESCE(NULLIF(service_branch_id, 0), NULLIF(pickup_branch_id, 0)) AS branch
+           FROM {s}.orders
+           WHERE ${ONLINE_ORDER_SQL}
+         )
+         SELECT
+           c.id, c.name_enc, c.phone_enc,
+           COUNT(*)::int AS total_orders,
+           COALESCE(SUM(o.total), 0)::float AS total_amount,
+           to_char(MIN(o.created_at) AT TIME ZONE $1, 'YYYY-MM-DD HH24:MI') AS first_at,
+           to_char(MAX(o.created_at) AT TIME ZONE $1, 'YYYY-MM-DD HH24:MI') AS last_at,
+           COUNT(*) FILTER (WHERE ${match})::int AS orders,
+           COALESCE(SUM(o.total) FILTER (WHERE ${match}), 0)::float AS amount,
+           COUNT(*) FILTER (WHERE ${match} AND o.source_channel = 'web')::int AS web_orders
+         FROM online o
+         JOIN {s}.customers c ON c.id = o.customer_id
+         GROUP BY c.id, c.name_enc, c.phone_enc`,
+        params
+      ),
+      req.tdb.all('SELECT id, name FROM {s}.branches WHERE active = 1 ORDER BY id'),
+    ]);
 
-    params.push(limit);
-    const rows = await req.tdb.all(
-      `WITH filtered_orders AS (
-         SELECT id, customer_id, total, created_at
-         FROM {s}.orders
-         WHERE ${dateFilters.join(' AND ')}
-       )
-       SELECT
-         c.id,
-         c.name_enc,
-         c.phone_enc,
-         to_char(c.created_at AT TIME ZONE '${req.timezone}', 'DD Mon YYYY') AS customer_since,
-         COUNT(fo.id)::int AS orders_count,
-         COALESCE(SUM(fo.total), 0)::float AS total_spent,
-         MAX(fo.created_at) AS last_order_raw,
-         to_char(MAX(fo.created_at) AT TIME ZONE '${req.timezone}', 'DD Mon YYYY, HH24:MI') AS last_order_at,
-         lower(coalesce(c.name_enc, '')) AS customer_name
-       FROM {s}.customers c
-       LEFT JOIN filtered_orders fo ON fo.customer_id = c.id
-       GROUP BY c.id, c.name_enc, c.phone_enc, c.created_at
-       HAVING COUNT(fo.id) > 0
-       ORDER BY ${orderBy}
-       LIMIT $${params.length}`,
-      params
+    const report = buildCustomerReport(
+      rows.map((row) => ({
+        ...row,
+        name: decodeCustomerField(row.name_enc, 'Cliente'),
+        phone: decodeCustomerField(row.phone_enc, ''),
+        name_enc: undefined,
+        phone_enc: undefined,
+      })),
+      { period, today }
     );
 
-    const customers = rows.map((row) => ({
-      id: Number(row.id),
-      name: decodeCustomerField(row.name_enc, 'Cliente'),
-      phone: decodeCustomerField(row.phone_enc, ''),
-      customer_since: row.customer_since || '',
-      orders_count: Number(row.orders_count || 0),
-      total_spent: Number(row.total_spent || 0),
-      last_order_at: row.last_order_at || '',
-    }));
-
-    res.json(customers);
+    res.json({
+      today,
+      period,
+      branches: branches.map((row) => ({ id: Number(row.id), name: row.name || `Sucursal ${row.id}` })),
+      ...report,
+    });
   } catch (e) {
     next(e);
   }

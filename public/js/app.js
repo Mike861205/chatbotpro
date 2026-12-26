@@ -98,11 +98,6 @@ const ORDER_PAGE_SIZE = 10;
 let orderTodayOnly = true;
 let orderDateStart = '';
 let orderDateEnd = '';
-let customersDateStart = '';
-let customersDateEnd = '';
-let customersSort = 'orders_desc';
-let customersPage = 1;
-const CUSTOMERS_PAGE_SIZE = 10;
 let BRANCHES = [];
 let CASHIERS = [];
 let INTERNAL_USERS = [];
@@ -1356,7 +1351,7 @@ async function runOnboardingAction(action, fromIntro = false) {
 const VIEW_META = {
   dashboard: ['Dashboard', 'Resumen de tu negocio', 'ph-chart-pie-slice'],
   pedidos: ['Pedidos', 'Administra y actualiza tus pedidos', 'ph-receipt'],
-  clientes: ['Clientes', 'Fidelidad y valor de clientes del chatbot', 'ph-users-three'],
+  clientes: ['Clientes', 'Top, nuevos y fidelidad de chatbot y tienda web', 'ph-users-three'],
   pos: ['Punto de venta', 'Caja, cobro y cierre del día', 'ph-cash-register'],
   gastos: ['Gastos', 'Registro y consulta de gastos por sucursal', 'ph-receipt'],
   kds: ['Pantallas KDS', 'Comandas automáticas por área de preparación', 'ph-monitor-play'],
@@ -1392,7 +1387,7 @@ const VIEW_META = {
 const VIEW_LOADERS = {
   dashboard: loadDashboard,
   pedidos: loadOrders,
-  clientes: loadCustomers,
+  clientes: () => window.loadCustomers?.(),
   pos: loadPos,
   gastos: loadExpensesView,
   kds: loadKds,
@@ -7301,133 +7296,6 @@ async function loadOrders() {
   );
 }
 window.loadOrders = loadOrders;
-
-function customerLoyaltyBadge(ordersCount, totalSpent) {
-  if (ordersCount >= 15 || totalSpent >= 8000) return '<span class="loyalty-pill top">Top</span>';
-  if (ordersCount >= 8 || totalSpent >= 4000) return '<span class="loyalty-pill high">Alta</span>';
-  if (ordersCount >= 4 || totalSpent >= 1500) return '<span class="loyalty-pill mid">Media</span>';
-  return '<span class="loyalty-pill base">Nueva</span>';
-}
-
-function rankBadge(pos) {
-  if (pos === 1) return `<span class="rank-badge rank-gold"   title="1° lugar">🥇</span>`;
-  if (pos === 2) return `<span class="rank-badge rank-silver" title="2° lugar">🥈</span>`;
-  if (pos === 3) return `<span class="rank-badge rank-bronze" title="3° lugar">🥉</span>`;
-  if (pos <= 20) return `<span class="rank-badge rank-loyal"  title="Cliente fiel">🏅</span>`;
-  return '';
-}
-
-function customersTableHTML(customers, rankOffset = 0) {
-  const rows = customers
-    .map((c, idx) => `
-      <tr>
-        <td><span class="rank-cell">${rankBadge(rankOffset + idx + 1)}<b class="rank-num">#${rankOffset + idx + 1}</b></span></td>
-        <td>
-          <div class="cust">
-            ${custAvatar(c.name)}
-            <div class="cmeta"><b>${esc(c.name || 'Cliente')}</b><span>${esc(c.phone || '—')}</span></div>
-          </div>
-        </td>
-        <td style="white-space:nowrap">${esc(c.customer_since || '—')}</td>
-        <td><b>${Number(c.orders_count || 0)}</b></td>
-        <td><b>${fmtMoney(Number(c.total_spent || 0))}</b></td>
-        <td style="white-space:nowrap;color:var(--ink-3)">${esc(c.last_order_at || '—')}</td>
-        <td>${customerLoyaltyBadge(Number(c.orders_count || 0), Number(c.total_spent || 0))}</td>
-      </tr>
-    `)
-    .join('');
-
-  return `<table><thead><tr><th>Rank</th><th>Cliente</th><th>Registro</th><th># Pedidos</th><th>Monto acumulado</th><th>Último pedido</th><th>Fidelidad</th></tr></thead><tbody>${rows}</tbody></table>`;
-}
-
-function renderCustomersPagination(totalItems) {
-  const holder = $('#customersPagination');
-  if (!holder) return;
-  const totalPages = Math.max(1, Math.ceil(totalItems / CUSTOMERS_PAGE_SIZE));
-  if (customersPage > totalPages) customersPage = totalPages;
-  holder.innerHTML = `
-    <div class="orders-pagination-inner">
-      <span class="orders-page-info">Página ${customersPage} de ${totalPages} · ${totalItems} clientes</span>
-      <div class="orders-page-actions">
-        <button class="btn btn-ghost" id="customersPrevPage" ${customersPage <= 1 ? 'disabled' : ''}><i class="ph-bold ph-caret-left"></i> Anterior</button>
-        <button class="btn btn-ghost" id="customersNextPage" ${customersPage >= totalPages ? 'disabled' : ''}>Siguiente <i class="ph-bold ph-caret-right"></i></button>
-      </div>
-    </div>
-  `;
-
-  $('#customersPrevPage')?.addEventListener('click', () => {
-    if (customersPage <= 1) return;
-    customersPage -= 1;
-    loadCustomers();
-  });
-  $('#customersNextPage')?.addEventListener('click', () => {
-    if (customersPage >= totalPages) return;
-    customersPage += 1;
-    loadCustomers();
-  });
-}
-
-async function loadCustomers() {
-  const startInput = $('#customersDateStart');
-  const endInput = $('#customersDateEnd');
-  const sortInput = $('#customersSort');
-  if (startInput) startInput.value = customersDateStart;
-  if (endInput) endInput.value = customersDateEnd;
-  if (sortInput) sortInput.value = customersSort;
-
-  const params = new URLSearchParams();
-  if (customersDateStart) params.set('startDate', customersDateStart);
-  if (customersDateEnd) params.set('endDate', customersDateEnd);
-  if (customersSort) params.set('sort', customersSort);
-
-  const customers = await api(`/api/customers${params.toString() ? `?${params.toString()}` : ''}`);
-  const table = $('#customersTable');
-  const pager = $('#customersPagination');
-  const hasDateFilter = Boolean(customersDateStart || customersDateEnd);
-  if (!hasDateFilter) customersPage = 1;
-  const totalPages = Math.max(1, Math.ceil(customers.length / CUSTOMERS_PAGE_SIZE));
-  if (customersPage > totalPages) customersPage = totalPages;
-  const startIdx = hasDateFilter ? (customersPage - 1) * CUSTOMERS_PAGE_SIZE : 0;
-  const pageCustomers = customers.slice(startIdx, startIdx + CUSTOMERS_PAGE_SIZE);
-  if (!table) return;
-  table.innerHTML = customers.length
-    ? customersTableHTML(pageCustomers, startIdx)
-    : emptyHTML('ph-users-three', 'Sin clientes aún', 'Cuando lleguen pedidos por chatbot aquí verás los clientes con mayor fidelidad.');
-  if (pager) {
-    pager.style.display = hasDateFilter && customers.length > CUSTOMERS_PAGE_SIZE ? 'block' : 'none';
-    if (!hasDateFilter) pager.innerHTML = '';
-  }
-  if (hasDateFilter) renderCustomersPagination(customers.length);
-}
-
-$('#refreshCustomersBtn')?.addEventListener('click', loadCustomers);
-$('#customersApplyFilters')?.addEventListener('click', () => {
-  const start = String($('#customersDateStart')?.value || '');
-  const end = String($('#customersDateEnd')?.value || '');
-  const sort = String($('#customersSort')?.value || 'orders_desc');
-  if (start && end && start > end) {
-    toast('La fecha inicial no puede ser mayor a la final', true);
-    return;
-  }
-  customersDateStart = start;
-  customersDateEnd = end;
-  customersSort = sort;
-  customersPage = 1;
-  loadCustomers();
-});
-$('#customersClearFilters')?.addEventListener('click', () => {
-  customersDateStart = '';
-  customersDateEnd = '';
-  customersSort = 'orders_desc';
-  customersPage = 1;
-  const startInput = $('#customersDateStart');
-  const endInput = $('#customersDateEnd');
-  const sortInput = $('#customersSort');
-  if (startInput) startInput.value = '';
-  if (endInput) endInput.value = '';
-  if (sortInput) sortInput.value = 'orders_desc';
-  loadCustomers();
-});
 
 function formatExportRows(orders) {
   return orders.map((o) => {

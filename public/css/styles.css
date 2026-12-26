@@ -2229,18 +2229,6 @@ tbody tr:hover { background: #f8fafd; }
 tr:last-child td { border-bottom: none; }
 .cust { display: flex; align-items: center; gap: 11px; }
 
-/* ---------- Rank badges (customers table) ---------- */
-.rank-cell { display: flex; align-items: center; gap: 6px; }
-.rank-num  { font-size: 13px; color: var(--ink-2); }
-.rank-badge { font-size: 22px; line-height: 1; display: inline-block; }
-.rank-gold   { filter: drop-shadow(0 0 6px rgba(255,200,0,.7)); animation: rank-pulse 2.4s ease-in-out infinite; }
-.rank-silver { filter: drop-shadow(0 0 5px rgba(180,190,210,.8)); }
-.rank-bronze { filter: drop-shadow(0 0 5px rgba(200,130,60,.7)); }
-.rank-loyal  { filter: drop-shadow(0 0 3px rgba(180,140,255,.5)); opacity: .9; }
-@keyframes rank-pulse {
-  0%,100% { filter: drop-shadow(0 0 6px rgba(255,200,0,.7)); }
-  50%      { filter: drop-shadow(0 0 12px rgba(255,200,0,1)); }
-}
 .cust .cav {
   width: 36px; height: 36px; border-radius: 11px; flex-shrink: 0;
   display: flex; align-items: center; justify-content: center;
@@ -3073,42 +3061,6 @@ select.status-sel {
   border-color: #bbf7d0;
   background: #f0fdf4;
   color: #15803d;
-}
-
-.customers-filters {
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: #fbfcff;
-  padding: 12px;
-  margin-bottom: 14px;
-  display: grid;
-  gap: 10px;
-}
-.customers-filters-row {
-  display: flex;
-  gap: 10px;
-  align-items: flex-end;
-  flex-wrap: wrap;
-}
-.customers-filters-row .field label {
-  display: block;
-  font-size: 11px;
-  margin-bottom: 4px;
-  color: var(--ink-3);
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.8px;
-}
-.customers-filters-row input[type='date'],
-.customers-filters-row select {
-  min-width: 170px;
-  padding: 10px 12px;
-  border-radius: 10px;
-}
-.customers-filters-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
 }
 
 .pay-method-grid {
@@ -4096,37 +4048,6 @@ select.status-sel {
   .pay-card-num { font-size: 14px; letter-spacing: 2px; }
 }
 
-.loyalty-pill {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 74px;
-  padding: 5px 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 800;
-  letter-spacing: 0.2px;
-}
-.loyalty-pill.top {
-  background: linear-gradient(120deg, #f59e0b, #f97316);
-  color: #fff;
-  box-shadow: 0 6px 16px rgba(245, 158, 11, 0.32);
-}
-.loyalty-pill.high {
-  background: linear-gradient(120deg, #0ea5e9, #2563eb);
-  color: #fff;
-  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.3);
-}
-.loyalty-pill.mid {
-  background: linear-gradient(120deg, #22c55e, #16a34a);
-  color: #fff;
-  box-shadow: 0 6px 16px rgba(34, 197, 94, 0.28);
-}
-.loyalty-pill.base {
-  background: #eef2ff;
-  color: #4f46e5;
-  border: 1px solid #dfe6ff;
-}
 
 /* ============================================================
    Insumos y Recetas / Escandallos (BOM)
@@ -4719,7 +4640,6 @@ select.status-sel {
   .orders-pending-today { width: 100%; justify-content: center; }
   .orders-sound-toggle { width: 100%; justify-content: center; }
   .orders-range { width: 100%; }
-  .customers-filters-row { width: 100%; }
 }
 
 /* ---------- POS ---------- */

@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/fill/style.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/duotone/style.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="/static/css/styles.css?v=20261223-webstore1-posalert1-handover1-gastosbusca1-totalenvio1-webpago1" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261223-webstore1-posalert1-handover1-gastosbusca1-totalenvio1-webpago1-clientes1" />
   <link rel="stylesheet" href="/static/css/sar.css?v=20260929-tabs-1" />
   <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261226-punchrules" />
   <link rel="stylesheet" href="/static/css/cash-semaphore.css?v=20261223-turno1" />
@@ -19,6 +19,7 @@
   <link rel="stylesheet" href="/static/css/channel-mix.css?v=20261218-canales1" />
   <link rel="stylesheet" href="/static/css/cost-history.css?v=20261218-costhist1" />
   <link rel="stylesheet" href="/static/css/category-report.css?v=20261223-categorias1" />
+  <link rel="stylesheet" href="/static/css/customers.css?v=20261226-clientes1" />
   <link rel="stylesheet" href="/static/css/cuts-kardex.css?v=20261223-handover1" />
   <link rel="stylesheet" href="/static/css/expenses.css?v=20261223-1" />
   <link rel="stylesheet" href="/static/css/web-store.css?v=20261223-webhook1" />
@@ -362,38 +363,61 @@
 
       <!-- ──────── Clientes ──────── -->
       <section class="section" id="view-clientes">
-        <div class="card">
-          <div class="orders-topbar" style="margin-bottom:10px">
-            <h3 style="margin:0"><i class="ph-bold ph-users-three"></i> Clientes de chatbot con mayor fidelidad</h3>
-            <button class="btn btn-ghost" id="refreshCustomersBtn"><i class="ph-bold ph-arrows-clockwise"></i> Actualizar</button>
+        <div class="cu-hero">
+          <div>
+            <h2><i class="ph-bold ph-users-three"></i> Tus clientes en línea</h2>
+            <p>Quién te pide por chatbot, WhatsApp y tienda web. Cada cliente se reconoce por su número de teléfono; los pedidos cancelados no cuentan.</p>
           </div>
-          <div class="hint" style="margin-bottom:12px">Ranking por número de pedidos y monto acumulado en compras por chatbot.</div>
-          <div class="customers-filters" id="customersFilters">
-            <div class="customers-filters-row">
-              <div class="field" style="margin:0">
-                <label>Desde</label>
-                <input type="date" id="customersDateStart" />
-              </div>
-              <div class="field" style="margin:0">
-                <label>Hasta</label>
-                <input type="date" id="customersDateEnd" />
-              </div>
-              <div class="field" style="margin:0">
-                <label>Ordenar por</label>
-                <select id="customersSort">
-                  <option value="orders_desc">Mayor pedidos → menor</option>
-                  <option value="orders_asc">Menor pedidos → mayor</option>
-                  <option value="amount_desc">Mayor monto acumulado</option>
-                  <option value="recent_desc">Último pedido más reciente</option>
-                  <option value="name_asc">Nombre (A-Z)</option>
-                </select>
-              </div>
+          <button type="button" class="btn" id="refreshCustomersBtn"><i class="ph-bold ph-arrows-clockwise"></i> Actualizar</button>
+        </div>
+        <div class="card cu-toolbar">
+          <div class="cu-periods" id="cuPeriods" role="group" aria-label="Periodo">
+            <button type="button" data-period="today">Hoy</button>
+            <button type="button" data-period="yesterday">Ayer</button>
+            <button type="button" data-period="7d">7 días</button>
+            <button type="button" data-period="30d">30 días</button>
+            <button type="button" data-period="month">Este mes</button>
+            <button type="button" data-period="all">Todo</button>
+            <button type="button" data-period="custom">Elegir fechas</button>
+          </div>
+          <div class="cu-toolbar-row">
+            <div class="cu-custom" id="cuCustom" hidden>
+              <div class="field"><label for="cuStart">Desde</label><input type="date" id="cuStart" /></div>
+              <div class="field"><label for="cuEnd">Hasta</label><input type="date" id="cuEnd" /></div>
+              <button type="button" class="btn btn-ghost" id="cuApply"><i class="ph-bold ph-funnel"></i> Aplicar</button>
             </div>
-            <div class="customers-filters-actions">
-              <button class="btn btn-ghost" id="customersApplyFilters"><i class="ph-bold ph-funnel"></i> Aplicar</button>
-              <button class="btn btn-ghost" id="customersClearFilters"><i class="ph-bold ph-x-circle"></i> Limpiar</button>
+            <div class="field" id="cuBranchField" hidden><label for="cuBranch">Sucursal</label><select id="cuBranch"></select></div>
+            <div class="field">
+              <label for="cuOrigin">Canal</label>
+              <select id="cuOrigin">
+                <option value="all">Todos los canales</option>
+                <option value="web">Tienda web</option>
+                <option value="chatbot">Chatbot y WhatsApp</option>
+              </select>
             </div>
           </div>
+        </div>
+        <div class="cu-kpis" id="cuKpis"></div>
+        <div class="card cu-list">
+          <div class="cu-tabs" id="cuTabs" role="tablist">
+            <button type="button" role="tab" data-tab="top"><i class="ph-bold ph-trophy"></i> Top clientes <b id="cuCountTop">0</b></button>
+            <button type="button" role="tab" data-tab="new"><i class="ph-bold ph-sparkle"></i> Nuevos <b id="cuCountNew">0</b></button>
+            <button type="button" role="tab" data-tab="loyal"><i class="ph-bold ph-heart"></i> Fidelidad <b id="cuCountLoyal">0</b></button>
+          </div>
+          <div class="cu-list-head">
+            <p id="cuTabHint"></p>
+            <div class="cu-list-tools">
+              <input type="search" id="cuSearch" placeholder="Buscar por nombre o teléfono" aria-label="Buscar cliente" />
+              <select id="cuSort" aria-label="Ordenar por">
+                <option value="orders">Más pedidos</option>
+                <option value="amount">Mayor compra</option>
+                <option value="recent">Pedido más reciente</option>
+                <option value="name">Nombre (A-Z)</option>
+              </select>
+            </div>
+          </div>
+          <div class="cu-levels" id="cuLevels" hidden></div>
+          <div class="cu-podium" id="cuPodium" hidden></div>
           <div class="table-wrap" id="customersTable"></div>
           <div class="orders-pagination" id="customersPagination"></div>
         </div>
@@ -6477,7 +6501,7 @@
   <script src="/static/vendor/qz-tray.js?v=2.3.0"></script>
   <script src="/static/js/whatsapp.js?v=20261009-whatsapp-inbox-app"></script>
   <script src="/static/js/whatsapp-bot.js?v=20261101-activity-inbox-1"></script>
-  <script src="/static/js/app.js?v=20261223-webstore1-dist1-posalert1-websrc1-handover1-gastosbusca1-gastosui1-gastoscandado1-ticketpago1-totalenvio1-webpago1"></script>
+  <script src="/static/js/app.js?v=20261223-webstore1-dist1-posalert1-websrc1-handover1-gastosbusca1-gastosui1-gastoscandado1-ticketpago1-totalenvio1-webpago1-clientes1"></script>
   <script src="/static/js/web-store-orders.js?v=20261223-1"></script>
   <script src="/static/js/web-store.js?v=20261224-bienvenida"></script>
   <script src="/static/js/delivery-distance.js?v=20261224-tabuladores1"></script>
@@ -6491,6 +6515,7 @@
   <script src="/static/js/checador.js?v=20261226-punchrules"></script>
   <script src="/static/js/hourly-sales.js?v=20261218-ventas-hora1"></script>
   <script src="/static/js/channel-mix.js?v=20261218-canales1"></script>
+  <script src="/static/js/customers.js?v=20261226-clientes1"></script>
   <script src="/static/js/cash-semaphore.js?v=20261217-semaforo1"></script>
   <script src="/static/js/cashier-nudges.js?v=20261223-turno1"></script>
 </body>

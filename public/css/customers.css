@@ -1,0 +1,126 @@
+/* ═══════════════════════════════════════════════════════════
+   Clientes — top · nuevos · fidelidad
+   ═══════════════════════════════════════════════════════════ */
+
+#view-clientes.cu-loading #cuKpis,
+#view-clientes.cu-loading .cu-list { opacity: .55; transition: opacity .2s; }
+
+.cu-hero {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px;
+  padding: 22px 24px; margin-bottom: 16px; border-radius: 20px; color: #fff;
+  background:
+    radial-gradient(300px 170px at 96% 8%, rgba(236, 72, 153, .40), transparent 70%),
+    radial-gradient(260px 160px at 66% 114%, rgba(245, 158, 11, .30), transparent 70%),
+    linear-gradient(135deg, #0f172a 0%, #312e81 58%, #4338ca 100%);
+  box-shadow: 0 14px 36px rgba(49, 46, 129, .28);
+}
+.cu-hero h2 { margin: 0 0 6px; font-size: 24px; font-weight: 900; letter-spacing: -.4px; }
+.cu-hero p { max-width: 680px; margin: 0; font-size: 13.5px; line-height: 1.55; color: rgba(255, 255, 255, .86); }
+.cu-hero .btn { background: rgba(255, 255, 255, .13); border: 1px solid rgba(255, 255, 255, .28); color: #fff; }
+.cu-hero .btn:hover { background: rgba(255, 255, 255, .22); }
+
+/* ---------- Filtros ---------- */
+.cu-toolbar { display: grid; gap: 12px; margin-bottom: 16px; }
+.cu-periods { display: flex; flex-wrap: wrap; gap: 8px; }
+.cu-periods button, .cu-levels button {
+  border: 1.5px solid var(--line); border-radius: 999px; background: #fff; color: var(--ink-2);
+  padding: 8px 15px; font: inherit; font-size: 13px; font-weight: 800; cursor: pointer;
+}
+.cu-periods button.active, .cu-levels button.active { background: #4338ca; border-color: #4338ca; color: #fff; }
+.cu-toolbar-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+.cu-toolbar-row .field { margin: 0; min-width: 200px; }
+.cu-custom { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.cu-custom[hidden], .cu-toolbar-row .field[hidden] { display: none; }
+.cu-custom .field { min-width: 160px; }
+
+/* ---------- Indicadores ---------- */
+.cu-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.cu-kpi {
+  display: flex; align-items: center; gap: 11px; padding: 16px 13px; border: 1px solid var(--line);
+  border-radius: 18px; background: #fff; border-top: 4px solid var(--cu-tone);
+}
+.cu-kpi.blue { --cu-tone: #2563eb; --cu-tone-soft: #e8f0ff; }
+.cu-kpi.green { --cu-tone: #16a34a; --cu-tone-soft: #e8f8ee; }
+.cu-kpi.pink { --cu-tone: #db2777; --cu-tone-soft: #fdeaf3; }
+.cu-kpi.amber { --cu-tone: #d97706; --cu-tone-soft: #fdf3e0; }
+.cu-kpi.violet { --cu-tone: #7c3aed; --cu-tone-soft: #f1eafe; }
+.cu-kpi-icon {
+  width: 40px; height: 40px; flex-shrink: 0; border-radius: 14px; display: flex; align-items: center; justify-content: center;
+  font-size: 22px; color: var(--cu-tone); background: var(--cu-tone-soft);
+}
+.cu-kpi div { min-width: 0; }
+.cu-kpi small { display: block; font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .6px; color: var(--ink-3); }
+.cu-kpi b { display: block; font-size: 20px; font-weight: 900; letter-spacing: -.5px; overflow-wrap: anywhere; }
+.cu-kpi div > span { display: block; font-size: 12px; font-weight: 600; color: var(--ink-2); }
+
+/* ---------- Subpestañas ---------- */
+.cu-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 6px; border-radius: 16px; background: #f1f3fa; }
+.cu-tabs button {
+  display: flex; align-items: center; justify-content: center; gap: 8px; border: 0; border-radius: 12px; background: transparent;
+  padding: 12px 8px; font: inherit; font-size: 14px; font-weight: 800; color: var(--ink-2); cursor: pointer;
+}
+.cu-tabs button i { font-size: 19px; }
+.cu-tabs button b { min-width: 26px; padding: 2px 8px; border-radius: 999px; background: #e2e6f3; font-size: 12px; }
+.cu-tabs button.active { background: #fff; color: var(--ink); box-shadow: 0 4px 14px rgba(23, 28, 46, .1); }
+.cu-tabs button.active b { background: #4338ca; color: #fff; }
+
+.cu-list-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin: 14px 0; }
+.cu-list-head p { margin: 0; flex: 1 1 260px; font-size: 12.5px; color: var(--ink-2); }
+.cu-list-tools { display: flex; gap: 8px; }
+.cu-list-tools input, .cu-list-tools select { padding: 10px 12px; border: 1.5px solid var(--line); border-radius: 11px; font: inherit; font-size: 13px; background: #fff; }
+.cu-list-tools input { width: 250px; }
+.cu-list-tools select { width: 210px; }
+
+.cu-levels { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+.cu-levels[hidden] { display: none; }
+.cu-levels button small { margin-left: 5px; font-size: 11px; font-weight: 600; opacity: .7; }
+
+/* ---------- Podio ---------- */
+.cu-podium { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+.cu-podium[hidden] { display: none; }
+.cu-podium-card { position: relative; display: grid; gap: 12px; padding: 16px; border: 1.5px solid var(--line); border-radius: 18px; background: #fff; }
+.cu-podium-card.place-1 { border-color: #fbbf24; background: linear-gradient(160deg, #fffbeb, #fff 70%); box-shadow: 0 10px 26px rgba(245, 158, 11, .18); }
+.cu-podium-card.place-2 { border-color: #cbd5e1; background: linear-gradient(160deg, #f8fafc, #fff 70%); }
+.cu-podium-card.place-3 { border-color: #e7b48a; background: linear-gradient(160deg, #fdf4ec, #fff 70%); }
+.cu-medal { position: absolute; top: 10px; right: 12px; font-size: 30px; line-height: 1; }
+.cu-podium-card .cust { padding-right: 36px; min-width: 0; }
+.cu-podium-card .cmeta { min-width: 0; overflow-wrap: anywhere; }
+.cu-podium-figures { display: grid; grid-template-columns: 1fr 1.6fr; gap: 8px; }
+.cu-podium-figures small { display: block; font-size: 10.5px; font-weight: 800; text-transform: uppercase; color: var(--ink-3); }
+.cu-podium-figures b { font-size: 20px; font-weight: 900; }
+.cu-podium-history { padding-top: 8px; border-top: 1px dashed var(--line); font-size: 12px; color: var(--ink-2); }
+.cu-podium-foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 12px; color: var(--ink-2); }
+
+/* ---------- Tabla ---------- */
+.cu-rank { font-size: 13px; color: var(--ink-2); }
+.cu-date { display: inline-block; white-space: nowrap; }
+.cu-date small { display: block; font-size: 11.5px; color: var(--ink-3); }
+.cu-date small.away { color: #b45309; font-weight: 800; }
+.cu-origins { display: inline-flex; flex-wrap: wrap; gap: 5px; }
+.cu-origin { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 8px; font-size: 11.5px; font-weight: 800; white-space: nowrap; }
+.cu-origin.web { background: #e8f0ff; color: #1e40af; }
+.cu-origin.chat { background: #e8f8ee; color: #166534; }
+.cu-level { display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border-radius: 999px; font-size: 12px; font-weight: 800; white-space: nowrap; }
+.cu-level.new { background: #eef2ff; color: #4338ca; }
+.cu-level.repeat { background: #e8f8ee; color: #15803d; }
+.cu-level.frequent { background: #fdeaf3; color: #be185d; }
+.cu-level.vip { background: linear-gradient(120deg, #f59e0b, #f97316); color: #fff; }
+
+@media (max-width: 900px) {
+  .cu-podium { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 760px) {
+  .cu-toolbar-row .field, .cu-custom, .cu-custom .field { width: 100%; min-width: 0; }
+  .cu-tabs button { flex-direction: column; gap: 4px; font-size: 12px; }
+  .cu-list-tools { flex-direction: column; }
+  .cu-list-tools, .cu-list-tools input, .cu-list-tools select { width: 100%; }
+  .cu-table, .cu-table tbody, .cu-table tr, .cu-table td { display: block; }
+  .cu-table thead { display: none; }
+  .cu-table tbody { display: grid; gap: 10px; }
+  .cu-table tr { border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+  .cu-table td { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 10px; min-height: 0; padding: 8px 12px; text-align: right; }
+  .cu-table td::before { content: attr(data-label); margin: 0; font-size: 10px; font-weight: 900; text-transform: uppercase; color: var(--ink-3); text-align: left; }
+  .cu-table td[data-label="Cliente"] { justify-content: flex-start; text-align: left; background: #f8fafd; }
+  .cu-table td[data-label="Cliente"]::before { content: none; }
+}
