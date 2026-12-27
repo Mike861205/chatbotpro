@@ -23,7 +23,9 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   // El worker sólo da soporte offline a las apps instalables y sus estáticos.
   // Nunca debe servir logins ni respuestas de API desde caché.
-  if (!OFFLINE_PAGES.includes(url.pathname) && url.pathname !== '/sw.js' && !url.pathname.startsWith('/static/')) return;
+  // La app del vendedor también abre sin señal (su página; los datos los guarda el celular).
+  const vendorPage = url.pathname.startsWith('/vendedor/');
+  if (!OFFLINE_PAGES.includes(url.pathname) && !vendorPage && url.pathname !== '/sw.js' && !url.pathname.startsWith('/static/')) return;
   e.respondWith(
     fetch(e.request)
       .then((res) => {

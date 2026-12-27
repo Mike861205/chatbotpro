@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/fill/style.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/duotone/style.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="/static/css/styles.css?v=20261223-webstore1-posalert1-handover1-gastosbusca1-totalenvio1-webpago1-clientes1" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261223-webstore1-posalert1-handover1-gastosbusca1-totalenvio1-webpago1-clientes1-programado1" />
   <link rel="stylesheet" href="/static/css/sar.css?v=20260929-tabs-1" />
   <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261226-punchrules" />
   <link rel="stylesheet" href="/static/css/cash-semaphore.css?v=20261223-turno1" />
@@ -20,9 +20,12 @@
   <link rel="stylesheet" href="/static/css/cost-history.css?v=20261218-costhist1" />
   <link rel="stylesheet" href="/static/css/category-report.css?v=20261223-categorias1" />
   <link rel="stylesheet" href="/static/css/customers.css?v=20261226-clientes1" />
+  <link rel="stylesheet" href="/static/css/benefit-card.css?v=20261227-1" />
+  <link rel="stylesheet" href="/static/css/benefits.css?v=20261227-1" />
   <link rel="stylesheet" href="/static/css/cuts-kardex.css?v=20261223-handover1" />
   <link rel="stylesheet" href="/static/css/expenses.css?v=20261223-1" />
-  <link rel="stylesheet" href="/static/css/web-store.css?v=20261223-webhook1" />
+  <link rel="stylesheet" href="/static/css/field-sales.css?v=20261226-2" />
+  <link rel="stylesheet" href="/static/css/web-store.css?v=20261226-cartelqr-horario" />
   <link rel="stylesheet" href="/static/css/delivery-distance.css?v=20261224-tabuladores1" />
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="icon" type="image/png" href="/static/chatbotpro100.png" />
@@ -58,7 +61,9 @@
         <div class="nav-label nav-label-ventas"><i class="ph-fill ph-chart-line-up"></i> Ventas</div>
         <a href="#pedidos" data-view="pedidos" data-color="orange"><span class="nav-ic"><i class="ph-duotone ph-clipboard-text"></i></span><span>Pedidos</span> <span id="pendingBadge" class="count" style="display:none"></span></a>
         <a href="#clientes" data-view="clientes" data-color="blue"><span class="nav-ic"><i class="ph-duotone ph-identification-card"></i></span><span>Clientes</span></a>
+        <a href="#beneficios" data-view="beneficios" data-color="violet"><span class="nav-ic"><i class="ph-duotone ph-gift"></i></span><span>Beneficios</span></a>
         <a href="#pos" data-view="pos" data-color="emerald"><span class="nav-ic"><i class="ph-duotone ph-cash-register"></i></span><span>Punto de venta</span></a>
+        <a href="#vendedores-externos" data-view="vendedores-externos" data-business-feature="field-sales" data-color="emerald" hidden><span class="nav-ic"><i class="ph-duotone ph-van"></i></span><span>Vendedor externo</span></a>
         <a href="#gastos" data-view="gastos" data-color="amber"><span class="nav-ic"><i class="ph-duotone ph-receipt"></i></span><span>Gastos</span></a>
         <a href="#ventas" data-view="ventas" data-color="blue"><span class="nav-ic"><i class="ph-duotone ph-chart-line-up"></i></span><span>Ventas</span></a>
         <a href="#ventas-productos" data-view="ventas-productos" data-color="violet"><span class="nav-ic"><i class="ph-duotone ph-chart-bar"></i></span><span>Ventas por producto</span></a>
@@ -2769,7 +2774,11 @@
 
       <div class="modal-bg" id="cfdiCancelModal"><div class="modal cfdi-cancel-modal"><div class="cfdi-cancel-head"><div><span>Solicitud ante el SAT</span><h3><i class="ph-bold ph-file-x"></i> Cancelar <b id="cfdiCancelIdentity">CFDI</b></h3></div><button type="button" class="modal-close" id="cfdiCancelClose"><i class="ph-bold ph-x"></i></button></div><div class="cfdi-cancel-warning"><i class="ph-bold ph-info"></i><div><b>El CFDI no se eliminará.</b><span>Se conservará en el historial y su estado cambiará según la respuesta de Facturama y, cuando corresponda, la aceptación del receptor.</span></div></div><form id="cfdiCancelForm"><input type="hidden" id="cfdiCancelId"/><input type="hidden" id="cfdiCancelType"/><div class="field"><label>Motivo de cancelación</label><select id="cfdiCancelMotive"><option value="02">02 · Comprobante con errores sin relación</option><option value="01">01 · Comprobante con errores con relación</option><option value="03">03 · No se llevó a cabo la operación</option><option value="04">04 · Operación nominativa relacionada en factura global</option></select></div><div class="field" id="cfdiReplacementRow" hidden><label>UUID del CFDI que lo sustituye</label><input id="cfdiReplacementUuid" maxlength="36" placeholder="XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX"/><p class="hint">El nuevo CFDI debe estar relacionado con tipo de relación 04.</p></div><div class="cfdi-cancel-note"><i class="ph-bold ph-clock-countdown"></i><span>Si requiere aceptación, el receptor dispone del plazo fiscal aplicable para aceptar o rechazar. Mientras tanto aparecerá como pendiente.</span></div><div class="modal-actions"><button type="button" class="btn btn-ghost" id="cfdiCancelBack">Regresar</button><button class="btn btn-danger" type="submit"><i class="ph-bold ph-paper-plane-tilt"></i> Enviar solicitud</button></div></form></div></div>
 
+      <section class="section" id="view-beneficios"><div id="benefitsRoot"></div></section>
+
       <section class="section" id="view-tienda-web"><div id="webStoreRoot"></div></section>
+
+      <section class="section" id="view-vendedores-externos"><div id="fieldSalesRoot"></div></section>
 
       <section class="section" id="view-whatsapp-bot">
         <div class="wab-hero"><div><span class="whatsapp-section-kicker">Canal independiente</span><h2><i class="ph-duotone ph-whatsapp-logo"></i> WhatsApp Bot QR</h2><p>Vincula un dispositivo por código QR y recibe pedidos con el catálogo y el motor de pedidos del sistema. Usa un número distinto al que tengas activo en Zernio.</p></div><span id="wabBadge" class="whatsapp-status-pill">Sin conectar</span></div>
@@ -6501,9 +6510,10 @@
   <script src="/static/vendor/qz-tray.js?v=2.3.0"></script>
   <script src="/static/js/whatsapp.js?v=20261009-whatsapp-inbox-app"></script>
   <script src="/static/js/whatsapp-bot.js?v=20261101-activity-inbox-1"></script>
-  <script src="/static/js/app.js?v=20261223-webstore1-dist1-posalert1-websrc1-handover1-gastosbusca1-gastosui1-gastoscandado1-ticketpago1-totalenvio1-webpago1-clientes1"></script>
+  <script src="/static/js/app.js?v=20261223-webstore1-dist1-posalert1-websrc1-handover1-gastosbusca1-gastosui1-gastoscandado1-ticketpago1-totalenvio1-webpago1-clientes1-vendedor2-programado1-beneficios1"></script>
   <script src="/static/js/web-store-orders.js?v=20261223-1"></script>
-  <script src="/static/js/web-store.js?v=20261224-bienvenida"></script>
+  <script src="/static/js/web-store-poster.js?v=20261226-1"></script>
+  <script src="/static/js/web-store.js?v=20261226-cartelqr-horario"></script>
   <script src="/static/js/delivery-distance.js?v=20261224-tabuladores1"></script>
   <script src="/static/js/insumos.js?v=20261221-dinein"></script>
   <script src="/static/js/recipe-bulk.js?v=20261216-rb-resale2"></script>
@@ -6516,6 +6526,9 @@
   <script src="/static/js/hourly-sales.js?v=20261218-ventas-hora1"></script>
   <script src="/static/js/channel-mix.js?v=20261218-canales1"></script>
   <script src="/static/js/customers.js?v=20261226-clientes1"></script>
+  <script src="/static/js/benefit-card.js?v=20261227-1"></script>
+  <script src="/static/js/benefits.js?v=20261227-1"></script>
+  <script src="/static/js/field-sales.js?v=20261226-2"></script>
   <script src="/static/js/cash-semaphore.js?v=20261217-semaforo1"></script>
   <script src="/static/js/cashier-nudges.js?v=20261223-turno1"></script>
 </body>

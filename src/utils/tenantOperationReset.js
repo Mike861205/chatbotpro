@@ -114,6 +114,24 @@ async function resetSerialSequences(tx) {
   }
 }
 
+/** Vendedor externo: se borran ventas, mercancía y liquidaciones; quedan vendedores y clientes. */
+async function clearFieldSales(tx) {
+  // Las tablas se crean al primer uso del módulo: puede que no existan.
+  const found = await tx.get("SELECT to_regclass('{s}.field_sales') IS NOT NULL AS ready");
+  if (!found?.ready) return;
+  for (const table of ['field_cash', 'field_settlements', 'field_sales', 'field_stock_moves', 'field_stock']) {
+    await tx.run(`DELETE FROM {s}.${table}`);
+  }
+}
+
+/** Beneficios: los movimientos apuntan a pedidos que se borran; quedan la configuración y los clientes. */
+async function clearBenefits(tx) {
+  const found = await tx.get("SELECT to_regclass('{s}.benefit_moves') IS NOT NULL AS ready");
+  if (!found?.ready) return;
+  await tx.run('DELETE FROM {s}.benefit_moves');
+  await tx.run('DELETE FROM {s}.benefit_orders');
+}
+
 async function resetTenantOperations(tenantDb, tenant, actor) {
   const summary = await tenantDb.tx(async (tx) => {
     await tx.run('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');
@@ -132,6 +150,8 @@ async function resetTenantOperations(tenantDb, tenant, actor) {
       throw Object.assign(new Error(blockerMessages.join(' ')), { status: 409, blockers: preview.blockers });
     }
 
+    await clearFieldSales(tx);
+    await clearBenefits(tx);
     await tx.run('DELETE FROM {s}.self_service_payments');
     await tx.run('DELETE FROM {s}.kds_ticket_states');
     await tx.run('DELETE FROM {s}.sales_audit_log');

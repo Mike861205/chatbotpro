@@ -416,3 +416,25 @@ test('el servidor expone el aviso con los mismos criterios que la lista y antes 
   // No manda teléfono ni dirección: el aviso no los necesita.
   assert.doesNotMatch(route, /phone_enc|address_enc|delivery_address/);
 });
+
+test('un pedido programado se resalta y vuelve a avisar cuando ya casi es su hora', async () => {
+  const env = setup();
+  const scheduled = { ...ORDER_130, scheduled_for_label: '23 Dec, 14:00', due_soon: false };
+  env.setResponse(rowsOf(scheduled));
+  await env.check();
+  assert.equal(env.title(), 'Tienes un pedido programado');
+  assert.match(env.list(), /PROGRAMADO: 23 Dec, 14:00/);
+  env.run('closePosChatbotAlert()');
+  env.run('ORDER_ALERT_LAST_SOUND_AT = 0');
+
+  env.setResponse(rowsOf({ ...scheduled, due_soon: true }));
+  await env.check();
+  assert.equal(env.modalOpen(), true, 'aunque ya se había avisado al llegar');
+  assert.equal(env.title(), 'Ya casi es hora de un pedido programado');
+  assert.match(env.list(), /ya casi es hora/);
+  assert.equal(env.log.sounds.length, 2);
+  env.run('closePosChatbotAlert()');
+  await env.check();
+  assert.equal(env.modalOpen(), false, 'el recordatorio sale una sola vez');
+  assert.match(pos, /interval '30 minutes'\) AS due_soon/);
+});

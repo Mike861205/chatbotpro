@@ -97,6 +97,7 @@ app.use('/api/supplies', require('./src/routes/supplies'));
 app.use('/api/promotions', require('./src/routes/promotions'));
 app.use('/api/orders', require('./src/routes/orders'));
 app.use('/api/customers', require('./src/routes/customers'));
+app.use('/api/benefits', require('./src/routes/benefits'));
 app.use('/api/dashboard', require('./src/routes/dashboard'));
 app.use('/api/sales', require('./src/routes/sales'));
 app.use('/api/hourly-sales', require('./src/routes/hourlySales'));
@@ -127,6 +128,8 @@ app.use('/api/self-service', require('./src/routes/selfService'));
 app.use('/api/integrations', require('./src/routes/integrations'));
 app.use('/api/store', require('./src/routes/storefront'));
 app.use('/api/web-store', require('./src/routes/webStore'));
+app.use('/api/field-sales', require('./src/routes/fieldSales'));
+app.use('/api/vendor', require('./src/routes/vendorApp'));
 
 // Páginas
 const page = (name) => (req, res) => res.sendFile(path.join(__dirname, 'public', name));
@@ -146,6 +149,19 @@ app.get('/facturacion/panel', page('invoicing-app.html'));
 app.get('/notificaciones', page('notify.html'));
 app.get('/bandeja', page('inbox.html'));
 app.get('/caja/:slug', validSlug, page('cashier-login.html'));
+// App instalable del vendedor externo: cada negocio tiene la suya.
+app.get('/vendedor/:slug', validSlug, page('vendedor.html'));
+app.get('/vendedor/:slug/app.webmanifest', validSlug, (req, res) => {
+  res.type('application/manifest+json').json({
+    name: 'Vendedor externo', short_name: 'Vender', lang: 'es',
+    start_url: `/vendedor/${req.params.slug}`, scope: `/vendedor/${req.params.slug}`,
+    display: 'standalone', orientation: 'portrait', background_color: '#f4f5f9', theme_color: '#111827',
+    icons: [
+      { src: '/static/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any maskable' },
+      { src: '/static/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
+    ],
+  });
+});
 app.get('/autorizar-cierre/:slug/:token', validSlug, (req, res) => {
   if (!/^[a-f0-9]{64}$/.test(req.params.token)) return res.status(404).end();
   res.setHeader('Cache-Control', 'no-store');
@@ -163,6 +179,7 @@ app.get('/resellers/:slug', validSlug, page('reseller-login.html'));
 app.get('/c/:slug', validSlug, page('chat.html'));
 app.get('/menu/:slug', validSlug, page('menu.html'));
 app.get('/tienda/:slug', validSlug, require('./src/routes/storefront').storePage);
+app.get('/beneficios/:slug/:token', validSlug, require('./src/routes/storefront').cardPage);
 app.get('/facturacion/:slug', validSlug, page('invoice.html'));
 app.get('/autoservicio/:slug/:token', validSlug, validKdsToken, page('self-service.html'));
 app.get('/:slug', validSlug, async (req, res, next) => {
@@ -306,7 +323,7 @@ initMaster({
         if (sessionRole === 'staff') {
           let permissions = [];
           try { permissions = JSON.parse(uRows[0]?.permissions_json || '[]'); } catch {}
-          if (!permissions.some((key) => ['pedidos', 'pos', 'cortes', 'cancelaciones', 'whatsapp', 'whatsapp-bot'].includes(key))) return next(new Error('auth'));
+          if (!permissions.some((key) => ['pedidos', 'pos', 'cortes', 'cancelaciones', 'whatsapp', 'whatsapp-bot', 'vendedores-externos'].includes(key))) return next(new Error('auth'));
         }
         socket.tenantSlug = tenantSlug;
         socket.clientType = scope;

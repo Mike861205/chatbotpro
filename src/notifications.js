@@ -219,6 +219,11 @@ function emitSelfServiceStatus(slug, update) {
   if (_io) _io.to(`tenant:${slug}`).emit('self_service_status', update);
 }
 
+/** Ventas, carga o liquidación de vendedores externos: el panel abierto se refresca. */
+function emitFieldSales(slug, update) {
+  if (_io) _io.to(`tenant:${slug}`).emit('field_sales_update', update);
+}
+
 function emitKdsUpdate(slug, update) {
   if (_io) _io.to(`tenant:${slug}`).emit('kds_update', update);
 }
@@ -229,5 +234,5 @@ function emitWhatsAppUpdate(slug, update) {
 
 module.exports = {
   emitter, setIo, emitNewOrder, emitOwnerActivity, emitSessionUpdate, emitSelfServiceOrder, emitSelfServiceStatus,
-  emitKdsUpdate, emitWhatsAppUpdate, sendTenantPush, ensurePushPreferenceColumns, ownerRoom, PUSH_EVENT_KINDS,
+  emitKdsUpdate, emitWhatsAppUpdate, emitFieldSales, sendTenantPush, ensurePushPreferenceColumns, ownerRoom, PUSH_EVENT_KINDS,
 };

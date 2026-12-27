@@ -11,6 +11,7 @@
   const checkoutDialog = document.getElementById('checkoutDialog');
   const textDialog = document.getElementById('textDialog');
   const welcomeDialog = document.getElementById('welcomeDialog');
+  const closedDialog = document.getElementById('closedDialog');
 
   const FONTS = {
     mercado: 'Bricolage+Grotesque:opsz,wght@12..96,400..800',
@@ -36,6 +37,11 @@
   let STEP = 1;
   let BUSY = false;
   let SEARCH = '';
+  let LATER = false; // el cliente eligió programar su pedido
+  let PICKED_DAY = '';
+  let BENEFIT = ''; // '', 'cashback' o 'stamps': lo que el cliente eligió usar en este pedido
+  let PROOF = '';
+  let MY_CARD = null;
   let FORM = { name: '', phone: '', mode: '', address: '', neighborhood: '', reference: '', branchId: 0, lat: null, lng: null, payment: '', cashTendered: '', note: '', scheduledFor: '' };
 
   // ───────── Utilidades ─────────
@@ -214,7 +220,11 @@
     const facts = benefits.length ? benefits : [
       delivery.enabled && { icon: 'moped', title: 'Envío a domicilio', text: delivery.note || (delivery.freeFrom ? `Gratis desde ${money(delivery.freeFrom)}` : delivery.flatFee ? `Costo de envío ${money(delivery.flatFee)}` : 'El costo depende de tu ubicación') },
       delivery.pickup && { icon: 'storefront', title: 'Recoge en sucursal', text: STORE.branches.length > 1 ? `Elige entre ${STORE.branches.filter((branch) => branch.pickup).length} sucursales` : 'Pide antes y pasa por tu pedido' },
-      status.hoursEnabled && { icon: 'clock', title: status.open ? 'Abierto ahora' : 'Cerrado por ahora', text: status.open ? 'Recibimos tu pedido enseguida' : status.nextOpening ? `Abrimos ${status.nextOpening}` : '' },
+      (status.hoursEnabled || status.closedToday) && {
+        icon: 'clock',
+        title: status.open ? 'Abierto ahora' : status.closedToday ? 'Hoy cerrado' : 'Cerrado por ahora',
+        text: status.open ? (canSchedule() ? 'Pide ya o prográmalo para después' : 'Recibimos tu pedido enseguida') : canSchedule() ? 'Programa tu pedido desde aquí' : status.nextOpening ? `Abrimos ${status.nextOpening}` : '',
+      },
       payments.length > 0 && { icon: 'credit-card', title: 'Paga como prefieras', text: payments.slice(0, 3).map((payment) => payment.label).join(', ') },
     ].filter(Boolean);
     return facts.length ? `<section class="wrap facts" aria-label="Cómo compras">${facts.slice(0, 4).map((fact) => `<div class="fact">${icon(fact.icon)}<div><b>${esc(fact.title)}</b><span>${esc(fact.text)}</span></div></div>`).join('')}</section>` : '';
@@ -243,12 +253,47 @@
     return shelves().map((shelf) => `<section class="shelf" id="${shelf.id}" style="${toneStyle(shelf.tone)}"><h2>${STORE.menu.emojis ? `<span aria-hidden="true">${shelf.emoji}</span>` : ''}<span>${esc(shelf.name)}</span></h2>${gridHtml(shelf.products)}</section>`).join('');
   }
 
+  // ───────── Horario, días cerrados y pedidos programados ─────────
+  const clockLabel = (time) => { const [hour, minute] = time.split(':').map(Number); return `${hour % 12 || 12}:${String(minute).padStart(2, '0')} ${hour < 12 ? 'a.m.' : 'p.m.'}`; };
+  const canSchedule = () => Boolean(STORE.status.preorders && STORE.status.slots?.length);
+  const isLater = () => canSchedule() && (LATER || Boolean(FORM.scheduledFor) || !STORE.status.open);
+  const branchClosedOn = (branchId, date) => (STORE.status.closures || []).some((closure) => closure.branchId === branchId && closure.date === date);
+  // La hora termina en «a.m.» o «p.m.»: sin esto la frase quedaba con dos puntos.
+  const sentence = (text) => `${String(text).replace(/\.$/, '')}.`;
+  const closedTitle = () => (STORE.status.closedToday ? `Hoy estamos cerrados${STORE.status.closedReason ? ` (${STORE.status.closedReason})` : ''}` : 'Ahora estamos cerrados');
+
+  // Días y horas que se pueden elegir; al recoger en sucursal, sin los días que esa sucursal cierra.
+  function scheduleDays() {
+    const branchId = activeMode() === 'pickup' ? FORM.branchId : 0;
+    return (STORE.status.slots || []).filter((day) => !branchId || !branchClosedOn(branchId, day.date));
+  }
+
+  function scheduledText() {
+    const [date, time] = FORM.scheduledFor.split('T');
+    const day = (STORE.status.slots || []).find((item) => item.date === date);
+    return day && time ? `${day.label}, ${clockLabel(time)}` : '';
+  }
+
+  // Aviso arriba de la tienda: cerrado, o que se puede programar cuando las tarjetas del negocio no lo dicen.
+  function statusStripHtml() {
+    const { status, benefits } = STORE;
+    let text = '';
+    if (!status.open) text = `${closedTitle()}. ${canSchedule() ? 'Puedes ver el catálogo y programar tu pedido.' : status.nextOpening ? sentence(`Abrimos ${status.nextOpening}`) : 'Puedes ver el catálogo.'}`;
+    else if (canSchedule() && benefits.length) text = 'Pide ya o programa tu pedido para otro día y hora.';
+    return text ? `<div class="status-strip ${status.open ? '' : 'closed'}">${icon(status.open ? 'calendar-check' : 'clock', 'bold')}<span>${esc(text)}</span></div>` : '';
+  }
+
+  function closuresHtml() {
+    const list = (STORE.status.closures || []).slice(0, 6);
+    return list.length ? `<div class="closures"><b>Días que no abrimos</b>${list.map((item) => `<p>${esc(item.label)}${item.reason ? `, ${esc(item.reason)}` : ''}${item.branchName ? ` (sólo ${esc(item.branchName)})` : ''}</p>`).join('')}</div>` : '';
+  }
+
   function hoursHtml() {
     const { status } = STORE;
     if (status.schedule.length) {
-      return `<table class="hours"><tbody>${status.schedule.map((entry, index) => `<tr class="${index === status.today ? 'today' : ''}"><td>${esc(entry.day[0].toUpperCase() + entry.day.slice(1))}</td><td>${entry.enabled ? `${esc(entry.open)} a ${esc(entry.close)}` : 'Cerrado'}</td></tr>`).join('')}</tbody></table>`;
+      return `<table class="hours"><tbody>${status.schedule.map((entry, index) => `<tr class="${index === status.today ? 'today' : ''}"><td>${esc(entry.day[0].toUpperCase() + entry.day.slice(1))}</td><td>${entry.enabled ? `${esc(entry.open)} a ${esc(entry.close)}` : 'Cerrado'}</td></tr>`).join('')}</tbody></table>${closuresHtml()}`;
     }
-    return status.hoursText ? `<p>${esc(status.hoursText)}</p>` : '';
+    return `${status.hoursText ? `<p>${esc(status.hoursText)}</p>` : ''}${closuresHtml()}`;
   }
 
   function placesHtml() {
@@ -307,13 +352,13 @@
   function renderPage() {
     const { business, announcement } = STORE;
     const tabs = shelves();
-    app.innerHTML = `${announcement ? `<div class="announce">${esc(announcement)}</div>` : ''}
+    app.innerHTML = `${announcement ? `<div class="announce">${esc(announcement)}</div>` : ''}${statusStripHtml()}
       <header class="top"><div class="wrap top-row">
         <a class="brand" href="/tienda/${esc(slug)}">${business.logo ? `<img src="${esc(business.logo)}" alt="">` : ''}<b>${esc(business.name)}</b></a>
         <label class="search"><span hidden>Buscar</span>${icon('magnifying-glass')}<input type="search" id="search" placeholder="Buscar productos" aria-label="Buscar productos" autocomplete="off" value="${esc(SEARCH)}"></label>
         <button type="button" class="btn btn-main cart-button" data-cart>${icon('shopping-bag', 'bold')}<span class="label">Mi pedido</span><span class="count" id="cartCount">0</span></button>
       </div>${tabs.length > 1 ? `<nav class="wrap tabs" id="tabs" aria-label="Categorías">${tabs.map(tabHtml).join('')}</nav>` : ''}</header>
-      <main>${heroHtml()}${factsHtml()}<div class="wrap" id="productos">${productsHtml()}</div>${aboutHtml()}${placesHtml()}</main>
+      <main>${heroHtml()}${factsHtml()}${rewardsHtml()}<div class="wrap" id="productos">${productsHtml()}</div>${aboutHtml()}${placesHtml()}</main>
       ${footerHtml()}${bubbleHtml()}
       <button type="button" class="btn btn-main cart-bar" id="cartBar" data-cart hidden><span id="cartBarCount"></span><span id="cartBarTotal"></span></button>`;
     syncCart();
@@ -531,7 +576,183 @@
     if (FORM.mode === 'pickup' && delivery.pickup) return 'pickup';
     return delivery.enabled ? 'delivery' : 'pickup';
   };
-  const orderRequest = () => ({ items: CART.map(lineRequest), mode: activeMode(), address: FORM.address, lat: FORM.lat, lng: FORM.lng });
+  const orderRequest = () => ({
+    items: CART.map(lineRequest), mode: activeMode(), address: FORM.address, lat: FORM.lat, lng: FORM.lng,
+    // En cuanto el teléfono está completo se reconoce al cliente y lo que puede usar.
+    ...(STEP > 1 && STORE.rewards && phoneReady() ? { phone: FORM.phone, card: savedCard(FORM.phone), benefit: BENEFIT || undefined } : {}),
+  });
+
+  // ───────── Beneficios: tarjeta de sellos y cashback ─────────
+  const digitsOf = (value) => String(value || '').replace(/\D/g, '');
+  /** Llave de la tarjeta guardada en este dispositivo, sólo si es del mismo teléfono. */
+  function savedCard(phone) {
+    const saved = recall('tarjeta', null);
+    const [a, b] = [digitsOf(saved?.phone), digitsOf(phone)];
+    return a.length >= 7 && b.length >= 7 && (a.endsWith(b) || b.endsWith(a)) ? saved.token : undefined;
+  }
+
+  const phoneReady = () => digitsOf(FORM.phone).length >= (STORE.business.country === 'MX' ? 10 : 8);
+  const { art } = window.BenefitCard;
+
+  function rewardsHtml() {
+    const { rewards } = STORE;
+    if (!rewards) return '';
+    const parts = [
+      rewards.stamps && `<div>${art(rewards.stamps.icon)}<p><b>${esc(rewards.stamps.reward)}</b> al juntar ${rewards.stamps.needed} sellos</p></div>`,
+      rewards.cashback && `<div>${art('money')}<p><b>${rewards.cashback.percent}\u00a0% de regreso</b> en cada compra</p></div>`,
+    ].filter(Boolean).join('');
+    return `<section class="wrap rewards" aria-label="Beneficios">${parts}<button type="button" class="btn btn-soft" data-rewards>Ver mis beneficios</button></section>`;
+  }
+
+  const shortDate = (value) => new Date(value).toLocaleDateString('es-MX', { day: 'numeric', month: 'long' });
+  function openRewards() { renderRewards(); rewardsDialog.showModal(); rewardsDialog.scrollTop = 0; if (!MY_CARD && savedCard(FORM.phone)) loadCard({ phone: FORM.phone, card: savedCard(FORM.phone) }, true); }
+
+  function renderRewards(error = '') {
+    const { rewards, business } = STORE;
+    const { stamps, cashback } = rewards;
+    const mine = MY_CARD;
+    const blocks = [];
+    if (stamps) {
+      const state = mine?.stamps;
+      const foot = state ? [state.rewards > 1 ? `Tienes ${state.rewards} premios` : '', state.expiresAt ? `${plural(state.expiring, 'sello vence', 'sellos vencen')} el ${shortDate(state.expiresAt)}` : ''].filter(Boolean).join('. ') : '';
+      blocks.push(`<section>${window.BenefitCard.stamps({ ...stamps, business: business.name, logo: business.logo, progress: state ? (state.rewards ? state.needed : state.progress) : 0, foot })}<ul>${window.BenefitCard.stampRules(stamps, money).map((rule) => `<li>${esc(rule)}</li>`).join('')}${stamps.rewardProducts.length > 1 ? `<li>Tu premio puede ser: ${esc(stamps.rewardProducts.join(', '))}.</li>` : ''}</ul></section>`);
+    }
+    if (cashback) {
+      const state = mine?.cashback;
+      blocks.push(`<section>${window.BenefitCard.wallet({ name: cashback.name, color: cashback.color, business: business.name, logo: business.logo, label: state ? 'Tu saldo' : 'Te regresamos', amount: state ? money(state.balance) : `${cashback.percent}\u00a0%`, foot: state?.expiresAt ? `${money(state.expiring)} vencen el ${shortDate(state.expiresAt)}` : '' })}<ul>${window.BenefitCard.cashbackRules(cashback, money).map((rule) => `<li>${esc(rule)}</li>`).join('')}</ul></section>`);
+    }
+    rewardsDialog.innerHTML = `<h2>${mine?.name ? `Hola, ${esc(mine.name.split(' ')[0])}` : 'Tus beneficios'}</h2>
+      <p>${mine ? 'Te los ofrecemos al pagar tu próximo pedido.' : 'Tu teléfono es tu tarjeta. Se acredita sola cuando recibes tu pedido.'}</p>
+      <div class="rewards-cards">${blocks.join('')}</div>
+      ${mine ? '' : `<form id="cardForm"><h3>Consulta cuánto llevas</h3>
+        <label class="field"><span>Teléfono con el que pides</span><input name="cardPhone" type="tel" inputmode="tel" autocomplete="tel" maxlength="25" required value="${esc(FORM.phone)}"></label>
+        ${rewards.protect ? `<label class="field"><span>Número de un pedido que ya recibiste</span><input name="cardOrder" inputmode="numeric" maxlength="12" required value="${esc(PROOF)}"></label><p class="hint">Está en tu ticket o en tu WhatsApp. Así nadie más usa tus beneficios.</p>` : ''}
+        <p class="error" role="alert" ${error ? '' : 'hidden'}>${esc(error)}</p><button type="submit" class="btn btn-main btn-wide">Ver mis beneficios</button></form>`}
+      <button type="button" class="close" data-close aria-label="Cerrar">${icon('x', 'bold')}</button>`;
+  }
+
+  async function loadCard(body, silent = false) {
+    if (PREVIEW) return renderRewards('En la vista previa no se consultan clientes.');
+    try {
+      const { card, ...mine } = await request('/benefits/card', body);
+      if (card) remember('tarjeta', { phone: body.phone, token: card });
+      MY_CARD = mine;
+      if (!FORM.phone) FORM.phone = body.phone;
+      renderRewards();
+      rewardsDialog.scrollTop = 0;
+    } catch (error) {
+      if (silent) { if (error.status === 404 || error.status === 400) remember('tarjeta', null); return; }
+      PROOF = body.order || '';
+      renderRewards(error.message);
+    }
+  }
+
+  /** Desde el pago: demuestra que la tarjeta es suya y vuelve a calcular el total. */
+  async function proveInCheckout() {
+    const button = checkoutDialog.querySelector('#proveCard');
+    button.disabled = true;
+    try {
+      const { card } = await request('/benefits/card', { phone: FORM.phone, order: PROOF });
+      if (card) remember('tarjeta', { phone: FORM.phone, token: card });
+      PROOF = ''; OFFERED = '';
+      requestQuote(0);
+    } catch (error) {
+      const box = checkoutDialog.querySelector('#proofError');
+      if (box) { box.textContent = error.message; box.hidden = false; }
+      button.disabled = false;
+    }
+  }
+
+  function benefitOption(id, title, detail, enabled) {
+    return `<label class="choice ${enabled ? '' : 'off'}"><input type="radio" name="benefit" value="${id}" ${BENEFIT === id ? 'checked' : ''} ${enabled ? '' : 'disabled'}><span><b>${esc(title)}</b>${detail ? `<small>${esc(detail)}</small>` : ''}</span></label>`;
+  }
+  function benefitsBoxHtml() {
+    const { rewards } = STORE;
+    if (!rewards || PREVIEW) return '';
+    const view = QUOTE?.benefits;
+    if (!view) return `<div class="block"><h3>Tus beneficios</h3><p class="muted">${QUOTE_ERROR ? 'Los verás en cuanto tengamos tu total.' : 'Consultando tus beneficios'}</p></div>`;
+    const { cashback, stamps } = view.options;
+    const earn = view.earnText ? `<p class="earn">${art('gift')}<span>Con este pedido ganas <b>${esc(view.earnText)}</b> cuando lo recibas.</span></p>` : '';
+    let body = '';
+    if (view.verified) {
+      const options = [];
+      if (stamps?.rewards) {
+        const names = rewards.stamps?.rewardProducts || [];
+        options.push(benefitOption('stamps', `Usar mi premio: ${rewards.stamps?.reward || 'tarjeta llena'}`, stamps.discount ? `Ahorras ${money(stamps.discount)}` : stamps.reason === 'product' ? `Agrega a tu pedido ${names.length === 1 ? names[0] : `uno de estos: ${names.slice(0, 5).join(', ')}`}` : '', stamps.discount > 0));
+      }
+      if (cashback?.balance > 0) options.push(benefitOption('cashback', `Usar mi saldo: tienes ${money(cashback.balance)}`, cashback.discount ? `Ahorras ${money(cashback.discount)}` : cashback.reason === 'min' ? `Puedes usarlo desde ${money(rewards.cashback?.redeemMin)}` : '', cashback.discount > 0));
+      body = options.length ? `${options.join('')}${benefitOption('', 'Guardarlos para después', '', true)}`
+        : `<p class="muted">${stamps ? `Llevas ${stamps.progress} de ${stamps.needed} sellos.` : 'Todavía no tienes saldo por usar.'}</p>`;
+    } else if (rewards.protect) {
+      body = `<details ${PROOF ? 'open' : ''}><summary>¿Ya nos has comprado? Usa tus beneficios</summary><label class="field"><span>Número de un pedido que ya recibiste</span><input name="proof" inputmode="numeric" maxlength="12" value="${esc(PROOF)}"></label><p class="hint">Está en tu ticket o en tu WhatsApp. Sólo te lo pedimos una vez.</p><p class="error" id="proofError" role="alert" hidden></p><button type="button" class="btn btn-soft btn-wide" id="proveCard">Usar mis beneficios</button></details>`;
+    }
+    return earn || body ? `<fieldset class="block"><legend>Tus beneficios</legend>${body}${earn}</fieldset>` : '';
+  }
+  function syncBenefits() {
+    const box = checkoutDialog.querySelector('#benefitBox');
+    if (!box) return;
+    // Si el beneficio ya no aplica a este pedido, no se queda marcado.
+    if (QUOTE?.benefits) BENEFIT = QUOTE.benefits.used;
+    const active = document.activeElement?.closest?.('#benefitBox') ? document.activeElement : null;
+    const back = active?.name === 'benefit' ? `[name="benefit"][value="${active.value}"]` : active?.name === 'proof' ? '[name="proof"]' : '';
+    box.innerHTML = benefitsBoxHtml();
+    if (back) box.querySelector(back)?.focus({ preventScroll: true });
+  }
+
+  /** Debajo del teléfono: le confirma que lo reconocimos y cuánto lleva. */
+  function knownHtml() {
+    const { rewards } = STORE;
+    if (!rewards || PREVIEW || !phoneReady()) return '';
+    const view = QUOTE?.benefits;
+    if (!view) return '';
+    const { stamps, cashback } = view.options;
+    if (!view.verified) return rewards.protect ? '' : `<p class="known">${art('sparkles')}<span>Con este pedido empiezas a juntar beneficios.</span></p>`;
+    const parts = [stamps && (stamps.rewards ? '<b>tu premio listo</b>' : `<b>${stamps.progress} de ${stamps.needed} sellos</b>`), cashback?.balance > 0 && `<b>${money(cashback.balance)} de saldo</b>`].filter(Boolean);
+    return parts.length ? `<p class="known">${art(stamps?.rewards ? 'trophy' : 'sparkles')}<span>¡Qué gusto verte otra vez! Tienes ${parts.join(' y ')}.</span></p>` : '';
+  }
+
+  // Lo que se puede ofrecer con este carrito: el premio (aunque falte agregar el producto) y el saldo.
+  let OFFERED = '';
+  function offers() {
+    const view = QUOTE?.benefits;
+    if (!view?.verified) return null;
+    const { stamps, cashback } = view.options;
+    const products = stamps?.reason === 'product' ? (STORE.rewards.stamps?.rewardProductIds || []).map((id) => BY_ID.get(id)).filter(Boolean).slice(0, 6) : [];
+    const prize = Boolean(stamps?.rewards && (stamps.discount > 0 || products.length));
+    const cash = cashback?.discount > 0 ? cashback : null;
+    return prize || cash ? { prize, prizeDiscount: stamps?.discount || 0, products, cash } : null;
+  }
+
+  /** «¡Felicidades!»: una vez por teléfono en cada compra, al llegar al pago. */
+  function offerBenefits() {
+    if (STEP !== 3 || BENEFIT || OFFERED === digitsOf(FORM.phone) || !checkoutDialog.open || offerDialog.open) return;
+    const offer = offers();
+    if (!offer) return;
+    OFFERED = digitsOf(FORM.phone);
+    const { prize, products, cash } = offer;
+    const reward = STORE.rewards.stamps?.reward || '';
+    const firstName = FORM.name.trim().split(/\s+/)[0];
+    const title = `¡Felicidades${firstName ? `, ${firstName}` : ''}!`;
+    const lead = prize ? `Completaste tu tarjeta y en este pedido ganaste:` : 'Tienes saldo a favor para esta compra:';
+    const yes = [];
+    if (prize && offer.prizeDiscount > 0) yes.push(`<button type="button" class="btn btn-main btn-wide" data-use="stamps">Sí, quiero mi premio (ahorro ${money(offer.prizeDiscount)})</button>`);
+    else if (prize) yes.push(...products.map((product) => `<button type="button" class="btn btn-main btn-wide" data-use="stamps" data-prize="${product.id}">Agregar ${esc(product.name)} gratis</button>`));
+    if (cash) yes.push(`<button type="button" class="btn ${prize ? 'btn-soft' : 'btn-main'} btn-wide" data-use="cashback">${prize ? `Mejor usar ${money(cash.discount)} de mi saldo` : `Sí, usar ${money(cash.discount)} ahora`}</button>`);
+    offerDialog.innerHTML = `<div class="offer-art">${art('party')}${art(prize ? 'gift' : 'money')}${art('party')}</div>
+      <h2>${esc(title)}</h2><p>${lead}</p><strong>${prize ? esc(reward) : money(cash.balance)}</strong>
+      <p>${cash && !prize && cash.discount < cash.balance ? `En este pedido puedes usar ${money(cash.discount)}. ` : ''}${prize && cash ? `También tienes ${money(cash.balance)} de saldo; se usa un beneficio por pedido.` : '¿Lo usas ahora o lo guardas para la siguiente?'}</p>
+      <div class="offer-actions">${yes.join('')}<button type="button" class="btn btn-soft btn-wide" data-use="">No, guardarlo para la siguiente</button></div>`;
+    offerDialog.showModal();
+  }
+  function useOffer(button) {
+    offerDialog.close();
+    BENEFIT = button.dataset.use;
+    if (!BENEFIT) return;
+    const prize = BY_ID.get(Number(button.dataset.prize));
+    if (prize && hasOptions(prize)) return openProduct(prize.id);
+    if (prize) return addToCart({ productId: prize.id, variantId: 0, options: [], qty: 1 });
+    requestQuote(0);
+  }
 
   let quoteTimer; let quoteSeq = 0;
   function requestQuote(delay = 350) {
@@ -556,9 +777,11 @@
     const saved = QUOTE ? round(QUOTE.lines.reduce((sum, line) => sum + Number(line.discount || 0), 0)) : 0;
     const delivery = withDelivery && activeMode() === 'delivery';
     const fee = QUOTE?.deliveryFee || 0;
+    const used = withDelivery ? QUOTE?.benefits?.discount || 0 : 0;
     return `<div class="sum">${saved > 0 ? `<div class="muted"><span>Ahorras con promociones</span><span>${money(saved)}</span></div>` : ''}
-      ${delivery ? `<div class="muted"><span>Subtotal</span><span>${money(subtotal)}</span></div><div class="muted"><span>Envío${QUOTE?.zone ? ` (${esc(QUOTE.zone)})` : ''}</span><span>${!QUOTE ? 'Calculando' : QUOTE.pendingReview ? 'Por confirmar' : fee ? money(fee) : 'Gratis'}</span></div>` : ''}
-      <div class="total"><span>Total</span><span>${money(delivery && QUOTE ? QUOTE.total : subtotal)}</span></div></div>`;
+      ${delivery || used ? `<div class="muted"><span>Subtotal</span><span>${money(subtotal)}</span></div>` : ''}${used ? `<div class="gain"><span>${QUOTE.benefits.used === 'stamps' ? 'Tu premio' : 'Tu saldo'}</span><span>−${money(used)}</span></div>` : ''}
+      ${delivery ? `<div class="muted"><span>Envío${QUOTE?.zone ? ` (${esc(QUOTE.zone)})` : ''}</span><span>${!QUOTE ? 'Calculando' : QUOTE.pendingReview ? 'Por confirmar' : fee ? money(fee) : 'Gratis'}</span></div>` : ''}
+      <div class="total"><span>Total</span><span>${money(withDelivery && QUOTE ? QUOTE.total : subtotal)}</span></div></div>`;
   }
 
   function renderTotals() {
@@ -568,7 +791,9 @@
     showError(QUOTE_ERROR);
     const zone = checkoutDialog.querySelector('#zoneNote');
     if (zone) zone.innerHTML = zoneNote();
-    if (STEP === 3) syncPayButton();
+    const known = checkoutDialog.querySelector('#knownBox');
+    if (known) known.innerHTML = knownHtml();
+    if (STEP === 3) { syncBenefits(); syncPayButton(); offerBenefits(); }
   }
 
   function zoneNote() {
@@ -592,6 +817,49 @@
     renderCheckout();
     if (!checkoutDialog.open) checkoutDialog.showModal();
     requestQuote(0);
+    refreshStatus();
+  }
+
+  // El horario pudo cambiar con la página abierta (se hizo de noche, el negocio agregó un festivo).
+  async function refreshStatus() {
+    if (PREVIEW) return;
+    try { STORE.status = (await request('')).status; } catch {}
+  }
+
+  /** Cerrado: se avisa antes de pedirle sus datos. Devuelve true si el aviso detiene el paso. */
+  function showClosed() {
+    const { status } = STORE;
+    const schedulable = canSchedule();
+    if (status.open || (LATER && schedulable)) return false;
+    const text = [status.nextOpening ? sentence(`Abrimos el ${status.nextOpening}`) : '', schedulable ? 'Si quieres, programa tu pedido para el día y la hora en que lo necesitas.' : 'Puedes seguir viendo los productos y pedir cuando abramos.'].filter(Boolean).join(' ');
+    closedDialog.innerHTML = `<h2>${status.closedToday ? 'Hoy estamos cerrados' : 'Ahora estamos cerrados'}</h2>${status.closedToday && status.closedReason ? `<p><b>${esc(status.closedReason)}</b></p>` : ''}<p>${esc(text)}</p>
+      ${schedulable ? '<button type="button" class="btn btn-main btn-wide" data-schedule autofocus>Programar mi pedido</button>' : ''}
+      <button type="button" class="btn ${schedulable ? 'btn-soft' : 'btn-main'} btn-wide" data-keep-browsing>Seguir viendo productos</button>
+      <button type="button" class="close" data-close aria-label="Cerrar">${icon('x', 'bold')}</button>`;
+    closedDialog.showModal();
+    return true;
+  }
+
+  const timeOptions = (day, chosen) => `<option value="">Elige la hora</option>${(day?.times || []).map((time) => `<option value="${time}" ${time === chosen ? 'selected' : ''}>${clockLabel(time)}</option>`).join('')}`;
+
+  function whenHtml() {
+    const { status } = STORE;
+    if (!status.preorders) return '';
+    const later = isLater();
+    const days = scheduleDays();
+    const [date, time] = FORM.scheduledFor.split('T');
+    const chosen = days.find((day) => day.date === (date || PICKED_DAY)) || days[0];
+    // La hora elegida pudo dejar de estar disponible (pasó el tiempo o cambió de sucursal).
+    const valid = Boolean(chosen && chosen.date === date && chosen.times.includes(time));
+    if (!valid) FORM.scheduledFor = '';
+    PICKED_DAY = chosen?.date || '';
+    return `<fieldset class="block"><legend>¿Para cuándo?</legend>
+      ${status.open ? `<label class="choice"><input type="radio" name="when" value="now" ${later ? '' : 'checked'}><span><b>Lo antes posible</b></span></label>` : ''}
+      ${days.length ? `<label class="choice"><input type="radio" name="when" value="later" ${later ? 'checked' : ''}><span><b>Programar día y hora</b>${status.open ? '' : `<small>${esc(closedTitle())}</small>`}</span></label>
+      <div class="when" id="whenField" ${later ? '' : 'hidden'}>
+        <label class="field"><span>Día</span><select name="scheduleDay">${days.map((day) => `<option value="${day.date}" ${day.date === PICKED_DAY ? 'selected' : ''}>${esc(day.label)}</option>`).join('')}</select></label>
+        <label class="field"><span>Hora</span><select name="scheduleTime">${timeOptions(chosen, valid ? time : '')}</select></label></div>`
+        : '<p class="hint">Por ahora no hay horarios libres para programar.</p>'}</fieldset>`;
   }
 
   function stepsHtml() {
@@ -636,10 +904,11 @@
     const mode = activeMode();
     const pickups = branches.filter((branch) => branch.pickup);
     if (!pickups.some((branch) => branch.id === FORM.branchId)) FORM.branchId = pickups.length === 1 ? pickups[0].id : 0;
-    const scheduled = Boolean(FORM.scheduledFor) || (!status.open && status.preorders);
-    return `<div class="block"><h3>¿Quién recibe?</h3>
+    const when = whenHtml();
+    // Cerrado, lo primero es decidir para cuándo; abierto, es un detalle al final.
+    return `${status.open ? '' : when}<div class="block"><h3>¿Quién recibe?</h3>
         <label class="field"><span>Nombre</span><input name="name" autocomplete="name" maxlength="80" value="${esc(FORM.name)}"></label>
-        <label class="field"><span>Teléfono de WhatsApp</span><input name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="25" value="${esc(FORM.phone)}"></label></div>
+        <label class="field"><span>Teléfono de WhatsApp</span><input name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="25" value="${esc(FORM.phone)}"></label><div id="knownBox" aria-live="polite">${knownHtml()}</div></div>
       <fieldset class="block"><legend>¿Cómo lo quieres?</legend><div class="modes">
         ${delivery.enabled ? `<label class="choice"><input type="radio" name="mode" value="delivery" ${mode === 'delivery' ? 'checked' : ''}><span><b>A domicilio</b></span></label>` : ''}
         ${delivery.pickup ? `<label class="choice"><input type="radio" name="mode" value="pickup" ${mode === 'pickup' ? 'checked' : ''}><span><b>Paso por él</b></span></label>` : ''}</div></fieldset>
@@ -650,11 +919,8 @@
         <label class="field"><span>Calle y número <em>(opcional)</em></span><input name="address" autocomplete="street-address" maxlength="220" value="${esc(FORM.address)}"></label>
         <label class="field"><span>Colonia o barrio <em>(opcional)</em></span><input name="neighborhood" autocomplete="address-level3" maxlength="120" value="${esc(FORM.neighborhood)}"></label>
         <label class="field"><span>Referencias <em>(opcional)</em></span><input name="reference" maxlength="200" placeholder="Portón negro, frente al parque" value="${esc(FORM.reference)}"></label></div>`
-      : `<fieldset class="block"><legend>${pickups.length > 1 ? '¿En qué sucursal lo recoges?' : 'Lo recoges en'}</legend>${pickups.map((branch) => `<label class="choice"><input type="radio" name="branchId" value="${branch.id}" ${branch.id === FORM.branchId ? 'checked' : ''}><span><b>${esc(branch.name)}</b>${branch.address ? `<small>${esc(branch.address)}</small>` : ''}</span></label>`).join('')}</fieldset>`}
-      ${status.preorders ? `<fieldset class="block"><legend>¿Para cuándo?</legend>
-        ${status.open ? `<label class="choice"><input type="radio" name="when" value="now" ${scheduled ? '' : 'checked'}><span><b>Lo antes posible</b></span></label>` : ''}
-        <label class="choice"><input type="radio" name="when" value="later" ${scheduled ? 'checked' : ''}><span><b>Programar día y hora</b>${status.open ? '' : `<small>Ahora estamos cerrados${status.nextOpening ? `. Abrimos ${esc(status.nextOpening)}` : ''}</small>`}</span></label>
-        <label class="field" id="whenField" ${scheduled ? '' : 'hidden'}><span>Día y hora</span><input type="datetime-local" name="scheduledFor" value="${esc(FORM.scheduledFor)}"></label></fieldset>` : ''}`;
+      : `<fieldset class="block"><legend>${pickups.length > 1 ? '¿En qué sucursal lo recoges?' : 'Lo recoges en'}</legend>${pickups.map((branch) => `<label class="choice"><input type="radio" name="branchId" value="${branch.id}" ${branch.id === FORM.branchId ? 'checked' : ''}><span><b>${esc(branch.name)}</b>${branch.address ? `<small>${esc(branch.address)}</small>` : ''}${branchClosedOn(branch.id, status.todayKey) ? '<small class="shut">Hoy está cerrada</small>' : ''}</span></label>`).join('')}</fieldset>`}
+      ${status.open ? when : ''}`;
   }
 
   function paymentHtml() {
@@ -662,10 +928,10 @@
     if (!payments.some((payment) => payment.id === FORM.payment)) FORM.payment = payments.length === 1 ? payments[0].id : '';
     const icons = { mercadopago: 'credit-card', stripe: 'credit-card', paypal: 'paypal-logo', cash: 'money', card: 'contactless-payment', transfer: 'bank' };
     return `<fieldset class="block"><legend>¿Cómo quieres pagar?</legend>${payments.map((payment) => `<label class="choice"><input type="radio" name="payment" value="${esc(payment.id)}" ${payment.id === FORM.payment ? 'checked' : ''}><span><b>${esc(payment.label)}</b>${payment.hint ? `<small>${esc(payment.hint)}</small>` : ''}</span>${icon(icons[payment.id] || 'wallet')}</label>`).join('')}</fieldset>
-      <div id="payAccounts">${payAccountsHtml()}</div>
+      <div id="payAccounts">${payAccountsHtml()}</div><div id="benefitBox">${benefitsBoxHtml()}</div>
       <label class="field" id="cashField" ${FORM.payment === 'cash' ? '' : 'hidden'}><span>¿Con cuánto pagas? <em>(opcional, para llevarte cambio)</em></span><input name="cashTendered" inputmode="decimal" maxlength="9" value="${esc(FORM.cashTendered)}"></label>
       <label class="field"><span>Nota para tu pedido <em>(opcional)</em></span><textarea name="note" maxlength="220">${esc(FORM.note)}</textarea></label>
-      <div class="block"><h3>Revisa tus datos</h3><p>${esc(FORM.name)}, ${esc(FORM.phone)}</p><p class="muted">${esc(activeMode() === 'delivery' ? [FORM.address, FORM.neighborhood].map((part) => part.trim()).filter(Boolean).join(', ') || 'A la ubicación que marcaste en el mapa' : `Recoges en ${STORE.branches.find((branch) => branch.id === FORM.branchId)?.name || 'sucursal'}`)}</p></div>`;
+      <div class="block"><h3>Revisa tus datos</h3>${FORM.scheduledFor ? `<p><b>Programado: ${esc(scheduledText())}</b></p>` : ''}<p>${esc(FORM.name)}, ${esc(FORM.phone)}</p><p class="muted">${esc(activeMode() === 'delivery' ? [FORM.address, FORM.neighborhood].map((part) => part.trim()).filter(Boolean).join(', ') || 'A la ubicación que marcaste en el mapa' : `Recoges en ${STORE.branches.find((branch) => branch.id === FORM.branchId)?.name || 'sucursal'}`)}</p></div>`;
   }
 
   // Cuentas de la forma de pago elegida, listas para copiar antes de confirmar.
@@ -773,15 +1039,16 @@
     if (FORM.phone.replace(/\D/g, '').length < 7) return ['phone', 'Escribe tu teléfono con lada'];
     if (activeMode() === 'delivery' && FORM.lat === null) return ['location', 'Marca tu ubicación para continuar: toca «Usar mi ubicación» o elígela en el mapa'];
     if (activeMode() === 'pickup' && !FORM.branchId) return ['branchId', 'Elige la sucursal donde recoges'];
-    const later = checkoutDialog.querySelector('[name="when"][value="later"]');
-    if (later?.checked && !FORM.scheduledFor) return ['scheduledFor', 'Elige el día y la hora'];
-    if (!STORE.status.open && !STORE.status.preorders) return ['', `Ahora estamos cerrados.${STORE.status.nextOpening ? ` Abrimos ${STORE.status.nextOpening}.` : ''}`];
+    if (!STORE.status.open && !canSchedule()) return ['', `${closedTitle()}.${STORE.status.nextOpening ? ` ${sentence(`Abrimos ${STORE.status.nextOpening}`)}` : ''}`];
+    if (isLater() && !FORM.scheduledFor) return ['scheduleTime', 'Elige el día y la hora de tu pedido'];
+    if (!isLater() && activeMode() === 'pickup' && branchClosedOn(FORM.branchId, STORE.status.todayKey)) return ['branchId', `Hoy esa sucursal está cerrada. Elige otra${canSchedule() ? ' o programa tu pedido' : ''}.`];
     return null;
   }
 
   function nextStep() {
     if (QUOTE_ERROR) { requestQuote(0); return showError(QUOTE_ERROR); }
     if (STEP === 1) {
+      if (showClosed()) return;
       const minimum = STORE.delivery.minOrder;
       const subtotal = QUOTE?.subtotal ?? cartSum();
       if (minimum && subtotal < minimum) return showError(`El pedido mínimo es de ${money(minimum)}`);
@@ -812,7 +1079,7 @@
   async function submitOrder() {
     if (BUSY || PREVIEW) return;
     if (!FORM.payment) return showError('Elige cómo quieres pagar');
-    if (!QUOTE) { requestQuote(0); return showError('Estamos calculando tu total. Intenta en un segundo.'); }
+    if (!QUOTE || (QUOTE.benefits && QUOTE.benefits.used !== BENEFIT)) { requestQuote(0); return showError('Estamos calculando tu total. Intenta en un segundo.'); }
     const body = {
       ...orderRequest(), name: FORM.name, phone: FORM.phone, phoneCountry: STORE.business.country, neighborhood: FORM.neighborhood, reference: FORM.reference,
       branchId: FORM.branchId, payment: FORM.payment, cashTendered: FORM.payment === 'cash' ? Number(String(FORM.cashTendered).replace(/[^\d.]/g, '')) || undefined : undefined,
@@ -834,6 +1101,13 @@
     } catch (error) {
       if (error.code === 'PROVIDER_ERROR') remember('attempt', null);
       if (error.code === 'TOTAL_CHANGED') requestQuote(0);
+      if (error.code === 'BENEFIT_CHANGED') { BENEFIT = ''; remember('attempt', null); requestQuote(0); }
+      if (error.code === 'STORE_CLOSED' || error.code === 'BRANCH_CLOSED') {
+        // Se regresa a elegir cuándo, con el horario recién leído.
+        await refreshStatus();
+        BUSY = false; STEP = 2; renderCheckout(); showError(error.message);
+        return;
+      }
       BUSY = false; syncPayButton(); showError(error.message);
       return;
     }
@@ -844,6 +1118,7 @@
     CART = []; QUOTE = null;
     remember('cart', null); remember('attempt', null);
     FORM.note = ''; FORM.cashTendered = ''; FORM.scheduledFor = '';
+    LATER = false; PICKED_DAY = ''; BENEFIT = ''; PROOF = ''; OFFERED = ''; MY_CARD = null;
   }
 
   // ───────── Después de comprar ─────────
@@ -870,6 +1145,9 @@
     }
     renderOrder(order, cancelled);
     if (order.state !== 'completed') return;
+    // El pedido ya se entregó: este dispositivo queda reconocido para usar sus beneficios.
+    const buyer = recall('customer', null)?.phone;
+    if (order.benefits?.card && buyer) remember('tarjeta', { phone: buyer, token: order.benefits.card });
     measurePurchase(order, token);
     if (!justPlaced && recall('attempt', null)) finishPurchase();
     const opened = `${token}:wa`;
@@ -901,14 +1179,16 @@
     }
     const pickup = order.mode === 'pickup';
     app.innerHTML = `<main class="order"><h1>Recibimos tu pedido ${order.orderId}</h1>
-      <p>${order.scheduledForLabel ? `Lo tendremos para el ${esc(order.scheduledForLabel)}.` : pickup ? `Te esperamos en ${esc(order.branchName)}.` : `Lo llevamos a ${order.address ? esc(order.address) : 'la ubicación que marcaste'}.`}${order.whatsappUrl ? '' : ' El negocio se comunicará contigo para confirmarlo.'}</p>
+      <p>${order.scheduledForLabel ? sentence(`Lo tendremos para el ${esc(order.scheduledForLabel)}`) : pickup ? `Te esperamos en ${esc(order.branchName)}.` : `Lo llevamos a ${order.address ? esc(order.address) : 'la ubicación que marcaste'}.`}${order.whatsappUrl ? '' : ' El negocio se comunicará contigo para confirmarlo.'}</p>
       ${order.whatsappUrl ? `<section class="send-step"><h2>Último paso: envíalo por WhatsApp</h2><p>Toca el botón verde y, ya en WhatsApp, dale «Enviar». Así el negocio te confirma.</p>${whatsappOrderButton(order.whatsappUrl)}</section>` : ''}
       ${order.accounts.length ? `<section class="receipt"><h2>Datos para tu pago</h2>${accountsHtml(order.accounts)}<p class="hint">Escribe «Pedido ${order.orderId}» en el concepto y manda tu comprobante por WhatsApp.</p></section>` : ''}
       <section class="receipt"><h2>Resumen</h2>${order.items.map((item) => `<div class="receipt-line"><span>${item.qty} × ${esc(item.name)}${item.options ? `<small>${esc(item.options)}</small>` : ''}</span><span>${money(item.total)}</span></div>`).join('')}
-        <div class="sum">${order.mode === 'delivery' ? `<div class="muted"><span>Envío</span><span>${order.deliveryPendingReview ? 'Por confirmar' : order.deliveryFee ? money(order.deliveryFee) : 'Gratis'}</span></div>` : ''}
+        <div class="sum">${order.benefits?.discount ? `<div class="gain"><span>Tus beneficios</span><span>−${money(order.benefits.discount)}</span></div>` : ''}${order.mode === 'delivery' ? `<div class="muted"><span>Envío</span><span>${order.deliveryPendingReview ? 'Por confirmar' : order.deliveryFee ? money(order.deliveryFee) : 'Gratis'}</span></div>` : ''}
         <div class="total"><span>${order.payment.paid ? 'Pagado' : 'Total'}</span><span>${money(order.total)}</span></div>
-        <div class="muted"><span>Forma de pago</span><span>${esc(order.payment.label)}</span></div>${order.orderStatusLabel ? `<div class="muted"><span>Estado</span><span>${esc(order.orderStatusLabel)}</span></div>` : ''}</div></section>
+        <div class="muted"><span>Forma de pago</span><span>${esc(order.payment.label)}</span></div>${order.orderStatusLabel ? `<div class="muted"><span>Estado</span><span>${esc(order.orderStatusLabel)}</span></div>` : ''}</div>
+        ${order.benefits?.earn ? `<p class="earn">${art('gift')}<span>${order.benefits.card ? 'Con este pedido ganaste' : 'Cuando lo recibas ganas'} <b>${esc(order.benefits.earn)}</b>.</span></p>` : ''}</section>
       ${order.invoice ? `<section class="receipt"><h2>¿Necesitas factura?</h2><p>Podrás solicitarla cuando el negocio registre tu pedido en caja, con estos datos:</p><dl style="margin-top:10px"><dt>Ticket</dt><dd>${order.invoice.ticket}</dd><dt>Código</dt><dd>${esc(order.invoice.code)}</dd></dl><p class="hint"><a class="link" href="${esc(order.invoice.url)}" target="_blank" rel="noopener">Ir a facturación</a></p></section>` : ''}
+      ${order.benefits?.link ? `<section class="card-link">${art(STORE?.rewards?.stamps?.icon || 'gift')}<div><h2>Tu tarjeta de beneficios</h2><p>Ahí ves cómo van ${[STORE?.rewards?.stamps && 'tus sellos', STORE?.rewards?.cashback && 'tu cashback'].filter(Boolean).join(' y ') || 'tus beneficios'}. La liga también va en tu resumen de WhatsApp.</p></div><a class="btn btn-main" href="${esc(order.benefits.link)}">Ver mi tarjeta</a></section>` : ''}
       <div class="actions"><a class="btn btn-soft" href="/tienda/${esc(slug)}">Seguir comprando</a></div></main>`;
   }
 
@@ -959,8 +1239,13 @@
     if ((button = hit('[data-pick]'))) { PICK.qty = Math.min(99, Math.max(1, PICK.qty + Number(button.dataset.pick))); return syncPick(); }
     if (hit('#pickAdd')) return confirmPick();
     if (hit('[data-cart]')) return openCheckout();
-    if ((button = hit('[data-step]'))) { STEP = Number(button.dataset.step); return renderCheckout(); }
+    if ((button = hit('[data-step]'))) { STEP = Number(button.dataset.step); BENEFIT = ''; renderCheckout(); return requestQuote(0); }
+    if (hit('[data-rewards]')) return openRewards();
+    if ((button = hit('[data-use]'))) return useOffer(button);
+    if (hit('#proveCard')) return proveInCheckout();
     if (hit('#checkoutNext')) return nextStep();
+    if (hit('[data-schedule]')) { closedDialog.close(); LATER = true; return nextStep(); }
+    if (hit('[data-keep-browsing]')) { closedDialog.close(); return checkoutDialog.close(); }
     if (hit('#locate')) return locate();
     if ((button = hit('#pickOnMap'))) { button.parentElement.remove(); return pickOnMap(); }
     if ((button = hit('[data-link]'))) return goToProducts(button.dataset.link);
@@ -993,12 +1278,40 @@
     if (target.closest('#productDialog')) return syncPick();
     if (!target.closest('#checkoutDialog')) return;
     if (target.name === 'mode') { FORM.mode = target.value; QUOTE = null; renderCheckout(); checkoutDialog.querySelector(`[name="mode"][value="${target.value}"]`).focus(); return requestQuote(0); }
-    if (target.name === 'when') { const later = target.value === 'later'; checkoutDialog.querySelector('#whenField').hidden = !later; if (!later) FORM.scheduledFor = ''; return; }
-    if (target.name === 'branchId') { FORM.branchId = Number(target.value); return showError(''); }
+    if (target.name === 'when') { LATER = target.value === 'later'; checkoutDialog.querySelector('#whenField')?.toggleAttribute('hidden', !LATER); if (!LATER) FORM.scheduledFor = ''; return showError(''); }
+    if (target.name === 'scheduleDay') {
+      const times = checkoutDialog.querySelector('[name="scheduleTime"]');
+      const day = scheduleDays().find((item) => item.date === target.value);
+      const time = day?.times.includes(times.value) ? times.value : '';
+      PICKED_DAY = target.value;
+      FORM.scheduledFor = time ? `${PICKED_DAY}T${time}` : '';
+      times.innerHTML = timeOptions(day, time);
+      return showError('');
+    }
+    if (target.name === 'scheduleTime') { FORM.scheduledFor = target.value ? `${PICKED_DAY}T${target.value}` : ''; return showError(''); }
+    // Cada sucursal puede cerrar días distintos: la lista de días se vuelve a armar.
+    if (target.name === 'branchId') { FORM.branchId = Number(target.value); renderCheckout(); checkoutDialog.querySelector(`[name="branchId"][value="${target.value}"]`)?.focus(); return showError(''); }
+    if (target.name === 'proof') { PROOF = target.value; return; }
+    if (target.name === 'benefit') { BENEFIT = target.value; return requestQuote(0); }
+    if (target.name === 'phone' && STORE.rewards) {
+      // Otro teléfono es otro cliente: lo elegido con el anterior no aplica.
+      FORM.phone = target.value; BENEFIT = ''; showError('');
+      if (QUOTE) QUOTE = { ...QUOTE, benefits: null };
+      checkoutDialog.querySelector('#knownBox').innerHTML = '';
+      return phoneReady() ? requestQuote(500) : undefined;
+    }
     if (target.name in FORM) { FORM[target.name] = target.value; showError(''); }
     if (target.name === 'payment') { checkoutDialog.querySelector('#cashField').hidden = FORM.payment !== 'cash'; checkoutDialog.querySelector('#payAccounts').innerHTML = payAccountsHtml(); syncPayButton(); }
   });
-  document.addEventListener('submit', (event) => event.preventDefault());
+  document.addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (event.target.id !== 'cardForm') return;
+    const data = new FormData(event.target);
+    event.target.querySelector('[type=submit]').disabled = true;
+    // Se guarda lo escrito por si hay que repetir el formulario con un error.
+    FORM.phone = String(data.get('cardPhone') || '');
+    loadCard({ phone: FORM.phone, order: String(data.get('cardOrder') || '') });
+  });
 
   // Una foto que ya no existe se cambia por la inicial del producto.
   document.addEventListener('error', (event) => {

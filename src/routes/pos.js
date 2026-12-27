@@ -162,6 +162,13 @@ function n(value) {
   return Number.isFinite(num) ? Number(num.toFixed(2)) : 0;
 }
 
+/** La caja no toca ventas de vendedores externos: su mercancía y su dinero se llevan aparte. */
+function assertRegisterSale(sale) {
+  if (sale?.source_channel === 'vendedor') {
+    throw Object.assign(new Error('Es una venta de vendedor externo: adminístrala en el módulo Vendedor externo'), { statusCode: 409 });
+  }
+}
+
 /** Registra un evento en la auditoría de ventas y devuelve su id (o null si no se conoce). */
 async function insertSalesAudit(t, req, event) {
   const inserted = await t.run(
@@ -689,7 +696,7 @@ function chatbotSummaryNote(order) {
 
 async function listRecentSales(t, sessionId = null) {
   const params = [];
-  let where = `WHERE channel = 'pos'`;
+  let where = `WHERE channel = 'pos' AND COALESCE(source_channel,'') <> 'vendedor'`;
   if (sessionId) {
     params.push(sessionId);
     where += ` AND pos_session_id = $${params.length}`;
@@ -753,7 +760,7 @@ async function listOpenCreditSales(t, branchId) {
             to_char(created_at AT TIME ZONE '${tenantTimeZone(t)}', 'DD Mon YYYY, HH24:MI') AS created_at
      FROM {s}.orders
      WHERE channel = 'pos' AND status != 'cancelado' AND payment_status = 'pending'
-       AND payment_method = 'credit' AND service_branch_id = $1
+       AND payment_method = 'credit' AND service_branch_id = $1 AND COALESCE(source_channel,'') <> 'vendedor'
     ORDER BY orders.created_at, id`,
     [normalizedBranchId]
   );
@@ -778,7 +785,7 @@ async function listSalesHistoryPage(t, options = {}) {
   const localCreatedAt = `(created_at AT TIME ZONE '${tenantTimeZone(t)}')`;
 
   const params = [];
-  const where = [`channel = 'pos'`];
+  const where = [`channel = 'pos'`, `COALESCE(source_channel,'') <> 'vendedor'`];
 
   if (Number.isInteger(Number(branchId)) && Number(branchId) > 0) {
     params.push(Number(branchId));
@@ -1797,7 +1804,8 @@ router.get('/chatbot-orders/alerts', async (req, res, next) => {
     const rows = await req.tdb.all(
       `SELECT o.id, o.items, o.total::float AS total, o.status, o.delivery, o.receiving_mode_label, o.receiving_mode_behavior,
               o.pickup_branch_name, o.service_branch_name, o.source_channel, o.channel,
-              to_char(o.scheduled_for AT TIME ZONE '${req.timezone}', 'DD Mon, HH24:MI') AS scheduled_for_label,
+              to_char(o.scheduled_for AT TIME ZONE '${req.timezone}', 'DD/MM, HH24:MI') AS scheduled_for_label,
+              (o.scheduled_for IS NOT NULL AND o.scheduled_for <= now() + interval '30 minutes') AS due_soon,
               c.name_enc
        FROM {s}.orders o
        LEFT JOIN {s}.customers c ON c.id = o.customer_id
@@ -1826,6 +1834,7 @@ router.get('/chatbot-orders/alerts', async (req, res, next) => {
           source_channel: row.source_channel || '',
           channel: row.channel,
           scheduled_for_label: row.scheduled_for_label || '',
+          due_soon: row.due_soon === true,
           customer_name: decrypt(row.name_enc) || 'Cliente',
           items_count: items.reduce((sum, item) => sum + (Number(item?.qty) || 0), 0),
         };
@@ -2674,7 +2683,7 @@ router.put('/sales/:id/credit', async (req, res, next) => {
 
       const sale = await tx.get(
         `SELECT id, items, subtotal::float AS subtotal, total::float AS total, status, channel,
-                payment_status, payment_method, payment_breakdown, pos_session_id,
+                payment_status, payment_method, payment_breakdown, pos_session_id, source_channel,
                 service_branch_id, service_branch_name, branch_stock_applied,
                 delivery, delivery_fee::float AS delivery_fee, notes, order_notes,
                 delivery_address, delivery_neighborhood, delivery_reference
@@ -2684,6 +2693,7 @@ router.put('/sales/:id/credit', async (req, res, next) => {
         [id]
       );
       if (!sale || sale.channel !== 'pos') throw Object.assign(new Error('No se encontró la venta POS'), { statusCode: 404 });
+      assertRegisterSale(sale);
       if (sale.status === 'cancelado') throw Object.assign(new Error('No se puede editar una venta cancelada'), { statusCode: 409 });
       if (sale.payment_status !== 'pending' || sale.payment_method !== 'credit') {
         throw Object.assign(new Error('Esta venta a crédito ya fue liquidada'), { statusCode: 409 });
@@ -2904,13 +2914,14 @@ router.post('/sales/:id/cancel', async (req, res, next) => {
     const cancelText = `[CANCELADO ${stamp}] ${reason}`;
     const sale = await req.tdb.tx(async (tx) => {
       const row = await tx.get(
-        `SELECT id, status, notes, pos_session_id, items, total::float AS total, payment_method, payment_breakdown,
+        `SELECT id, status, notes, pos_session_id, items, total::float AS total, payment_method, payment_breakdown, source_channel,
                 service_branch_id, pickup_branch_id, branch_stock_applied, table_account_id,
                 ((created_at AT TIME ZONE '${tenantTimeZone(tx)}')::date = (now() AT TIME ZONE '${tenantTimeZone(tx)}')::date) AS is_today
          FROM {s}.orders WHERE id=$1 AND channel='pos' FOR UPDATE`,
         [id]
       );
       if (!row) throw Object.assign(new Error('No se encontró la venta POS'), { statusCode: 404 });
+      assertRegisterSale(row);
       if (row.status === 'cancelado') throw Object.assign(new Error('La venta ya está cancelada'), { statusCode: 409 });
       if (!row.is_today) throw Object.assign(new Error('Sólo se pueden cancelar ventas del mismo día'), { statusCode: 409 });
       const fiscalInvoice = await tx.get(
@@ -2980,13 +2991,14 @@ router.put('/sales/:id/payment', (req, res, next) => (req.body?.pin ? paymentPin
     const sale = await req.tdb.get(
       `SELECT id, total::float AS total, sar_credit_adjustment_total::float AS sar_credit_adjustment_total,
               status, payment_status, pos_session_id, payment_method, payment_breakdown,
-              cash_received::float AS cash_received, cash_change::float AS cash_change, service_branch_id
+              cash_received::float AS cash_received, cash_change::float AS cash_change, service_branch_id, source_channel
        FROM {s}.orders
        WHERE id = $1 AND channel = 'pos'
        LIMIT 1`,
       [id]
     );
     if (!sale) return res.status(404).json({ error: 'No se encontró la venta POS' });
+    if (sale.source_channel === 'vendedor') return res.status(409).json({ error: 'Es una venta de vendedor externo: adminístrala en el módulo Vendedor externo' });
     if (sale.status === 'cancelado') return res.status(409).json({ error: 'No se puede cambiar pago de una venta cancelada' });
     const settlingCredit = sale.payment_status === 'pending' && sale.payment_method === 'credit';
     const settlementSession = settlingCredit ? await getOpenSession(req.tdb, userSessionContext(req.user, req)) : null;
@@ -3341,5 +3353,8 @@ router.get('/cuts', async (req, res, next) => {
 // La integración con Bancos lee los cortes con el mismo cálculo que ve el cajero.
 router.getSessionTotals = getSessionTotals;
 router.normalizePayment = normalizePayment;
+
+// La venta en ruta cobra con las mismas reglas que la caja (precios, impuestos, promociones y pagos).
+router.saleHelpers = { normalizePosItems, normalizeTenantPayment };
 
 module.exports = router;

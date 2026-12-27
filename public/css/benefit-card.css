@@ -1,0 +1,49 @@
+/* Tarjetas de beneficios: las usan el panel, la tienda web y la liga personal del cliente.
+   Son un boleto: arriba los sellos, abajo el talón con el premio, separados por la línea de corte. */
+.bc-card { --bc-a: #38416a; --bc-b: #171c33; --bc-ring: #ffd166; container-type: inline-size; width: 100%; max-width: 440px; color: #fff; text-align: left; filter: drop-shadow(0 14px 18px color-mix(in srgb, var(--bc-b) 34%, transparent)); }
+.bc-noche { --bc-a: #414b7c; --bc-b: #171c33; }
+.bc-cafe { --bc-a: #8a5535; --bc-b: #3f2418; }
+.bc-menta { --bc-a: #0b8578; --bc-b: #064a4b; }
+.bc-bosque { --bc-a: #1c7a44; --bc-b: #0b3d2a; }
+.bc-oceano { --bc-a: #1f6fc4; --bc-b: #0d2f6b; }
+.bc-uva { --bc-a: #7a45c9; --bc-b: #35186f; }
+.bc-rosa { --bc-a: #cf2f78; --bc-b: #701248; }
+.bc-coral { --bc-a: #d2482f; --bc-b: #7c1f22; }
+.bc-fuego { --bc-a: #c2410c; --bc-b: #6b1508; --bc-ring: #ffe08a; }
+.bc-oro { --bc-a: #94690c; --bc-b: #4a3006; --bc-ring: #ffe9a8; }
+.bc-main, .bc-stub { --bc-cut: 11px; mask-composite: intersect; }
+.bc-main { position: relative; overflow: hidden; display: flex; flex-direction: column; gap: 20px; padding: 20px 20px 22px; border-radius: 24px 24px 0 0;
+  background: radial-gradient(120% 90% at 100% 0, color-mix(in srgb, var(--bc-a) 72%, #fff) -30%, transparent 55%), linear-gradient(155deg, var(--bc-a), var(--bc-b));
+  mask-image: radial-gradient(circle at 0 100%, #0000 var(--bc-cut), #000 calc(var(--bc-cut) + .5px)), radial-gradient(circle at 100% 100%, #0000 var(--bc-cut), #000 calc(var(--bc-cut) + .5px)); }
+.bc-stub { display: flex; align-items: center; gap: 13px; padding: 15px 20px 17px; border-radius: 0 0 24px 24px; background: var(--bc-b);
+  background-image: linear-gradient(90deg, rgb(255 255 255 / .42) 55%, transparent 0); background-size: 11px 2px; background-repeat: repeat-x; background-position: 0 0; background-origin: content-box; background-clip: padding-box;
+  mask-image: radial-gradient(circle at 0 0, #0000 var(--bc-cut), #000 calc(var(--bc-cut) + .5px)), radial-gradient(circle at 100% 0, #0000 var(--bc-cut), #000 calc(var(--bc-cut) + .5px)); }
+.bc-stub { background-origin: border-box; background-position: 16px 0; background-size: 11px 2px; }
+.bc-top { display: flex; align-items: center; gap: 13px; position: relative; z-index: 1; }
+.bc-top > div { min-width: 0; flex: 1; }
+.bc-logo { flex: none; width: 54px; height: 54px; border-radius: 16px; background: #fff; color: var(--bc-b); display: grid; place-items: center; overflow: hidden; font-size: 26px; font-weight: 800; box-shadow: 0 4px 12px rgb(0 0 0 / .22); }
+.bc-logo img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.bc-top b { display: block; font-size: 19px; line-height: 1.18; font-weight: 800; letter-spacing: -.015em; overflow-wrap: anywhere; }
+.bc-top small { display: block; margin-top: 2px; font-size: 13.5px; font-weight: 500; line-height: 1.3; color: rgb(255 255 255 / .9); overflow-wrap: anywhere; }
+.bc-count { align-self: flex-start; font-size: 32px; line-height: 1.1; font-weight: 800; letter-spacing: -.03em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bc-count em { font-style: normal; font-size: 18px; opacity: .85; }
+.bc-slots { display: grid; grid-template-columns: repeat(var(--bc-cols), minmax(0, 1fr)); gap: clamp(5px, 2.6cqw, 11px); position: relative; z-index: 1; }
+.bc-slot { aspect-ratio: 1; width: 100%; max-width: 62px; justify-self: center; display: grid; place-items: center; border-radius: 50%; background: rgb(255 255 255 / .13); }
+.bc-slot .bc-art { width: 64%; height: 64%; opacity: .38; filter: grayscale(1) brightness(1.5); }
+.bc-slot.on { background: #fff; box-shadow: 0 5px 12px rgb(0 0 0 / .25); }
+.bc-slot.on:nth-child(odd) .bc-art { transform: rotate(-9deg); }
+.bc-slot.on:nth-child(even) .bc-art { transform: rotate(7deg); }
+.bc-slot.on .bc-art, .bc-slot.prize .bc-art { opacity: 1; filter: none; }
+.bc-slot.prize { background: rgb(255 255 255 / .2); box-shadow: 0 0 0 2.5px var(--bc-ring); }
+.bc-slot.prize.on { background: #fff; }
+.bc-art { display: block; object-fit: contain; }
+.bc-stub > .bc-art { width: 38px; height: 38px; flex: none; }
+.bc-stub > div { min-width: 0; }
+.bc-stub b { display: block; font-size: 16.5px; line-height: 1.25; font-weight: 800; overflow-wrap: anywhere; }
+.bc-stub small { display: block; font-size: 13.5px; line-height: 1.4; font-weight: 500; color: rgb(255 255 255 / .92); }
+.bc-amount { position: relative; z-index: 1; padding-right: 32cqw; }
+.bc-amount span { display: block; font-size: 14px; font-weight: 500; color: rgb(255 255 255 / .92); }
+.bc-amount b { display: block; font-size: clamp(32px, 13cqw, 54px); line-height: 1.05; font-weight: 800; letter-spacing: -.035em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.bc-hero { position: absolute; right: 12px; bottom: 6px; width: 32cqw; max-width: 136px; transform: rotate(8deg); }
+.bc-wallet { display: flex; flex-direction: column; }
+.bc-wallet .bc-main { flex: 1; justify-content: space-between; min-height: 176px; }

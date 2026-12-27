@@ -5,6 +5,7 @@ const config = require('../config');
 const OpenAI = require('openai');
 const { q, getSetting, getSuperAdminSetting } = require('../db');
 const { getSettings } = require('../utils/settings');
+const benefitsKit = require('../utils/benefits');
 const { salesRankingRead: readSalesRanking } = require('../utils/salesRanking');
 const { encrypt, decrypt, lookupHash } = require('../utils/crypto');
 const { emitNewOrder, emitSessionUpdate } = require('../notifications');
@@ -27,6 +28,8 @@ const {
   normalizeBusinessHours,
   parseRequestedDateTime,
   validateScheduledDate,
+  closedEntry,
+  normalizeClosedDays,
 } = require('../utils/businessHours');
 
 let aiConfigCache = { expiresAt: 0, value: null };
@@ -659,6 +662,8 @@ function cartTotal(cart) {
 
 function cartLineTotal(item) {
   const qty = Math.max(1, Number(item.qty || 1));
+  // Con un beneficio canjeado el renglón ya trae su parte del descuento.
+  if (Number(item.benefitDiscount) > 0 && Number(item.benefitQty) === qty) return Number(item.lineTotal);
   const original = Number(item.originalUnitPrice ?? item.listPrice ?? item.price ?? 0);
   const extras = Math.min(original, Math.max(0, Number(item.modifiersExtraPrice || 0)));
   const base = Math.max(0, original - extras);
@@ -703,15 +708,22 @@ function promotionLineSnapshot(product) {
   };
 }
 
+// Los renglones se muestran a su precio y el beneficio aparte, para que el cliente vea cuánto ahorró.
+const cartLineShown = (item) => cartLineTotal(item) + Number(item.benefitDiscount || 0);
+const benefitLines = (cart, currency) => {
+  const discount = benefitsKit.benefitTotal(cart);
+  return discount > 0 ? [`🎁 *Beneficio: -${money(discount, currency)}*`] : [];
+};
+
 function cartSummary(cart, currency, labels = RESTAURANT_LABELS) {
   if (!cart.length) return labels.emptyCart || 'Tu carrito está vacío 🛒';
   const lines = cart.map((it) => {
     const modNote = it.modifiersLabel ? `\n  _${it.modifiersLabel}_` : '';
-    return `• ${it.qty}x ${it.name}${it.variantName ? ` (${it.variantName})` : ''}${modNote} — ${money(cartLineTotal(it), currency)}`;
+    return `• ${it.qty}x ${it.name}${it.variantName ? ` (${it.variantName})` : ''}${modNote} — ${money(cartLineShown(it), currency)}`;
   });
   const title = labels.cartTitle || '🛒 *Tu pedido:*';
   const total = cartTotal(cart);
-  return `${title}\n${lines.join('\n')}\n\n*Total: ${money(total, currency)}*${conversionTotalLine(total, cart.currencyConversion)}`;
+  return `${title}\n${lines.join('\n')}\n\n${benefitLines(cart, currency).map((line) => `${line}\n`).join('')}*Total: ${money(total, currency)}*${conversionTotalLine(total, cart.currencyConversion)}`;
 }
 
 function parseGeoInput(input) {
@@ -823,13 +835,14 @@ function pricingSummary(state, currency, labels = RESTAURANT_LABELS) {
       : false;
     const variantLabel = it.variantName && !hasVariantInName ? ` (${it.variantName})` : '';
     const modifiersText = it.modifiersLabel ? `\n  Opciones: ${it.modifiersLabel}` : '';
-    return `• ${it.qty}x ${it.name}${variantLabel}${modifiersText} — ${money(cartLineTotal(it), currency)}`;
+    return `• ${it.qty}x ${it.name}${variantLabel}${modifiersText} — ${money(cartLineShown(it), currency)}`;
   });
   return [
     labels.cartTitle || '🛒 *Tu pedido:*',
     ...lines,
     '',
-    `*Subtotal: ${money(subtotal, currency)}*`,
+    `*Subtotal: ${money(subtotal + benefitsKit.benefitTotal(state.cart), currency)}*`,
+    ...benefitLines(state.cart, currency),
     ...(deliveryFee > 0 ? [`*Envío${deliveryLabel ? ` (${deliveryLabel})` : ''}: ${money(deliveryFee, currency)}*`] : []),
     ...(deliveryPendingReview(state.customer)
       ? ['*Servicio a domicilio: pendiente de validar por el restaurante (costo por confirmar)*']
@@ -1446,10 +1459,11 @@ function buildOrderText(businessName, cart, customer, delivery, currency, labels
     ...cart.map((it) => {
       const varLine = it.variantName ? ` (${it.variantName})` : '';
       const modLine = it.modifiersLabel ? `\n  Opciones: ${it.modifiersLabel}` : '';
-      return `• ${it.qty}x ${it.name}${varLine}${modLine} — ${money(cartLineTotal(it), currency)}`;
+      return `• ${it.qty}x ${it.name}${varLine}${modLine} — ${money(cartLineShown(it), currency)}`;
     }),
     '',
-    `*Subtotal: ${money(subtotal, currency)}*`,
+    `*Subtotal: ${money(subtotal + benefitsKit.benefitTotal(cart), currency)}*`,
+    ...benefitLines(cart, currency),
     ...(deliveryFee > 0 ? [`*Envío${deliveryLabel ? ` (${deliveryLabel})` : ''}: ${money(deliveryFee, currency)}*`] : []),
     ...(deliveryPendingReview(customer)
       ? ['*Servicio a domicilio: pendiente de validar por el restaurante (costo por confirmar)*']
@@ -1940,6 +1954,7 @@ async function handleMessage(t, slug, sessionId, rawInput, runtime = {}) {
     business_hours_enabled: businessHoursEnabledRaw,
     chatbot_preorders_enabled: preordersEnabledRaw,
     business_hours_json: businessHoursRaw,
+    business_closed_days_json: closedDaysRaw,
     chatbot_receiving_modes_json: customReceivingModesRaw,
     chatbot_payment_delivery_cash: deliveryCashRaw,
     chatbot_payment_delivery_transfer: deliveryTransferRaw,
@@ -1955,6 +1970,7 @@ async function handleMessage(t, slug, sessionId, rawInput, runtime = {}) {
     chatbot_upsell_product_ids: legacyUpsellProductIdsRaw,
     chatbot_upsell_offers_json: upsellOffersRaw,
     chatbot_extra_options_json: chatbotInfoOptionsRaw,
+    benefits_config_json: benefitsRaw,
   } = await getSettings(t, {
     business_name: slug,
     business_type: 'restaurant',
@@ -1974,6 +1990,7 @@ async function handleMessage(t, slug, sessionId, rawInput, runtime = {}) {
     business_hours_enabled: '0',
     chatbot_preorders_enabled: '0',
     business_hours_json: '[]',
+    business_closed_days_json: '[]',
     chatbot_receiving_modes_json: '[]',
     chatbot_payment_delivery_cash: '1',
     chatbot_payment_delivery_transfer: '0',
@@ -1989,6 +2006,7 @@ async function handleMessage(t, slug, sessionId, rawInput, runtime = {}) {
     chatbot_upsell_product_ids: '[]',
     chatbot_upsell_offers_json: '[]',
     chatbot_extra_options_json: '[]',
+    benefits_config_json: '{}',
   });
   const currencyConversion = await currencyConversionPromise;
   const deliveryFeeRules = parseDeliveryFeeRules(deliveryFeeRulesRaw);
@@ -2011,6 +2029,9 @@ async function handleMessage(t, slug, sessionId, rawInput, runtime = {}) {
   const businessHoursEnabled = businessHoursEnabledRaw === '1';
   const preordersEnabled = preordersEnabledRaw === '1';
   const businessHours = normalizeBusinessHours(businessHoursRaw);
+  const closedDays = normalizeClosedDays(closedDaysRaw);
+  const closedToday = closedEntry(closedDays, businessDateKey(new Date(), timeZone));
+  const closedTodayText = closedToday ? `Hoy estamos cerrados${closedToday.label ? ` por *${closedToday.label}*` : ''}.` : '';
   const scheduledHoursForDate = (dateKey) => {
     const weekday = new Date(`${dateKey}T00:00:00.000Z`).getUTCDay();
     return businessHours[weekday];
@@ -2059,6 +2080,12 @@ async function handleMessage(t, slug, sessionId, rawInput, runtime = {}) {
   const legacyUpsellProductIds = parseUpsellProductIds(legacyUpsellProductIdsRaw);
   const upsellOffersRawParsed = parseUpsellOffers(upsellOffersRaw);
   const chatbotInfoOptions = parseChatbotInfoOptions(chatbotInfoOptionsRaw);
+  const benefitsConfig = benefitsKit.normalizeBenefits(benefitsRaw);
+  const benefitsOn = Boolean(t?.schema) && !runtime.previewOrder && benefitsKit.isActive(benefitsConfig, 'chatbot');
+  if (benefitsOn) {
+    const info = await benefitsKit.publicBenefits(t, benefitsConfig, currency, 'chatbot');
+    chatbotInfoOptions.push({ id: 'beneficios', label: '🎁 Beneficios', message: benefitsKit.programText(info, currency), url: '' });
+  }
   const upsellOffersConfig = upsellOffersRawParsed.length
     ? upsellOffersRawParsed
     : (legacyUpsellProductIds.length
@@ -2122,7 +2149,19 @@ async function handleMessage(t, slug, sessionId, rawInput, runtime = {}) {
   state.currency = currency;
   state.currencyConversion = currencyConversion?.enabled ? currencyConversion : null;
   state.cart.currencyConversion = state.currencyConversion;
-  state.cart = applyPromotions(state.cart, activeChatbotPromotions);
+  // Promociones y, encima, el beneficio que eligió: se recalcula si cambia el carrito.
+  const priceCart = (cart) => {
+    const priced = applyPromotions(cart, activeChatbotPromotions).map(({ benefitDiscount, benefitQty, ...item }) => item);
+    if (!state.benefit) return priced;
+    if (!benefitsOn || !benefitsConfig[state.benefit.program]?.enabled || state.benefit.hash !== benefitsKit.memberHash(state.customer?.phone)) {
+      state.benefit = null;
+      return priced;
+    }
+    const quote = benefitsKit.redeemQuote(benefitsConfig, state.benefit.program, state.benefit.balance, priced);
+    Object.assign(state.benefit, { cost: quote.cost, discount: quote.discount });
+    return quote.discount > 0 ? benefitsKit.applyBenefitDiscount(priced, quote.discount) : priced;
+  };
+  state.cart = priceCart(state.cart);
   state.cart.currencyConversion = state.currencyConversion;
 
   const guided = guidedCommandForText(state, input);
@@ -2163,9 +2202,47 @@ async function handleMessage(t, slug, sessionId, rawInput, runtime = {}) {
     if (customMethod?.accountDetailsEnabled) attachBankAccounts(customMethod.accounts, customMethod.label);
   };
 
+  // El remitente de WhatsApp ya está verificado; en el chat web se pide el número de un pedido anterior.
+  const benefitMember = () => {
+    const phone = state.customer?.phone;
+    const hash = benefitsKit.memberHash(phone);
+    if (!hash) return null;
+    const trusted = state.benefitProof === hash || (isWhatsappChannel && benefitsKit.memberHash(runtime.customerPhone) === hash);
+    return benefitsKit.trustedMember(t, benefitsConfig, { phone, trusted });
+  };
+
+  /** En la confirmación: qué gana con esta compra y qué puede canjear. */
+  const showBenefits = async () => {
+    const net = cartTotal(state.cart);
+    const promoNet = state.cart.filter((item) => item.promotion).reduce((sum, item) => sum + cartLineTotal(item), 0);
+    const earned = benefitsKit.earnText(benefitsKit.earnFor(benefitsConfig, { net, promoNet, weekday: benefitsKit.weekdayIn(new Date(), timeZone) }), currency);
+    const options = [];
+    let hint = '';
+    if (state.benefit) options.push({ label: '↩️ Quitar beneficio', value: 'benefit_remove' });
+    else {
+      const member = await benefitMember();
+      if (member) {
+        const available = await benefitsKit.redeemOptions(t, benefitsConfig, member, state.cart);
+        if (available.stamps?.discount > 0) options.push({ label: `🎁 Canjear mi tarjeta (-${money(available.stamps.discount, currency)})`, value: 'benefit_stamps' });
+        else if (available.stamps?.reason === 'product') hint = `🎉 *¡Felicidades!* Completaste tu tarjeta y ganaste: *${benefitsKit.rewardLabel(benefitsConfig.stamps, currency)}*. Toca «Editar productos», agrégalo a tu pedido y te sale gratis.`;
+        if (available.stamps?.discount > 0 || available.cashback?.discount > 0) {
+          const won = [available.stamps?.discount > 0 && `ganaste tu premio: *${benefitsKit.rewardLabel(benefitsConfig.stamps, currency)}*`, available.cashback?.discount > 0 && `tienes *${money(available.cashback.balance, currency)}* de cashback`].filter(Boolean).join(' y ');
+          hint = [hint, `🎉 *¡Felicidades!* ${won[0].toUpperCase()}${won.slice(1)}. Úsalo en este pedido con los botones de abajo, o confirma y se queda guardado para el siguiente.`].filter(Boolean).join('\n');
+        }
+        if (available.cashback?.discount > 0) options.push({ label: `💰 Usar ${money(available.cashback.discount, currency)} de mi saldo`, value: 'benefit_cashback' });
+      } else if (benefitsConfig.askProof && !state.benefitProof && !isWhatsappChannel) options.push({ label: '🎁 Usar mis beneficios', value: 'benefit_proof' });
+    }
+    reply.options.splice(1, 0, ...options);
+    const note = [earned && `🎁 Con esta compra ganas *${earned}* al recibir tu pedido.`, hint].filter(Boolean).join('\n');
+    if (note) reply.messages.splice(Math.max(0, reply.messages.length - 1), 0, note);
+  };
+
   const finish = async () => {
-    state.cart = applyPromotions(state.cart, activeChatbotPromotions);
+    state.cart = priceCart(state.cart);
     state.cart.currencyConversion = state.currencyConversion;
+    if (benefitsOn && state.step === 'confirm' && reply.options.some((option) => option.value === 'confirm_yes')) {
+      await showBenefits().catch((error) => console.error('[beneficios][chatbot]', error?.message || error));
+    }
     state.lastOptions = reply.options.slice(0, 30).map((option) => ({ label: option.label, value: option.value }));
     if (reply.messages.length) state.lastPrompt = reply.messages[reply.messages.length - 1];
     await saveState(t, sessionId, state);
@@ -2447,13 +2524,20 @@ Encontré tu último pedido a domicilio.`,
   };
 
   const continueCheckoutFlowCore = () => {
+    // Sin horario semanal no hay a qué hora programar: un día cerrado sólo se avisa.
+    if (!businessHoursEnabled && closedToday) {
+      state.step = 'start';
+      reply.messages = [`${closedTodayText} Puedes seguir viendo el catálogo y pedir otro día.`];
+      reply.options = mainOptions(state.cart, chatbotInfoOptions, labels);
+      return;
+    }
     if (businessHoursEnabled && !state.customer?.scheduledFor) {
-      const status = businessStatusAt(businessHours, new Date(), timeZone);
+      const status = businessStatusAt(businessHours, new Date(), timeZone, closedDays);
       if (!status.open) {
         if (!preordersEnabled) {
           state.step = 'start';
           reply.messages = [status.nextOpening
-            ? `En este momento estamos cerrados. Nuestra próxima apertura es el *${formatBusinessDateTime(status.nextOpening, timeZone)}*.`
+            ? `${closedTodayText || 'En este momento estamos cerrados.'} Nuestra próxima apertura es el *${formatBusinessDateTime(status.nextOpening, timeZone)}*.`
             : 'En este momento estamos cerrados y no hay una próxima apertura configurada.'];
           reply.options = mainOptions(state.cart, chatbotInfoOptions, labels);
           return;
@@ -2461,7 +2545,7 @@ Encontré tu último pedido a domicilio.`,
         state.step = 'ask_scheduled_order';
         state.nextBusinessOpening = status.nextOpening?.toISOString() || '';
         reply.messages = [status.nextOpening
-          ? `En este momento estamos cerrados, pero puedes dejar tu pedido anticipado. La próxima apertura es el *${formatBusinessDateTime(status.nextOpening, timeZone)}*.`
+          ? `${closedTodayText ? `${closedTodayText} Puedes` : 'En este momento estamos cerrados, pero puedes'} dejar tu pedido anticipado. La próxima apertura es el *${formatBusinessDateTime(status.nextOpening, timeZone)}*.`
           : 'En este momento estamos cerrados. Puedes indicar otro día y hora dentro del horario de atención.'];
         reply.options = [
           ...(status.nextOpening ? [{ label: '🕒 Próxima apertura', value: 'schedule_next_open' }] : []),
@@ -2510,13 +2594,52 @@ Encontré tu último pedido a domicilio.`,
     ];
   };
 
+  const showConfirm = (...before) => {
+    state.step = 'confirm';
+    state.cart = priceCart(state.cart);
+    reply.messages = [...before, confirmText(state, businessName, currency, labels)];
+    reply.options = confirmOptions(labels);
+    return finish();
+  };
+  if (benefitsOn && state.step === 'confirm' && lower === 'benefit_remove') {
+    state.benefit = null;
+    return showConfirm('Listo, tu beneficio queda guardado para otra compra.');
+  }
+  if (benefitsOn && state.step === 'confirm' && ['benefit_cashback', 'benefit_stamps'].includes(lower)) {
+    const program = lower.slice('benefit_'.length);
+    const member = await benefitMember();
+    const found = member ? (await benefitsKit.redeemOptions(t, benefitsConfig, member, state.cart))[program] : null;
+    if (!found?.discount) return showConfirm('Ese beneficio ya no está disponible para este pedido.');
+    state.benefit = { program, memberId: Number(member.id), hash: benefitsKit.memberHash(state.customer.phone), balance: found.balance };
+    return showConfirm(`✅ Aplicamos tu beneficio: ahorras *${money(found.discount, currency)}*.`);
+  }
+  if (benefitsOn && state.step === 'confirm' && lower === 'benefit_proof') {
+    state.step = 'benefit_proof';
+    reply.messages = ['Para cuidar tu saldo, escribe el *número de un pedido tuyo que ya recibiste*. Viene en tu ticket o en tu WhatsApp; por ejemplo: *125*.'];
+    reply.options = [{ label: 'Continuar sin usarlos', value: 'benefit_skip' }];
+    return finish();
+  }
+  if (benefitsOn && state.step === 'benefit_proof' && (lower === 'benefit_skip' || !machineCommand || /^\d+$/.test(input))) {
+    if (lower === 'benefit_skip') return showConfirm();
+    try {
+      await benefitsKit.proveMember(t, benefitsConfig, state.customer.phone, input);
+      state.benefitProof = benefitsKit.memberHash(state.customer.phone);
+      return showConfirm('✅ ¡Eres tú! Estos son tus beneficios para este pedido.');
+    } catch (error) {
+      if (!error.status) throw error;
+      reply.messages = [error.message];
+      reply.options = [{ label: 'Continuar sin usarlos', value: 'benefit_skip' }];
+      return finish();
+    }
+  }
+
   // Comandos globales
   if (state.step === 'order_complete' && !['start', 'hola', 'inicio'].includes(lower)) {
     reply.messages = ['¡Gracias! Tu pedido ya quedó registrado. Si deseas pedir otra vez, inicia un pedido nuevo.'];
     reply.options = [{ label: '🆕 Hacer otro pedido', value: 'start' }];
     return finish();
   }
-  const formSteps = new Set(['ask_order_note_choice', 'ask_order_note_text', 'ask_scheduled_order', 'ask_scheduled_time', 'ask_scheduled_datetime', 'checkout_identity_choice', 'ask_returning_phone', 'confirm_returning_address', 'ask_name', 'ask_phone', 'ask_delivery', 'ask_branch', 'ask_required_location', 'ask_address', 'ask_address_after_location', 'ask_neighborhood', 'ask_location_optional', 'ask_reference', 'ask_payment_method', 'ask_cash_change_choice', 'ask_cash_payment_amount', 'confirm_edit_note_text']);
+  const formSteps = new Set(['ask_order_note_choice', 'ask_order_note_text', 'ask_scheduled_order', 'ask_scheduled_time', 'ask_scheduled_datetime', 'checkout_identity_choice', 'ask_returning_phone', 'confirm_returning_address', 'ask_name', 'ask_phone', 'ask_delivery', 'ask_branch', 'ask_required_location', 'ask_address', 'ask_address_after_location', 'ask_neighborhood', 'ask_location_optional', 'ask_reference', 'ask_payment_method', 'ask_cash_change_choice', 'ask_cash_payment_amount', 'confirm_edit_note_text', 'benefit_proof']);
   if (formSteps.has(state.step) && (lower === 'checkout' || NATURAL_FINISH_INTENTS.has(normalizeSearchText(input)))) {
     reply.messages = [state.lastPrompt || 'Para terminar, responde primero la pregunta actual.'];
     reply.options = state.lastOptions || [];
@@ -2538,14 +2661,15 @@ Encontré tu último pedido a domicilio.`,
       : `¡Hola! Bienvenido a ${businessName} 👋`;
     reply.messages = [runtime.welcomeMessage || await getSetting(t, 'welcome_message', defaultWelcome)];
     if (businessHoursEnabled) {
-      const status = businessStatusAt(businessHours, new Date(), timeZone);
+      const status = businessStatusAt(businessHours, new Date(), timeZone, closedDays);
       if (status.open) reply.messages.push('🟢 En este momento estamos abiertos.');
       else if (status.nextOpening) {
         reply.messages.push(`🔴 En este momento estamos cerrados. Próxima apertura: *${formatBusinessDateTime(status.nextOpening, timeZone)}*.${preordersEnabled ? ' Puedes armar tu pedido y programarlo.' : ''}`);
       } else {
         reply.messages.push('🔴 En este momento estamos cerrados.');
       }
-    }
+      if (closedToday) reply.messages.push(`📅 ${closedTodayText}`);
+    } else if (closedToday) reply.messages.push(`🔴 ${closedTodayText}`);
     reply.options = mainOptions(state.cart, chatbotInfoOptions, labels);
     return finish();
   }
@@ -2597,7 +2721,7 @@ Encontré tu último pedido a domicilio.`,
   if (state.step === 'ask_scheduled_order') {
     if (lower === 'schedule_next_open' && state.nextBusinessOpening) {
       const nextOpening = new Date(state.nextBusinessOpening);
-      if (nextOpening.getTime() > Date.now() && validateScheduledDate(businessHours, nextOpening, timeZone).valid) {
+      if (nextOpening.getTime() > Date.now() && validateScheduledDate(businessHours, nextOpening, timeZone, closedDays).valid) {
         state.scheduledDateKey = businessDateKey(nextOpening, timeZone);
         state.scheduledDateLabel = formatBusinessDate(nextOpening, timeZone);
         state.step = 'ask_scheduled_time';
@@ -2615,7 +2739,7 @@ Encontré tu último pedido a domicilio.`,
     }
     const parsed = parseRequestedDateTime(input, new Date(), timeZone);
     if (!parsed.error) {
-      const availability = validateScheduledDate(businessHours, parsed.date, timeZone);
+      const availability = validateScheduledDate(businessHours, parsed.date, timeZone, closedDays);
       if (availability.valid) {
         state.customer.scheduledFor = parsed.date.toISOString();
         state.customer.scheduledForLabel = formatBusinessDateTime(parsed.date, timeZone);
@@ -2642,7 +2766,7 @@ Encontré tu último pedido a domicilio.`,
       reply.messages = [parsed.error, selectedDatePrompt(state.scheduledDateKey, state.scheduledDateLabel)];
       return finish();
     }
-    const availability = validateScheduledDate(businessHours, parsed.date, timeZone);
+    const availability = validateScheduledDate(businessHours, parsed.date, timeZone, closedDays);
     if (!availability.valid) {
       reply.messages = [`${availability.error} ${selectedDatePrompt(state.scheduledDateKey, state.scheduledDateLabel)}`];
       return finish();
@@ -2661,7 +2785,7 @@ Encontré tu último pedido a domicilio.`,
       reply.messages = [`${parsed.error} ${customSchedulePrompt()}`];
       return finish();
     }
-    const availability = validateScheduledDate(businessHours, parsed.date, timeZone);
+    const availability = validateScheduledDate(businessHours, parsed.date, timeZone, closedDays);
     if (!availability.valid) {
       reply.messages = [`${availability.error} ${customSchedulePrompt()}`];
       return finish();
@@ -3910,7 +4034,7 @@ Referencia: ${branch.reference}` : ''}`.trim()];
       }
       if (state.customer?.scheduledFor) {
         const scheduledDate = new Date(state.customer.scheduledFor);
-        const scheduleValidation = validateScheduledDate(businessHours, scheduledDate, timeZone);
+        const scheduleValidation = validateScheduledDate(businessHours, scheduledDate, timeZone, closedDays);
         if (!Number.isFinite(scheduledDate.getTime()) || scheduledDate.getTime() <= Date.now() || !scheduleValidation.valid) {
           delete state.customer.scheduledFor;
           delete state.customer.scheduledForLabel;
@@ -3935,7 +4059,7 @@ Referencia: ${branch.reference}` : ''}`.trim()];
         }
       }
       if (runtime.previewOrder) {
-        state.cart = applyPromotions(state.cart, activeChatbotPromotions);
+        state.cart = priceCart(state.cart);
         const subtotal = cartTotal(state.cart);
         const deliveryFee = Number(state.customer.deliveryFee || 0);
         const total = subtotal + deliveryFee;
@@ -3975,6 +4099,18 @@ Referencia: ${branch.reference}` : ''}`.trim()];
         reply.options = [{ label: '🔄 Hacer otro pedido de prueba', value: 'start' }];
         return finish();
       }
+      if (state.benefit) {
+        // El saldo pudo gastarse en otro pedido mientras confirmaba.
+        const member = await benefitMember();
+        const balance = member ? (await benefitsKit.memberBalances(t, member.id))[state.benefit.program].balance : 0;
+        const before = state.benefit.discount;
+        state.benefit = member ? { ...state.benefit, balance } : null;
+        state.cart = priceCart(state.cart);
+        if (!state.benefit?.discount || Math.abs(state.benefit.discount - before) > 0.001) {
+          if (!state.benefit?.discount) state.benefit = null;
+          return showConfirm('Tu saldo cambió. Revisa el nuevo total antes de confirmar.');
+        }
+      }
       await ensurePurchasingSchema(t);
       await ensureBranchStockSchema(t);
       await initializeBranchStock(t, 'chatbot');
@@ -3993,7 +4129,7 @@ Referencia: ${branch.reference}` : ''}`.trim()];
           [encrypt(state.customer.name), encrypt(state.customer.phone), encrypt(state.customer.address || ''), customer.id]
         );
       }
-      state.cart = applyPromotions(state.cart, activeChatbotPromotions);
+      state.cart = priceCart(state.cart);
       let cogsTotal = null;
       if (t?.schema) {
         const cartProductIds = [...new Set(state.cart.map((item) => Number(item?.id || item?.product_id || 0)).filter((id) => id > 0))];
@@ -4024,6 +4160,18 @@ Referencia: ${branch.reference}` : ''}`.trim()];
           serviceBranchId = Number(activeBranches[0].id);
           serviceBranchName = activeBranches[0].name || serviceBranchName;
         }
+      }
+      let benefitMove = null;
+      if (state.benefit?.discount > 0) {
+        const note = benefitsKit.benefitNote(state.benefit.program, state.benefit.discount, currency, benefitsKit.rewardLabel(benefitsConfig.stamps, currency));
+        try {
+          benefitMove = await t.tx((tx) => benefitsKit.claimBenefit(tx, benefitsConfig, state.benefit.memberId, { ...state.benefit, note }));
+        } catch (error) {
+          if (!error.status) throw error;
+          state.benefit = null;
+          return showConfirm(error.message);
+        }
+        state.customer.orderNote = [String(state.customer.orderNote || '').trim(), note].filter(Boolean).join('. ');
       }
       const orderRow = await t.get(
         `INSERT INTO {s}.orders
@@ -4059,6 +4207,7 @@ Referencia: ${branch.reference}` : ''}`.trim()];
           state.customer.scheduledFor || null,
         ]
       );
+      if (benefitMove) await t.run('UPDATE {s}.benefit_moves SET order_id=$1 WHERE id=$2', [orderRow.id, benefitMove.id]);
       const paymentBreakdown = String(state.customer.paymentMethod || '').startsWith('custom_')
         ? { customLabel: state.customer.paymentMethodLabel || 'Medio personalizado' }
         : {};
@@ -4080,7 +4229,8 @@ Referencia: ${branch.reference}` : ''}`.trim()];
         await t.run('UPDATE {s}.orders SET branch_stock_applied=1 WHERE id=$1', [orderRow.id]);
       }
 
-      const orderText = buildOrderText(businessName, state.cart, state.customer, state.delivery, currency, labels, orderRow.id, state.currencyConversion);
+      const cardText = benefitsOn ? benefitsKit.cardLinkText(benefitsConfig, benefitsKit.cardUrl(runtime.publicOrigin || config.WHATSAPP_PUBLIC_URL, slug, orderRow.id, state.customer.phone)) : '';
+      const orderText = [buildOrderText(businessName, state.cart, state.customer, state.delivery, currency, labels, orderRow.id, state.currencyConversion), cardText].filter(Boolean).join('\n\n');
       const waLink = whatsapp ? `https://wa.me/${whatsapp}?text=${encodeURIComponent(orderText)}` : null;
 
       // Notificar al tenant (Socket.io + Web Push)
@@ -4107,6 +4257,7 @@ Referencia: ${branch.reference}` : ''}`.trim()];
           : `🎉 *¡Pedido #${orderRow.id} recibido!*\n\nEn breve lo confirmamos. ¡Gracias por tu preferencia! 🙏`,
       ];
       attachAccountsForPayment(state.customer.paymentMethod);
+      if (cardText) reply.messages.push(cardText);
       reply.order = { id: orderRow.id, total, totalLabel: money(total, currency), convertedTotalLabel: convertedMoney(total, state.currencyConversion), exchangeRateLabel: conversionRateLabel(state.currencyConversion), scheduledFor: state.customer.scheduledFor || null, scheduledForLabel: state.customer.scheduledForLabel || '', whatsappLink: waLink, summary: orderText };
       if (waLink && String(runtime.sourceChannel || '').toLowerCase() !== 'whatsapp') {
         reply.messages.push('👇 Toca el botón para enviar el resumen de tu pedido por WhatsApp y agilizar la atención.');

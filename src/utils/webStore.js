@@ -9,13 +9,17 @@ const { encrypt, decrypt } = require('./crypto');
 const { normalizeInternationalPhone } = require('./phone');
 const { parseCustomPaymentMethods } = require('./paymentMethods');
 const { getActivePromotions, decorateCatalogProducts } = require('./promotions');
-const { DAY_NAMES, normalizeBusinessHours, businessStatusAt, formatBusinessDateTime } = require('./businessHours');
+const {
+  DAY_NAMES, businessDateKey, businessStatusAt, closedEntry, formatBusinessDate, formatBusinessDateTime,
+  normalizeBusinessHours, normalizeClosedDays, scheduleSlots,
+} = require('./businessHours');
 const { isMexicoIdentity } = require('./invoicing');
 const { normalizeWhatsappNumber, parseBankAccounts, parseDeliveryZones, parseDeliveryFeeRules } = require('../chatbot/engine');
 const { parseDistancePlan, withActiveBranches } = require('./deliveryDistance');
 const { normalizeTracking } = require('./webStoreMarketing');
 const { buildCatalog } = require('../routes/selfService');
 const { createTtlCache } = require('./ttlCache');
+const { loadBenefits, publicBenefits } = require('./benefits');
 const { PROVIDERS, providerSupportsCurrency, secretsConfigured } = require('./webStorePayments');
 
 const CONFIG_KEY = 'web_store_config_json';
@@ -53,6 +57,10 @@ const text = (value, max) => String(value ?? '').replace(/\s+/g, ' ').trim().sli
 const longText = (value, max) => String(value ?? '').replace(/\r\n/g, '\n').replace(/[^\S\n]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, max);
 const bool = (value, fallback = false) => (value === undefined || value === null ? fallback : value === true || value === 1 || value === '1');
 const object = (value) => (value && typeof value === 'object' && !Array.isArray(value) ? value : {});
+const whole = (value, fallback, min, max) => {
+  const number = Number(value);
+  return value === '' || value === null || value === undefined || !Number.isFinite(number) ? fallback : Math.min(max, Math.max(min, Math.round(number)));
+};
 const amount = (value) => {
   const number = Number(value);
   return Number.isFinite(number) && number > 0 ? Math.min(999999, Number(number.toFixed(2))) : 0;
@@ -224,6 +232,10 @@ function normalizeStoreConfig(raw, { slug = '', country = 'MX', strict = false }
       autoOpen: bool(whatsapp.autoOpen, true),
     },
     branches,
+    preorder: {
+      leadMinutes: whole(object(input.preorder).leadMinutes, 30, 0, 1440),
+      daysAhead: whole(object(input.preorder).daysAhead, 14, 0, 60),
+    },
     delivery: {
       enabled: bool(delivery.enabled, true),
       pickup: bool(delivery.pickup, true),
@@ -279,6 +291,7 @@ const STORE_SETTINGS = Object.freeze({
   business_hours_enabled: '0',
   business_hours_json: '[]',
   chatbot_preorders_enabled: '0',
+  business_closed_days_json: '[]',
   delivery_zones_geojson: '[]',
   delivery_mode: 'zones',
   delivery_distance_json: '',
@@ -288,12 +301,14 @@ const STORE_SETTINGS = Object.freeze({
 });
 
 /** Reúne lo que la tienda necesita saber del negocio, siempre leído del sistema (no se duplica). */
-async function loadStoreContext(t, tenant, config) {
+async function loadStoreContext(t, tenant, config, overrides = null) {
   const [settings, secrets, branches] = await Promise.all([
     getSettings(t, STORE_SETTINGS),
     loadStoreSecrets(t),
     t.all('SELECT id,name,address,reference FROM {s}.branches WHERE active=1 ORDER BY name'),
   ]);
+  // La vista previa del panel enseña el horario que aún no se guarda.
+  if (overrides) Object.assign(settings, overrides);
   const zones = parseDeliveryZones(settings.delivery_zones_geojson).filter((zone) => zone.active && zone.points.length >= 3);
   return {
     config,
@@ -356,21 +371,55 @@ function availablePayments(context) {
   return list;
 }
 
+const dayStart = (dateKey) => new Date(`${dateKey}T12:00:00Z`);
+const nextDay = (dateKey) => new Date(dayStart(dateKey).getTime() + 86400000).toISOString().slice(0, 10);
+
+/** Cierres de los próximos días, para avisarlos en la tienda antes de que el cliente lo intente. */
+function upcomingClosures(closedDays, todayKey, branches, days = 61) {
+  const list = [];
+  for (let date = todayKey, offset = 0; offset <= days; offset += 1, date = nextDay(date)) {
+    for (const branchId of [0, ...branches.map((branch) => Number(branch.id))]) {
+      const entry = closedEntry(closedDays, date, branchId);
+      if (!entry || (branchId && !entry.branchId)) continue;
+      list.push({
+        date,
+        label: formatBusinessDate(dayStart(date), 'UTC').replace(/ de \d{4}$/, ''),
+        reason: entry.label,
+        branchId,
+        branchName: branches.find((branch) => Number(branch.id) === branchId)?.name || '',
+      });
+    }
+  }
+  return list;
+}
+
 function storeStatus(context, now = new Date()) {
-  const { settings, timezone } = context;
+  const { settings, timezone, config, branches = [] } = context;
   const hoursEnabled = settings.business_hours_enabled === '1';
-  const preorders = settings.chatbot_preorders_enabled === '1';
+  const preorders = hoursEnabled && settings.chatbot_preorders_enabled === '1';
   const schedule = normalizeBusinessHours(settings.business_hours_json);
-  if (!hoursEnabled) return { hoursEnabled, open: true, preorders: false, nextOpening: '', schedule: [], hoursText: settings.hours || '' };
-  const status = businessStatusAt(schedule, now, timezone);
+  const closedDays = normalizeClosedDays(settings.business_closed_days_json);
+  const todayKey = businessDateKey(now, timezone);
+  const closedToday = closedEntry(closedDays, todayKey);
+  const closures = upcomingClosures(closedDays, todayKey, branches);
+  const common = { hoursEnabled, preorders, closedToday: Boolean(closedToday), closedReason: closedToday?.label || '', closures, todayKey, hoursText: settings.hours || '' };
+  if (!hoursEnabled) {
+    let reopen = '';
+    if (closedToday) {
+      let date = todayKey;
+      for (let offset = 0; offset < 90 && closedEntry(closedDays, date); offset += 1) date = nextDay(date);
+      reopen = formatBusinessDate(dayStart(date), 'UTC').replace(/ de \d{4}$/, '');
+    }
+    return { ...common, open: !closedToday, nextOpening: reopen, schedule: [], slots: [] };
+  }
+  const status = businessStatusAt(schedule, now, timezone, closedDays);
   return {
-    hoursEnabled,
+    ...common,
     open: status.open,
-    preorders,
     nextOpening: !status.open && status.nextOpening ? formatBusinessDateTime(status.nextOpening, timezone) : '',
     schedule: schedule.map((entry) => ({ day: DAY_NAMES[entry.day], enabled: entry.enabled, open: entry.open, close: entry.close })),
-    hoursText: settings.hours || '',
     today: status.local.weekday,
+    slots: preorders ? scheduleSlots(schedule, now, timezone, { closedDays, leadMinutes: config?.preorder?.leadMinutes, daysAhead: config?.preorder?.daysAhead }) : [],
   };
 }
 
@@ -501,9 +550,56 @@ function welcomeContent(context) {
   return { title: pick('title'), steps: ['step1', 'step2', 'step3'].map(pick), button: pick('button') };
 }
 
+/**
+ * Horario, pedidos programados y días cerrados son ajustes del negocio (también los usa el chatbot);
+ * la tienda los edita en su pestaña «Horario».
+ */
+function availabilityFrom(settings) {
+  return {
+    hoursEnabled: settings.business_hours_enabled === '1',
+    preorders: settings.chatbot_preorders_enabled === '1',
+    schedule: normalizeBusinessHours(settings.business_hours_json),
+    closedDays: normalizeClosedDays(settings.business_closed_days_json),
+  };
+}
+
+/** Lo que manda el panel, convertido a los ajustes del negocio. */
+function availabilitySettings(input, { strict = false } = {}) {
+  if (!input || typeof input !== 'object') return null;
+  const schedule = normalizeBusinessHours(input.schedule);
+  if (strict && input.hoursEnabled === true) {
+    if (!schedule.some((entry) => entry.enabled)) throw Object.assign(new Error('Activa al menos un día de atención'), { statusCode: 400 });
+    if (schedule.some((entry) => entry.enabled && entry.open === entry.close)) throw Object.assign(new Error('La hora de apertura y cierre no pueden ser iguales'), { statusCode: 400 });
+  }
+  return {
+    business_hours_enabled: input.hoursEnabled === true ? '1' : '0',
+    chatbot_preorders_enabled: input.preorders === true ? '1' : '0',
+    business_hours_json: JSON.stringify(schedule),
+    business_closed_days_json: JSON.stringify(normalizeClosedDays(input.closedDays)),
+  };
+}
+
+/** Datos del negocio para el cartel imprimible con el QR de la tienda. */
+function posterData(context, tenant) {
+  const { config, branches } = context;
+  return {
+    slug: tenant.slug,
+    name: context.businessName,
+    logo: publicImage(tenant.logo),
+    color: config.color || tenant.primary_color || '#ff6b35',
+    grocery: context.settings.business_type === 'grocery',
+    whatsapp: context.whatsapp,
+    phone: config.contact.phone,
+    address: branches.length <= 1 ? context.settings.address || '' : '',
+    branches: config.whatsapp.mode === 'branch'
+      ? branches.filter((branch) => branch.whatsapp).map(({ name, whatsapp }) => ({ name, whatsapp }))
+      : [],
+  };
+}
+
 /** Todo lo que pinta la página pública. Nunca incluye credenciales ni datos de clientes. */
-async function buildStorefront(t, tenant, config, { invoiceUrl = '' } = {}) {
-  const context = await loadStoreContext(t, tenant, config);
+async function buildStorefront(t, tenant, config, { invoiceUrl = '', overrides = null } = {}) {
+  const context = await loadStoreContext(t, tenant, config, overrides);
   const grocery = context.settings.business_type === 'grocery';
   const catalog = await buildStoreCatalog(t, config, { grocery });
   const known = new Set(catalog.categories.map((category) => category.id));
@@ -530,6 +626,7 @@ async function buildStorefront(t, tenant, config, { invoiceUrl = '' } = {}) {
     hero: config.hero,
     banners: config.banners,
     benefits: config.benefits,
+    rewards: await publicBenefits(t, await loadBenefits(t), context.currency, 'web'),
     about: config.about,
     contact: config.contact,
     sections: config.sections,
@@ -577,6 +674,7 @@ function storeChecklist(context, productCount) {
 }
 
 module.exports = {
+  publicImage,
   deliveryByLocation,
   BENEFIT_ICONS,
   CONFIG_KEY,
@@ -596,12 +694,15 @@ module.exports = {
   salesPatterns,
   saveStoreSecrets,
   socialUrl,
+  availabilityFrom,
+  availabilitySettings,
   storeChecklist,
   storeImages,
   storeStatus,
   storeUpsell,
   suggestEmoji,
   welcomeContent,
+  posterData,
   welcomeDefaults,
   whatsappForBranch,
 };

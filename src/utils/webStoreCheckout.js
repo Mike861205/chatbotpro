@@ -13,7 +13,9 @@ const { ensureBranchStockSchema, initializeBranchStock, applyBranchSaleStock } =
 const { itemsCost, preciseCost } = require('./costing');
 const { attachStockDeductionsToItems } = require('./recipes');
 const { applyPromotions, getActivePromotions } = require('./promotions');
-const { validateScheduledDate, parseRequestedDateTime, formatBusinessDateTime } = require('./businessHours');
+const {
+  businessDateKey, closedEntry, formatBusinessDateTime, normalizeClosedDays, parseRequestedDateTime, validateScheduledDate,
+} = require('./businessHours');
 const { formatCurrencyAmount } = require('./currencyConversion');
 const { createSingleFlight } = require('./singleFlight');
 const { emitNewOrder } = require('../notifications');
@@ -22,6 +24,7 @@ const { normalizeCartItems } = require('../routes/selfService');
 const { availablePayments, deliveryByLocation, loadStoreConfig, loadStoreContext, storeStatus, whatsappForBranch } = require('./webStore');
 const { PROVIDERS, createProviderCheckout, lookupProviderPayment, mercadoPagoCheckoutToken } = require('./webStorePayments');
 const { normalizeAttribution } = require('./webStoreMarketing');
+const benefits = require('./benefits');
 
 const WEB_CHANNEL = 'web';
 // Calle y colonia son opcionales: la ubicación manda. Este texto evita que Pedidos, Caja o los avisos
@@ -105,13 +108,43 @@ async function quoteDelivery(context, body, subtotal) {
   return base;
 }
 
+/**
+ * Beneficios de este carrito: qué gana, qué puede canjear quien ya demostró ser el cliente y, si eligió
+ * un canje, los renglones con su descuento. Sin demostrarlo la respuesta es igual para cualquier teléfono.
+ */
+async function quoteBenefits(t, context, body, items, at) {
+  if (!t?.schema) return null;
+  const config = await benefits.loadBenefits(t);
+  if (!benefits.isActive(config, 'web')) return null;
+  const member = body.phone ? await benefits.trustedMember(t, config, { phone: body.phone, card: body.card }) : null;
+  const options = member ? await benefits.redeemOptions(t, config, member, items) : {};
+  const program = ['cashback', 'stamps'].includes(body.benefit) ? body.benefit : '';
+  const chosen = options[program]?.discount > 0 ? options[program] : null;
+  const final = chosen ? benefits.applyBenefitDiscount(items, chosen.discount) : items;
+  const net = roundMoney(cartTotal(final));
+  const promoNet = final.filter((item) => item.promotion).reduce((sum, item) => sum + Number(item.lineTotal || 0), 0);
+  const earned = benefits.earnFor(config, { net, promoNet, weekday: benefits.weekdayIn(new Date(), context.timezone) });
+  const label = benefits.rewardLabel(config.stamps, context.currency);
+  return {
+    items: final,
+    discount: chosen?.discount || 0,
+    redeem: chosen ? { program, memberId: Number(member.id), cost: chosen.cost, discount: chosen.discount, note: benefits.benefitNote(program, chosen.discount, context.currency, label) } : null,
+    view: { verified: Boolean(member), used: chosen ? program : '', discount: chosen?.discount || 0, earn: earned, earnText: benefits.earnText(earned, context.currency), options },
+  };
+}
+
 /** Precio final calculado por el servidor. El navegador sólo manda productos y cantidades. */
 async function quoteOrder(t, context, body, at = new Date()) {
   const items = await priceItems(t, context, body.items, at);
   const subtotal = roundMoney(cartTotal(items));
   const delivery = body.mode === 'delivery' ? await quoteDelivery(context, body, subtotal) : null;
   const deliveryFee = roundMoney(delivery?.fee || 0);
-  return { items, subtotal, delivery, deliveryFee, total: roundMoney(subtotal + deliveryFee) };
+  // El mínimo de compra y el envío gratis se miden antes del canje: usar un beneficio no los quita.
+  const benefit = await quoteBenefits(t, context, body, items, at);
+  return {
+    items: benefit?.items || items, subtotal, delivery, deliveryFee, benefit,
+    total: roundMoney(subtotal - (benefit?.discount || 0) + deliveryFee),
+  };
 }
 
 function resolveSchedule(context, value) {
@@ -119,15 +152,22 @@ function resolveSchedule(context, value) {
   const requested = clean(value, 40);
   if (!requested) {
     if (status.open) return null;
+    const closed = status.closedToday ? `Hoy estamos cerrados${status.closedReason ? ` (${status.closedReason})` : ''}.` : 'Ahora estamos cerrados.';
     throw fail(status.preorders
-      ? 'Ahora estamos cerrados. Elige día y hora para programar tu pedido.'
-      : `Ahora estamos cerrados.${status.nextOpening ? ` Abrimos ${status.nextOpening}.` : ''}`, 409, { errorCode: 'STORE_CLOSED' });
+      ? `${closed} Elige día y hora para programar tu pedido.`
+      : `${closed}${status.nextOpening ? ` Abrimos ${status.nextOpening.replace(/\.$/, '')}.` : ''}`, 409, { errorCode: 'STORE_CLOSED' });
   }
   if (!status.preorders) throw fail('Este negocio no recibe pedidos programados', 409);
   const parsed = parseRequestedDateTime(requested.replace('T', ' '), new Date(), context.timezone);
   if (parsed.error) throw fail(parsed.error);
-  if (parsed.date.getTime() - Date.now() > 60 * 86400000) throw fail('Elige una fecha dentro de los próximos 60 días');
-  const valid = validateScheduledDate(context.settings.business_hours_json, parsed.date, context.timezone);
+  const { leadMinutes, daysAhead } = context.config.preorder;
+  // Quince minutos de gracia: el cliente eligió la hora antes de terminar de llenar sus datos.
+  if (parsed.date.getTime() - Date.now() < Math.max(0, leadMinutes - 15) * 60000) {
+    throw fail(`Elige una hora con al menos ${leadMinutes} minutos de anticipación`, 409, { errorCode: 'STORE_CLOSED' });
+  }
+  const lastDay = businessDateKey(new Date(Date.now() + daysAhead * 86400000), context.timezone);
+  if (businessDateKey(parsed.date, context.timezone) > lastDay) throw fail(`Elige una fecha dentro de los próximos ${daysAhead} días`);
+  const valid = validateScheduledDate(context.settings.business_hours_json, parsed.date, context.timezone, normalizeClosedDays(context.settings.business_closed_days_json));
   if (!valid.valid) throw fail(valid.error);
   return { at: parsed.date, label: formatBusinessDateTime(parsed.date, context.timezone) };
 }
@@ -150,6 +190,16 @@ async function prepareCheckout(t, tenant, context, body) {
   const contact = customerFrom(body, tenant.phone_country);
   const schedule = resolveSchedule(context, body.scheduledFor);
   const quote = await quoteOrder(t, context, { ...body, mode }, schedule?.at || new Date());
+  // El cierre de una sola sucursal se revisa aquí, cuando ya se sabe cuál atiende el pedido.
+  const branchId = mode === 'pickup' ? Number(body.branchId) : Number(quote.delivery?.branchId);
+  if (branchId) {
+    const day = businessDateKey(schedule?.at || new Date(), context.timezone);
+    const closed = closedEntry(normalizeClosedDays(context.settings.business_closed_days_json), day, branchId);
+    if (closed) {
+      const name = context.branches.find((branch) => Number(branch.id) === branchId)?.name || 'elegida';
+      throw fail(`La sucursal ${name} no atiende ${schedule ? 'ese día' : 'hoy'}${closed.label ? ` (${closed.label})` : ''}. ${mode === 'pickup' ? 'Elige otra sucursal u otro día.' : 'Elige otro día.'}`, 409, { errorCode: 'BRANCH_CLOSED' });
+    }
+  }
   if (config.delivery.minOrder > 0 && quote.subtotal < config.delivery.minOrder) {
     throw fail(`El pedido mínimo es de ${formatCurrencyAmount(config.delivery.minOrder, context.currency)}`, 409);
   }
@@ -169,7 +219,7 @@ async function prepareCheckout(t, tenant, context, body) {
     // Lo cobrado en línea es una transferencia para la caja y los reportes; el proveedor va aparte.
     paymentMethod: payment.online ? 'transfer' : payment.id,
     paymentMethodLabel: payment.label,
-    orderNote: clean(body.note, 220),
+    orderNote: [clean(body.note, 220), quote.benefit?.redeem?.note].filter(Boolean).join('. '),
     receivingModeBehavior: mode === 'delivery' ? 'delivery' : 'branch',
     receivingModeLabel: mode === 'delivery' ? 'Envío a domicilio' : 'Recoger en sucursal',
     scheduledFor: schedule ? schedule.at.toISOString() : null,
@@ -210,7 +260,9 @@ async function prepareCheckout(t, tenant, context, body) {
   return {
     payment,
     payload: {
-      items: quote.items, subtotal: quote.subtotal, total: quote.total, customer,
+      items: quote.items, subtotal: roundMoney(quote.total - quote.deliveryFee), total: quote.total, customer,
+      benefit: quote.benefit?.redeem || null,
+      benefitEarn: quote.benefit?.view.earnText || '',
       delivery: mode === 'delivery' ? 'domicilio' : 'recoger',
       currency: context.currency,
       businessName: context.businessName,
@@ -235,7 +287,7 @@ function accountsText(accounts) {
   return blocks.length ? `\n\n🏦 *Datos para tu pago*\n\n${blocks.join('\n\n———\n\n')}` : '';
 }
 
-function summaryText(payload, orderId, paid, orderUrl = '') {
+function summaryText(payload, orderId, paid, orderUrl = '', cardText = '') {
   const base = { ...payload.customer, address: deliveryAddress(payload.customer, payload.delivery) };
   const customer = paid ? { ...base, paymentMethodLabel: `${payload.onlineLabel} ✅ PAGADO EN LÍNEA` }
     : base.paymentMethod === 'transfer' ? { ...base, paymentMethodLabel: `${base.paymentMethodLabel} ⏳ PENDIENTE: falta la foto del comprobante` }
@@ -245,7 +297,7 @@ function summaryText(payload, orderId, paid, orderUrl = '') {
   const order = buildOrderText(payload.businessName, items, customer, payload.delivery, payload.currency,
     { ...getLabels(payload.businessType), newOrderHeader: 'Pedido de la tienda web' }, orderId, null);
   const accounts = paid ? '' : accountsText(payload.accounts);
-  return `${order}${accounts}${accounts && orderUrl ? `\n\n📋 Cópialos con un toque:\n${orderUrl}` : ''}`;
+  return `${order}${accounts}${accounts && orderUrl ? `\n\n📋 Cópialos con un toque:\n${orderUrl}` : ''}${cardText ? `\n\n${cardText}` : ''}`;
 }
 
 async function costItems(t, items) {
@@ -265,6 +317,8 @@ async function fulfillCheckout(t, tenant, checkoutId, paid = null) {
   await ensurePurchasingSchema(t);
   await ensureBranchStockSchema(t);
   await initializeBranchStock(t, 'tienda-web');
+  const benefitsConfig = await benefits.loadBenefits(t);
+  if (benefits.isActive(benefitsConfig)) await benefits.ensureBenefitsSchema(t);
   const result = await t.tx(async (tx) => {
     const checkout = await tx.get('SELECT id,payment,payload_enc,order_id FROM {s}.web_checkouts WHERE id=$1 FOR UPDATE', [checkoutId]);
     if (!checkout) throw fail('Pedido no encontrado', 404);
@@ -303,6 +357,9 @@ async function fulfillCheckout(t, tenant, checkoutId, paid = null) {
         deliveryAddress(customer, payload.delivery), customer.neighborhood || '', customer.reference || '', customer.scheduledFor,
         paymentMethod, JSON.stringify(breakdown), paid ? checkout.payment : '', paid?.reference || '', itemsCost(items)]
     );
+    if (payload.benefit) {
+      await benefits.claimBenefit(tx, benefitsConfig, payload.benefit.memberId, { ...payload.benefit, orderId: order.id, force: Boolean(paid) });
+    }
     if (await applyBranchSaleStock(tx, payload.serviceBranchId, items)) {
       await tx.run('UPDATE {s}.orders SET branch_stock_applied=1 WHERE id=$1', [order.id]);
     }
@@ -448,8 +505,15 @@ async function resumeCheckout(t, tenant, row) {
   return { token: row.token, redirectUrl: row.provider_url };
 }
 
+/** La llave de la tarjeta se entrega con el pedido ya recibido: pedir con el teléfono de otro no la da. */
+async function deliveredCard(t, config, row, customer) {
+  if (row.order_status !== 'entregado' || !customer.phone || !benefits.isActive(config, 'web')) return '';
+  await benefits.syncBenefits(t, config);
+  return (await benefits.findMember(t, customer.phone))?.card_token || '';
+}
+
 /** Lo que ve el cliente después de comprar (sólo quien tiene la liga con el token). */
-async function checkoutView(t, token, { invoiceUrl = '', orderUrl = '' } = {}) {
+async function checkoutView(t, token, { invoiceUrl = '', orderUrl = '', cardUrl = null } = {}) {
   await ensureCheckoutSchema(t);
   const row = await t.get(
     `SELECT w.id,w.payment,w.status,w.amount::float AS amount,w.currency,w.payload_enc,w.order_id,w.provider_url,
@@ -463,7 +527,9 @@ async function checkoutView(t, token, { invoiceUrl = '', orderUrl = '' } = {}) {
   const online = Boolean(PROVIDERS[row.payment]);
   const completed = Boolean(row.order_id);
   const customer = payload.customer || {};
-  const summary = completed ? summaryText(payload, row.order_id, online, orderUrl) : '';
+  const benefitsConfig = await benefits.loadBenefits(t);
+  const cardLink = completed && cardUrl && benefits.isActive(benefitsConfig, 'web') ? cardUrl(row.order_id, customer.phone) : '';
+  const summary = completed ? summaryText(payload, row.order_id, online, orderUrl, benefits.cardLinkText(benefitsConfig, cardLink)) : '';
   const isDelivery = payload.delivery === 'domicilio';
   return {
     id: Number(row.id),
@@ -471,7 +537,8 @@ async function checkoutView(t, token, { invoiceUrl = '', orderUrl = '' } = {}) {
     orderId: completed ? Number(row.order_id) : null,
     orderStatus: row.order_status || '',
     orderStatusLabel: row.order_status === 'enviado' && !isDelivery ? 'Listo para recoger' : STATUS_LABELS[row.order_status] || '',
-    items: (payload.items || []).map((item) => ({ name: item.name, qty: item.qty, options: item.modifiersLabel || '', total: Number(item.lineTotal) })),
+    items: (payload.items || []).map((item) => ({ name: item.name, qty: item.qty, options: item.modifiersLabel || '', total: roundMoney(Number(item.lineTotal) + Number(item.benefitDiscount || 0)) })),
+    benefits: { discount: payload.benefit?.discount || 0, earn: completed && row.order_status !== 'cancelado' ? payload.benefitEarn || '' : '', card: await deliveredCard(t, benefitsConfig, row, customer), link: cardLink },
     subtotal: payload.subtotal, deliveryFee: customer.deliveryFee || 0, deliveryPendingReview: Boolean(customer.deliveryPendingReview),
     total: row.amount, currency: row.currency,
     mode: isDelivery ? 'delivery' : 'pickup',

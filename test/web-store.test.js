@@ -299,3 +299,23 @@ test('a domicilio la ubicación es obligatoria y calle, colonia y referencias so
   assert.doesNotMatch(page, /FORM\.address\.trim\(\)\.length/);
   for (const label of ['Calle y número', 'Colonia o barrio', 'Referencias']) assert.ok(page.includes(`<span>${label} <em>(opcional)</em></span>`), label);
 });
+
+test('el cartel del QR lleva logo, nombre y el teléfono correcto del negocio', () => {
+  const { posterData } = require('../src/utils/webStore');
+  const { contacts, formatPhone } = require('../public/js/web-store-poster');
+  assert.equal(formatPhone('526241310357'), '624 131 0357');
+  assert.equal(formatPhone('+52 1 624 131 0357'), '624 131 0357');
+  assert.equal(formatPhone('Local 3, preguntar por Ana'), 'Local 3, preguntar por Ana');
+
+  const branches = [{ id: 1, name: 'Centro', whatsapp: '526241310357' }, { id: 2, name: 'Lomas', whatsapp: '526242474279' }];
+  const tenant = { slug: 'mio', logo: '/uploads/mio/logo.png', primary_color: '#d97706' };
+  const general = posterData(context({ context: { businessName: 'Mi Pollo', branches, whatsapp: '526240000000' } }), tenant);
+  assert.equal(general.name, 'Mi Pollo');
+  assert.equal(general.logo, '/uploads/mio/logo.png');
+  assert.deepEqual(contacts(general), [{ label: 'Pedidos por WhatsApp', value: '624 000 0000' }]);
+
+  const byBranch = posterData(context({ config: { whatsapp: { mode: 'branch' } }, context: { branches, whatsapp: '526240000000' } }), tenant);
+  assert.deepEqual(contacts(byBranch), [{ label: 'Centro', value: '624 131 0357' }, { label: 'Lomas', value: '624 247 4279' }]);
+  assert.deepEqual(contacts({ whatsapp: '', phone: '' }), []);
+  assert.match(source('public/app.html'), /web-store-poster\.js[^]*web-store\.js/);
+});

@@ -131,7 +131,7 @@ router.post('/:slug/message', findTenant, async (req, res, next) => {
       ? String(req.body.reseller)
       : '';
     const registrationUrl = `/register?source=chatbot-demo${reseller ? `&reseller=${encodeURIComponent(reseller)}` : ''}`;
-    const reply = await handleMessage(req.tdb, req.tenant.slug, sessionId, message, { previewOrder, registrationUrl });
+    const reply = await handleMessage(req.tdb, req.tenant.slug, sessionId, message, { previewOrder, registrationUrl, publicOrigin: `${req.protocol}://${req.get('host')}` });
     res.json({ sessionId, ...reply });
   } catch (e) { next(e); }
 });

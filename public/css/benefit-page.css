@@ -1,0 +1,32 @@
+/* Liga personal del cliente: sus sellos y su cashback. */
+*, *::before, *::after { box-sizing: border-box; }
+* { margin: 0; }
+body { min-height: 100dvh; background: #eef1f8; color: #1c2136; font: 400 16px/1.5 'Bricolage Grotesque', system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+main { width: min(100% - 32px, 440px); margin: 0 auto; padding: 28px 0 40px; display: grid; gap: 24px; }
+.wide { width: min(100% - 48px, 920px); }
+h1 { font-size: 32px; line-height: 1.08; font-weight: 800; letter-spacing: -.03em; text-wrap: balance; }
+h2 { font-size: 20px; line-height: 1.2; letter-spacing: -.015em; margin-bottom: 8px; }
+.lead { color: #4e5570; margin-top: 8px; }
+.pending { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border-radius: 18px; background: #fff3cf; }
+.pending img { width: 42px; height: 42px; flex: none; }
+.cards { display: grid; gap: 28px; }
+.cards ul { margin: 16px 0 0; padding-left: 20px; color: #4e5570; font-size: 15px; display: grid; gap: 4px; }
+.btn { display: flex; align-items: center; justify-content: center; min-height: 54px; padding: 12px 24px; border-radius: 16px; background: #1c2136; color: #fff; font-weight: 700; font-size: 17px; text-decoration: none; }
+.btn:hover { background: #2e3557; }
+:focus-visible { outline: 3px solid #2563eb; outline-offset: 3px; }
+.moves { list-style: none; padding: 0; }
+.moves li { display: flex; align-items: center; gap: 13px; padding: 12px 0; border-top: 1px solid #d5daea; }
+.moves img { width: 32px; height: 32px; flex: none; }
+.moves div { flex: 1; min-width: 0; line-height: 1.3; }
+.moves b { font-weight: 650; }
+.moves small { display: block; color: #4e5570; font-size: 14px; }
+.moves span { font-weight: 750; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.moves .plus { color: #0f6b38; }
+.state { padding: 30vh 0; text-align: center; color: #4e5570; }
+.save { font-size: 14.5px; color: #4e5570; text-align: center; }
+@media (min-width: 860px) {
+  .wide { padding-top: 48px; gap: 32px; }
+  .wide .cards { grid-template-columns: 1fr 1fr; align-items: start; }
+  .wide .btn { justify-self: start; min-width: 260px; }
+  .wide .save { text-align: left; }
+}

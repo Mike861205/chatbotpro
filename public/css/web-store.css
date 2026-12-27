@@ -257,3 +257,31 @@ select.ws-emoji { padding: 0 6px; }
   .wso-search { grid-column: 1 / -1; }
 }
 @media (min-width: 900px) { .ws-tabs { flex-wrap: wrap; } }
+
+/* Cartel imprimible del QR */
+.ws-poster { width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); margin: auto; padding: 0; border: 0; border-radius: 20px; background: #fff; color: #111827; box-shadow: 0 30px 80px rgba(15, 23, 42, .35); }
+.ws-poster[open] { display: flex; flex-direction: column; }
+.ws-poster::backdrop { background: rgba(15, 23, 42, .6); }
+.ws-poster header { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; padding: 18px 20px 12px; }
+.ws-poster header h3 { margin: 0; font-size: 18px; }
+.ws-poster header p { margin: 2px 0 0; font-size: 13px; color: #64748b; }
+.ws-poster-view { flex: 1; min-height: 0; overflow: auto; padding: 14px 20px; background: #eef2f7; text-align: center; }
+.ws-poster-view canvas { max-width: 100%; max-height: min(64dvh, 720px); height: auto; box-shadow: 0 10px 30px rgba(15, 23, 42, .18); }
+.ws-poster footer { display: flex; flex-wrap: wrap; gap: 8px; padding: 14px 20px 18px; }
+
+/* ---------- Horario y días cerrados ---------- */
+.ws-hours { display: grid; gap: 2px; margin-top: 12px; }
+.ws-hours-row { display: grid; grid-template-columns: minmax(96px, 1fr) 152px auto 152px; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
+.ws-hours-day { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.ws-hours-day input { width: 18px; height: 18px; margin: 0; accent-color: var(--primary); }
+.ws-hours-row input[type='time'] { width: 100%; padding-inline: 10px; }
+.ws-hours-row em { grid-column: 2 / -1; font-style: normal; color: var(--ink-3); font-weight: 700; }
+.ws-closed { display: grid; gap: 10px; }
+.ws-closed-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.ws-closed-row .ws-field { margin: 0; flex: 1 1 130px; min-width: 0; }
+.ws-closed-yearly { display: inline-flex; align-items: center; gap: 7px; min-height: 42px; font-size: 13px; font-weight: 700; white-space: nowrap; }
+@media (max-width: 560px) {
+  .ws-hours-row { grid-template-columns: 1fr auto 1fr; }
+  .ws-hours-day { grid-column: 1 / -1; }
+  .ws-hours-row em { grid-column: 1 / -1; }
+}

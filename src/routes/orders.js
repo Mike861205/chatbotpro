@@ -4,6 +4,7 @@ const { getSetting } = require('../db');
 const { decrypt } = require('../utils/crypto');
 const { ensurePurchasingSchema } = require('../utils/purchasing');
 const { ensureBranchStockSchema, initializeBranchStock, applyBranchSaleStock, restoreBranchSaleStock } = require('../utils/branchStock');
+const { cancelFieldSale, saleClients, FIELD_SALE_SOURCE } = require('../utils/fieldSales');
 const { operationalOrderNote } = require('../utils/orderNotes');
 const { PLATFORM_PROVIDERS, parseCustomPaymentMethods, normalizePlatformProvider } = require('../utils/paymentMethods');
 const { localDateBoundary, localDayRange } = require('../utils/queryDates');
@@ -314,7 +315,13 @@ router.get('/', async (req, res, next) => {
       ? await req.tdb.all('SELECT id, name_enc, phone_enc, address_enc FROM {s}.customers WHERE id = ANY($1::int[])', [customerIds])
       : [];
     const customers = new Map(customerRows.map((customer) => [Number(customer.id), customer]));
-    res.json(rows.map((o) => decorate(o, customers)));
+    const routeClients = await saleClients(req.tdb, rows.filter((o) => o.source_channel === FIELD_SALE_SOURCE).map((o) => Number(o.id)));
+    res.json(rows.map((o) => {
+      const order = decorate(o, customers);
+      // El negocio de una venta en ruta no está en los clientes del chatbot.
+      if (!order.customer) order.customer = routeClients.get(Number(o.id)) || null;
+      return order;
+    }));
   } catch (e) { next(e); }
 });
 
@@ -333,6 +340,22 @@ router.patch('/:id', async (req, res, next) => {
         }
       } else if (orderBranch != null) {
         return res.status(403).json({ error: 'No tienes permiso para modificar pedidos de otra sucursal' });
+      }
+    }
+
+    // Una venta en ruta se cancela desde donde sea, pero devolviendo la mercancía al vendedor y su dinero.
+    const source = await req.tdb.get('SELECT source_channel, status FROM {s}.orders WHERE id=$1', [req.params.id]);
+    if (source?.source_channel === FIELD_SALE_SOURCE) {
+      if (source.status === 'cancelado') return res.status(409).json({ error: 'Una venta de vendedor externo cancelada no se puede reactivar' });
+      if (status === 'cancelado') {
+        if (req.user?.role === 'cashier') return res.status(403).json({ error: 'Las ventas de vendedores externos las cancela el administrador' });
+        try {
+          await cancelFieldSale(req.tdb, req.params.id, { reason: cancel_note, actor: req.user.username, actorRole: req.user.role });
+        } catch (error) {
+          if (error.statusCode) return res.status(error.statusCode).json({ error: error.message });
+          throw error;
+        }
+        return res.json({ ok: true });
       }
     }
 

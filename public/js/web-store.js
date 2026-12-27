@@ -3,7 +3,7 @@
   const TABS = [
     ['resumen', 'Resumen', 'ph-gauge', '#2563eb'], ['pedidos', 'Pedidos', 'ph-receipt', '#0f766e'], ['diseno', 'Diseño', 'ph-paint-brush', '#d6336c'], ['contenido', 'Contenido', 'ph-text-aa', '#7c3aed'],
     ['productos', 'Productos', 'ph-hamburger', '#e8590c'], ['venta', 'Vender más', 'ph-trend-up', '#c27c00'],
-    ['entrega', 'Entrega y WhatsApp', 'ph-moped', '#0b8f6a'], ['pagos', 'Pagos', 'ph-credit-card', '#0e7c99'],
+    ['entrega', 'Entrega y WhatsApp', 'ph-moped', '#0b8f6a'], ['horario', 'Horario', 'ph-clock', '#b45309'], ['pagos', 'Pagos', 'ph-credit-card', '#0e7c99'],
     ['publicidad', 'Publicidad', 'ph-megaphone', '#4f46e5'],
   ];
   const PALETTES = {
@@ -57,15 +57,19 @@
   let STATE = null; let DRAFT = null; let SAVED = ''; let TAB = 'resumen'; let CHECKOUTS = null; let PRODUCT_SEARCH = ''; let UPSELL_SEARCH = ''; const OPEN = new Set(); let SAVING = false; let bound = false;
   const el = (id) => document.getElementById(id);
   const clone = (value) => JSON.parse(JSON.stringify(value));
-  const dirty = () => Boolean(DRAFT) && JSON.stringify(DRAFT) !== SAVED;
+  // El horario y los días cerrados son del negocio, no del diseño: viajan aparte de la configuración.
+  let HOURS = null;
+  const dirty = () => Boolean(DRAFT) && JSON.stringify([DRAFT, HOURS]) !== SAVED;
   const publicUrl = () => `${location.origin}${STATE.path}`;
   const json = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  const read = (path) => path.split('.').reduce((value, key) => value?.[key], DRAFT);
+  const target = (path) => (path.startsWith('hours.') ? [HOURS, path.slice(6)] : [DRAFT, path]);
+  const read = (path) => { const [root, rest] = target(path); return rest.split('.').reduce((value, key) => value?.[key], root); };
   function write(path, value) {
-    const keys = path.split('.');
+    const [root, rest] = target(path);
+    const keys = rest.split('.');
     const last = keys.pop();
-    const target = keys.reduce((node, key) => (node[key] ??= {}), DRAFT);
-    target[last] = value;
+    const node = keys.reduce((parent, key) => (parent[key] ??= {}), root);
+    node[last] = value;
   }
   // Los WhatsApp se guardan sólo con dígitos; en pantalla llevan + para que se vea la lada.
   function withPlus(config) {
@@ -80,7 +84,8 @@
   function adopt(state) {
     STATE = state;
     DRAFT = withPlus(state.config);
-    SAVED = JSON.stringify(DRAFT);
+    HOURS = clone(state.availability);
+    SAVED = JSON.stringify([DRAFT, HOURS]);
   }
 
   // ───────── Controles ─────────
@@ -100,7 +105,7 @@
         <p class="ws-note">${live ? 'Cualquiera con la liga puede comprar.' : missing.length ? `Antes de publicarla falta: ${missing.map((item) => item.label.toLowerCase()).join(', ')}.` : 'Ya tiene lo necesario para vender. Dale una última mirada a la vista previa y publícala.'}</p></div>
         <button type="button" class="btn ${live ? 'btn-ghost' : 'btn-primary'}" id="wsPublish">${live ? '<i class="ph-bold ph-pause"></i> Pausar tienda' : '<i class="ph-bold ph-rocket-launch"></i> Publicar tienda'}</button>
       </div>
-      ${card('Comparte tu tienda', 'ph-share-network', `<div class="ws-share"><img src="/api/web-store/qr.png" alt="Código QR de tu tienda" width="132" height="132"><div><div class="ws-link">${esc(publicUrl())}</div><div class="ws-actions"><button type="button" class="btn btn-primary" data-copy="${esc(publicUrl())}"><i class="ph-bold ph-copy"></i> Copiar liga</button>${live ? `<a class="btn btn-ghost" href="${esc(STATE.path)}" target="_blank" rel="noopener"><i class="ph-bold ph-arrow-square-out"></i> Abrir</a>` : ''}<a class="btn btn-ghost" href="/api/web-store/qr.png?size=1000" download="qr-tienda.png"><i class="ph-bold ph-qr-code"></i> Descargar QR</a></div><p class="hint">Pégala en tu Instagram, Facebook y perfil de WhatsApp. El QR sirve para mesas, volantes y empaques.</p></div></div>`)}
+      ${card('Comparte tu tienda', 'ph-share-network', `<div class="ws-share"><img src="/api/web-store/qr.png" alt="Código QR de tu tienda" width="132" height="132"><div><div class="ws-link">${esc(publicUrl())}</div><div class="ws-actions"><button type="button" class="btn btn-primary" data-copy="${esc(publicUrl())}"><i class="ph-bold ph-copy"></i> Copiar liga</button>${live ? `<a class="btn btn-ghost" href="${esc(STATE.path)}" target="_blank" rel="noopener"><i class="ph-bold ph-arrow-square-out"></i> Abrir</a>` : ''}<button type="button" class="btn btn-ghost" id="wsPosterOpen"><i class="ph-bold ph-qr-code"></i> Descargar QR</button></div><p class="hint">Pégala en tu Instagram, Facebook y perfil de WhatsApp. «Descargar QR» arma un cartel con tu logo para imprimir en mesas, mostrador o volantes.</p></div></div>`)}
       ${card('Lista para vender', 'ph-list-checks', `<ul class="ws-check">${checklist.map((item) => `<li class="${item.ok ? 'ok' : item.blocking ? 'bad' : 'tip'}"><i class="ph-fill ${item.ok ? 'ph-check-circle' : item.blocking ? 'ph-warning-circle' : 'ph-lightbulb'}"></i><div><b>${esc(item.label)}</b>${item.ok ? '' : `<span>${esc(item.help)}</span>`}</div></li>`).join('')}</ul>`)}
       <div class="ws-tiles">${[['ph-receipt', 'Pedidos en 30 días', stats.orders, '#2563eb', '#4f8bff'], ['ph-money', 'Vendido', fmtMoney(stats.sales), '#0b8f6a', '#21b58a'], ['ph-basket', 'Ticket promedio', fmtMoney(stats.orders ? stats.sales / stats.orders : 0), '#7c3aed', '#a46bff'], ['ph-trend-up', 'Extra por sugerencias', fmtMoney(stats.suggested), '#c2410c', '#f59f00']].map(([icon, label, value, from, to]) => `<div class="ws-tile" style="--a:${from};--b:${to}"><i class="ph-fill ${icon}"></i><b>${value}</b><span>${label}</span></div>`).join('')}</div>
       <div class="ws-actions"><button type="button" class="btn btn-ghost" data-tab="pedidos"><i class="ph-bold ph-receipt"></i> Ver todos los pedidos de la tienda</button></div>`;
@@ -251,7 +256,7 @@
       ${card('Envío a domicilio', 'ph-moped', `${toggle('delivery.enabled', 'Hacemos envíos', deliveryByLocation ? `El costo sale de ${deliveryByDistance ? 'tu tabla de costos por km' : zones ? 'tus zonas de reparto' : 'tus tarifas de envío'} en Mi chatbot` : 'Aún no tienes zonas de reparto: se cobra el costo fijo de abajo', 'ph-moped')}
         <div class="ws-two">${deliveryByLocation ? '' : input('delivery.flatFee', 'Costo fijo de envío', { type: 'number' })}${input('delivery.freeFrom', 'Envío gratis desde', { type: 'number', hint: 'Vacío: sin envío gratis' })}${input('delivery.minOrder', 'Pedido mínimo', { type: 'number', hint: 'Aplica a envío y a recoger' })}</div>${input('delivery.note', 'Nota de envío', { max: 160, placeholder: 'Entregamos en 40 a 60 minutos' })}`)}
       ${card('Recoger en sucursal', 'ph-storefront', `${toggle('delivery.pickup', 'Pueden pasar por su pedido', branches.length ? 'El cliente elige la sucursal' : 'Necesitas al menos una sucursal activa en Mi negocio', 'ph-storefront')}${DRAFT.delivery.pickup ? branches.map((branch) => toggle(`branches.${branch.id}.pickup`, esc(branch.name), esc(branch.address || 'Sin dirección'), 'ph-map-pin')).join('') : ''}`)}
-      ${card('Horario', 'ph-clock', `<p class="ws-note">${STATE.hoursEnabled ? 'La tienda respeta tu horario de atención y los pedidos programados de Mi negocio.' : 'La tienda recibe pedidos a toda hora. Para cerrarla fuera de horario activa el horario de atención en Mi negocio.'}</p>`)}`;
+      ${card('Horario', 'ph-clock', `<p class="ws-note">${STATE.hoursEnabled ? 'La tienda respeta tu horario de atención. Cámbialo en la pestaña «Horario».' : 'La tienda recibe pedidos a toda hora. Para cerrarla fuera de horario activa el horario semanal en la pestaña «Horario».'}</p>`)}`;
   }
 
   function pagosTab() {
@@ -295,7 +300,40 @@
       ${card('Qué se mide', 'ph-chart-line-up', '<ul class="ws-events"><li><b>Visita</b> a la tienda</li><li><b>Ver producto</b></li><li><b>Agregar al carrito</b></li><li><b>Iniciar compra</b> al abrir el pedido</li><li><b>Datos de pago</b> al confirmar</li><li><b>Compra</b> con importe, una sola vez por pedido</li><li><b>Contacto</b> al tocar WhatsApp</li></ul>', 'Para comprobarlo: publica la tienda, ábrela y revisa «Probar eventos» en Meta o «Informes en tiempo real» en Analytics. Un pago en línea cuenta como Compra cuando el cliente regresa a la tienda.')}`;
   }
 
-  const RENDER = { pedidos: pedidosTab, publicidad: publicidadTab, resumen: resumenTab, diseno: disenoTab, contenido: contenidoTab, productos: productosTab, venta: ventaTab, entrega: entregaTab, pagos: pagosTab };
+  const RENDER = { pedidos: pedidosTab, publicidad: publicidadTab, resumen: resumenTab, diseno: disenoTab, contenido: contenidoTab, productos: productosTab, venta: ventaTab, entrega: entregaTab, horario: horarioTab, pagos: pagosTab };
+
+  // ───────── Horario y días cerrados ─────────
+  const DAY_LABELS = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+  const LEAD_OPTIONS = [[0, 'Sin anticipación'], [15, '15 minutos'], [30, '30 minutos'], [45, '45 minutos'], [60, '1 hora'], [120, '2 horas'], [180, '3 horas'], [1440, '1 día']];
+
+  function scheduleHtml() {
+    // De lunes a domingo, como se lee un horario.
+    return `<div class="ws-hours">${[1, 2, 3, 4, 5, 6, 0].map((day) => {
+      const entry = HOURS.schedule[day];
+      return `<div class="ws-hours-row ${entry.enabled ? '' : 'off'}"><label class="ws-hours-day"><input type="checkbox" data-path="hours.schedule.${day}.enabled" ${entry.enabled ? 'checked' : ''}><b>${DAY_LABELS[day]}</b></label>
+        ${entry.enabled ? `<input type="time" data-path="hours.schedule.${day}.open" value="${esc(entry.open)}" aria-label="${DAY_LABELS[day]}: abre"><span>a</span><input type="time" data-path="hours.schedule.${day}.close" value="${esc(entry.close)}" aria-label="${DAY_LABELS[day]}: cierra">` : '<em>Cerrado</em>'}</div>`;
+    }).join('')}</div>`;
+  }
+
+  function closedDaysHtml() {
+    if (!HOURS.closedDays.length) return '<p class="hint">No tienes días cerrados registrados.</p>';
+    return `<div class="ws-closed">${HOURS.closedDays.map((day, index) => `<div class="ws-closed-row">
+      <label class="field ws-field"><span>Fecha</span><input type="date" data-path="hours.closedDays.${index}.date" value="${esc(day.date)}"></label>
+      <label class="field ws-field"><span>Motivo</span><input type="text" data-path="hours.closedDays.${index}.label" maxlength="80" placeholder="Navidad" value="${esc(day.label)}"></label>
+      ${STATE.branches.length > 1 ? `<label class="field ws-field"><span>Se cierra</span><select data-path="hours.closedDays.${index}.branchId"><option value="0">Todo el negocio</option>${STATE.branches.map((branch) => `<option value="${branch.id}" ${Number(day.branchId) === Number(branch.id) ? 'selected' : ''}>Sólo ${esc(branch.name)}</option>`).join('')}</select></label>` : ''}
+      <label class="ws-closed-yearly"><input type="checkbox" data-path="hours.closedDays.${index}.yearly" ${day.yearly ? 'checked' : ''}> Cada año</label>
+      <button type="button" class="btn btn-ghost" data-closed-remove="${index}" aria-label="Quitar este día"><i class="ph-bold ph-trash"></i></button></div>`).join('')}</div>`;
+  }
+
+  function horarioTab() {
+    return `${card('Horario de atención', 'ph-clock', `${toggle('hours.hoursEnabled', 'Usar horario semanal', 'Fuera de horario la tienda se puede ver, pero avisa que está cerrada', 'ph-calendar-check')}
+        ${HOURS.hoursEnabled ? scheduleHtml() : ''}`, 'Es el mismo horario de Mi negocio y de tu chatbot: lo que cambies aquí cambia en los dos.')}
+      ${card('Pedidos programados', 'ph-clock-countdown', HOURS.hoursEnabled ? `${toggle('hours.preorders', 'Permitir programar el pedido', 'El cliente elige día y hora, aunque en ese momento esté cerrado', 'ph-calendar-plus')}
+        ${HOURS.preorders ? `<label class="field ws-field"><span>Anticipación mínima</span><select data-path="preorder.leadMinutes">${LEAD_OPTIONS.map(([value, label]) => `<option value="${value}" ${Number(DRAFT.preorder.leadMinutes) === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+        ${input('preorder.daysAhead', 'Hasta cuántos días adelante', { type: 'number', step: '1', hint: '0 = sólo para hoy. Máximo 60.' })}
+        <p class="hint">El pedido aparece en «Pedidos chatbot» de la caja el día programado, al abrirla, y vuelve a avisar 30 minutos antes de la hora.</p>` : ''}` : '<p class="hint">Activa el horario semanal para que tus clientes puedan programar pedidos.</p>')}
+      ${card('Días cerrados y festivos', 'ph-calendar-x', `${closedDaysHtml()}<div class="ws-actions"><button type="button" class="btn btn-ghost" id="wsAddClosed"><i class="ph-bold ph-plus"></i> Agregar día cerrado</button></div>`, 'Ese día el cliente puede ver tus productos, y al querer pedir se le avisa que está cerrado.')}`;
+  }
 
   // ───────── Vista previa ─────────
   let frameReady = false; let previewTimer = null; let previewSeq = 0;
@@ -305,7 +343,7 @@
       if (!frameReady || !el('wsPreview')) return;
       const seq = ++previewSeq;
       try {
-        const store = await api('/api/web-store/preview', json('POST', { config: DRAFT }));
+        const store = await api('/api/web-store/preview', json('POST', { config: DRAFT, availability: HOURS }));
         if (seq === previewSeq) el('wsPreview').contentWindow.postMessage({ type: 'store-preview', store }, location.origin);
       } catch (error) { console.warn('[tienda-web] vista previa', error.message); }
     }, delay);
@@ -358,7 +396,14 @@
     SAVING = true; syncSavebar();
     try {
       const config = { ...DRAFT, ...(enabled === undefined ? {} : { enabled }) };
-      adopt(await api('/api/web-store', json('PUT', { config })));
+      adopt(await api('/api/web-store', json('PUT', { config, availability: HOURS })));
+      // Mi negocio tiene su copia del horario: sin esto, al guardar allá regresaría el anterior.
+      if (typeof SETTINGS === 'object' && SETTINGS) {
+        Object.assign(SETTINGS, {
+          business_hours_enabled: HOURS.hoursEnabled ? '1' : '0', chatbot_preorders_enabled: HOURS.preorders ? '1' : '0',
+          business_hours_json: JSON.stringify(HOURS.schedule), business_closed_days_json: JSON.stringify(HOURS.closedDays),
+        });
+      }
       render(); requestPreview(0);
       return true;
     } catch (error) { toast(error.message || 'No se pudo guardar', true); return false; } finally { SAVING = false; syncSavebar(); }
@@ -401,7 +446,9 @@
       const { target } = event;
       if (target.dataset.path) {
         write(target.dataset.path, target.type === 'checkbox' ? target.checked : target.type === 'number' ? Number(target.value) || 0 : target.value);
-        return changed(['delivery.pickup', 'upsell.enabled', 'menu.emojis', 'effects.glow'].includes(target.dataset.path) || target.dataset.path.endsWith('.plain'));
+        const redraws = ['delivery.pickup', 'upsell.enabled', 'menu.emojis', 'effects.glow', 'hours.hoursEnabled', 'hours.preorders'].includes(target.dataset.path)
+          || target.dataset.path.endsWith('.plain') || /^hours\.schedule\.\d\.enabled$/.test(target.dataset.path);
+        return changed(redraws);
       }
       if (target.id === 'wsColor') { DRAFT.color = target.value; return changed(); }
       if (target.id === 'wsAdCampaign') { AD.campaign = target.value; el('wsAdLink').textContent = adLink(); return; }
@@ -475,7 +522,10 @@
       if ((button = hit('[data-device]'))) { root.querySelectorAll('[data-device]').forEach((item) => item.classList.toggle('on', item === button)); el('wsFrame').classList.toggle('phone', button.dataset.device === 'phone'); return scaleFrame(); }
       if (hit('#wsPreviewToggle')) { const open = el('wsPreviewBox').classList.toggle('open'); el('wsPreviewToggle').innerHTML = open ? '<i class="ph-bold ph-x"></i> Cerrar vista previa' : '<i class="ph-bold ph-eye"></i> Vista previa'; return scaleFrame(); }
       if (hit('#wsSave')) { if (await save()) toast('Cambios guardados'); return; }
-      if (hit('#wsDiscard')) { DRAFT = JSON.parse(SAVED); return changed(true); }
+      if (hit('#wsDiscard')) { [DRAFT, HOURS] = JSON.parse(SAVED); return changed(true); }
+      if (hit('#wsAddClosed')) { HOURS.closedDays.push({ date: '', label: '', yearly: false, branchId: 0 }); return render(); }
+      if ((button = hit('[data-closed-remove]'))) { HOURS.closedDays.splice(Number(button.dataset.closedRemove), 1); return changed(true); }
+      if (hit('#wsPosterOpen')) return window.WebStorePoster.open(STATE.poster, publicUrl());
       if (hit('#wsPublish')) {
         const live = STATE.config.enabled;
         if (live && !await askConfirm('¿Pausar la tienda?', 'Quien abra la liga verá que no está disponible. Tu configuración se conserva.', { yesLabel: 'Pausar tienda', noLabel: 'Seguir vendiendo' })) return;

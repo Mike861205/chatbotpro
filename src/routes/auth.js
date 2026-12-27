@@ -34,6 +34,7 @@ const TRACKABLE_MODULES = new Set([
   'dashboard',
   'pedidos',
   'clientes',
+  'beneficios',
   'pos',
   'gastos',
   'cancelaciones',

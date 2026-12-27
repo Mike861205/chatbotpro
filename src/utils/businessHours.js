@@ -96,10 +96,53 @@ function localDateTimeToDate(dateKey, time, timeZone) {
   return candidate;
 }
 
-function isLocalTimeOpen(schedule, dateKey, minuteOfDay) {
+const MAX_CLOSED_DAYS = 100;
+// Hasta dónde se busca la siguiente apertura: cubre unas vacaciones largas.
+const SEARCH_DAYS = 90;
+
+function validDateKey(value) {
+  const text = String(value || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return '';
+  const date = new Date(`${text}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === text ? text : '';
+}
+
+/**
+ * Días en que no se atiende (festivos, vacaciones). `branchId` 0 cierra todo el negocio; con otro
+ * número sólo esa sucursal. `yearly` repite el mismo día y mes cada año.
+ */
+function normalizeClosedDays(raw) {
+  let parsed = raw;
+  if (typeof raw === 'string') {
+    try { parsed = JSON.parse(raw || '[]'); } catch { parsed = []; }
+  }
+  const unique = new Map();
+  for (const entry of Array.isArray(parsed) ? parsed : []) {
+    const date = validDateKey(entry?.date);
+    if (!date) continue;
+    const branchId = Number(entry.branchId);
+    const clean = {
+      date,
+      label: String(entry.label || '').replace(/\s+/g, ' ').trim().slice(0, 80),
+      yearly: entry.yearly === true,
+      branchId: Number.isInteger(branchId) && branchId > 0 ? branchId : 0,
+    };
+    unique.set(`${clean.date}|${clean.branchId}`, clean);
+  }
+  return [...unique.values()].sort((a, b) => a.date.localeCompare(b.date) || a.branchId - b.branchId).slice(0, MAX_CLOSED_DAYS);
+}
+
+/** Cierre que aplica ese día; sin sucursal sólo cuentan los de todo el negocio. */
+function closedEntry(closedDays, dateKey, branchId = 0) {
+  return (closedDays || []).find((entry) => (entry.yearly ? entry.date.slice(5) === dateKey.slice(5) && dateKey >= entry.date : entry.date === dateKey)
+    && (!entry.branchId || entry.branchId === Number(branchId || 0))) || null;
+}
+
+// Un día cerrado cancela el turno que abre ese día; la madrugada del turno anterior sí se atiende.
+function isLocalTimeOpen(schedule, dateKey, minuteOfDay, closedDays = []) {
   const weekday = weekdayForDateKey(dateKey);
   const today = schedule[weekday];
-  if (today?.enabled) {
+  if (today?.enabled && !closedEntry(closedDays, dateKey)) {
     const open = timeMinutes(today.open);
     const close = timeMinutes(today.close);
     if (open < close && minuteOfDay >= open && minuteOfDay < close) return true;
@@ -107,30 +150,31 @@ function isLocalTimeOpen(schedule, dateKey, minuteOfDay) {
   }
   const previous = schedule[(weekday + 6) % 7];
   if (previous?.enabled && timeMinutes(previous.open) > timeMinutes(previous.close)
-      && minuteOfDay < timeMinutes(previous.close)) return true;
+      && minuteOfDay < timeMinutes(previous.close)
+      && !closedEntry(closedDays, dateKeyAddDays(dateKey, -1))) return true;
   return false;
 }
 
-function businessStatusAt(rawSchedule, now = new Date(), timeZone = 'America/Mexico_City') {
+function businessStatusAt(rawSchedule, now = new Date(), timeZone = 'America/Mexico_City', closedDays = []) {
   const schedule = normalizeBusinessHours(rawSchedule);
   const local = localParts(now, timeZone);
   const dateKey = localDateKey(local);
   const minuteOfDay = local.hour * 60 + local.minute;
   return {
-    open: isLocalTimeOpen(schedule, dateKey, minuteOfDay),
+    open: isLocalTimeOpen(schedule, dateKey, minuteOfDay, closedDays),
     local,
-    nextOpening: findNextOpening(schedule, now, timeZone),
+    nextOpening: findNextOpening(schedule, now, timeZone, closedDays),
   };
 }
 
-function findNextOpening(rawSchedule, now = new Date(), timeZone = 'America/Mexico_City') {
+function findNextOpening(rawSchedule, now = new Date(), timeZone = 'America/Mexico_City', closedDays = []) {
   const schedule = normalizeBusinessHours(rawSchedule);
   const local = localParts(now, timeZone);
   const todayKey = localDateKey(local);
-  for (let offset = 0; offset < 14; offset += 1) {
+  for (let offset = 0; offset < SEARCH_DAYS; offset += 1) {
     const dateKey = dateKeyAddDays(todayKey, offset);
     const entry = schedule[weekdayForDateKey(dateKey)];
-    if (!entry?.enabled) continue;
+    if (!entry?.enabled || closedEntry(closedDays, dateKey)) continue;
     const candidate = localDateTimeToDate(dateKey, entry.open, timeZone);
     if (candidate.getTime() > now.getTime()) return candidate;
   }
@@ -194,14 +238,47 @@ function formatBusinessDate(date, timeZone = 'America/Mexico_City') {
   }).format(date);
 }
 
-function validateScheduledDate(rawSchedule, date, timeZone = 'America/Mexico_City') {
+function validateScheduledDate(rawSchedule, date, timeZone = 'America/Mexico_City', closedDays = []) {
   const schedule = normalizeBusinessHours(rawSchedule);
   const local = localParts(date, timeZone);
   const dateKey = localDateKey(local);
-  if (!isLocalTimeOpen(schedule, dateKey, local.hour * 60 + local.minute)) {
+  if (!isLocalTimeOpen(schedule, dateKey, local.hour * 60 + local.minute, closedDays)) {
+    const closed = closedEntry(closedDays, dateKey);
+    if (closed) return { valid: false, error: `El negocio no atiende el ${formatBusinessDate(date, timeZone)}${closed.label ? ` (${closed.label})` : ''}.` };
     return { valid: false, error: `El negocio está cerrado el ${DAY_NAMES[local.weekday]} a esa hora.` };
   }
   return { valid: true };
+}
+
+/**
+ * Días y horas en que se puede programar un pedido, desde ahora más la anticipación mínima.
+ * Se calcula con minutos del día local para no convertir zona horaria por cada horario.
+ */
+function scheduleSlots(rawSchedule, now = new Date(), timeZone = 'America/Mexico_City', options = {}) {
+  const { closedDays = [], leadMinutes = 30, daysAhead = 14, stepMinutes = 30 } = options;
+  const schedule = normalizeBusinessHours(rawSchedule);
+  const todayKey = localDateKey(localParts(now, timeZone));
+  const earliest = localParts(new Date(now.getTime() + Math.max(1, leadMinutes) * 60000), timeZone);
+  const earliestKey = localDateKey(earliest);
+  const earliestMinute = earliest.hour * 60 + earliest.minute;
+  const dayLabel = new Intl.DateTimeFormat('es-MX', { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'short' });
+  const days = [];
+  for (let offset = 0; offset <= daysAhead; offset += 1) {
+    const date = dateKeyAddDays(todayKey, offset);
+    if (date < earliestKey) continue;
+    const times = [];
+    for (let minute = 0; minute < 1440; minute += stepMinutes) {
+      if (date === earliestKey && minute < earliestMinute) continue;
+      if (isLocalTimeOpen(schedule, date, minute, closedDays)) {
+        times.push(`${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`);
+      }
+    }
+    if (!times.length) continue;
+    const name = offset === 0 ? 'Hoy' : offset === 1 ? 'Mañana' : '';
+    const full = dayLabel.format(new Date(`${date}T00:00:00Z`));
+    days.push({ date, label: name ? `${name}, ${full}` : full.charAt(0).toUpperCase() + full.slice(1), times });
+  }
+  return days;
 }
 
 function formatBusinessDateTime(date, timeZone = 'America/Mexico_City') {
@@ -222,11 +299,14 @@ module.exports = {
   DEFAULT_WEEKLY_HOURS,
   businessDateKey,
   businessStatusAt,
+  closedEntry,
   findNextOpening,
   formatBusinessDate,
   formatBusinessDateTime,
   hoursSummary,
   normalizeBusinessHours,
+  normalizeClosedDays,
   parseRequestedDateTime,
+  scheduleSlots,
   validateScheduledDate,
 };

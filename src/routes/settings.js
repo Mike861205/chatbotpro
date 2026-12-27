@@ -11,7 +11,7 @@ const { normalizeCustomPaymentMethods, normalizePaymentAccounts } = require('../
 const { validateFloatingIcons } = require('../utils/chatbotAppearance');
 const { resolveCurrencyConversion, fetchAutomaticRate, positiveRate, PROVIDER_NAME, PROVIDER_URL } = require('../utils/currencyConversion');
 const { normalizePrinterConfig } = require('../utils/printerConfig');
-const { normalizeBusinessHours } = require('../utils/businessHours');
+const { normalizeBusinessHours, normalizeClosedDays } = require('../utils/businessHours');
 const { isBusinessModel } = require('../utils/businessModels');
 const { CONFIG_KEY: DISTANCE_KEY, MODE_KEY, MODES, normalizeDistanceConfig, quoteByDistance, withActiveBranches } = require('../utils/deliveryDistance');
 
@@ -45,6 +45,7 @@ const SETTING_KEYS = [
   'business_hours_enabled',
   'business_hours_json',
   'chatbot_preorders_enabled',
+  'business_closed_days_json',
   'delivery_enabled',
   'pickup_enabled',
   'dine_in_enabled',
@@ -199,6 +200,9 @@ router.put('/', upload.single('logo'), async (req, res, next) => {
     if (body.timezone !== undefined) {
       body.timezone = String(body.timezone || '').trim();
       if (!isSupportedTimeZone(body.timezone)) return res.status(400).json({ error: 'Selecciona una zona horaria válida' });
+    }
+    if (body.business_closed_days_json !== undefined) {
+      body.business_closed_days_json = JSON.stringify(normalizeClosedDays(body.business_closed_days_json));
     }
     if (body.business_hours_json !== undefined) {
       try {

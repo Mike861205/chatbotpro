@@ -3,18 +3,21 @@ const fs = require('node:fs');
 const path = require('node:path');
 const express = require('express');
 const config = require('../config');
-const { q, tdb } = require('../db');
+const { q, tdb, getSetting } = require('../db');
 const { createRateLimiter } = require('../middleware/security');
 const { normalizeTimeZone } = require('../utils/regional');
 const { invoicingPortalUrl } = require('../utils/invoicing');
 const { createTtlCache } = require('../utils/ttlCache');
-const { buildStorefront, loadStoreConfig, loadStoreContext, storeStatus } = require('../utils/webStore');
+const { buildStorefront, loadStoreConfig, loadStoreContext, publicImage, storeStatus } = require('../utils/webStore');
 const { PROVIDERS, webhookReference } = require('../utils/webStorePayments');
 const { trackingCsp } = require('../utils/webStoreMarketing');
 const { checkoutView, createCheckout, ensureCheckoutSchema, findMercadoPagoCheckout, quoteOrder, verifyCheckout } = require('../utils/webStoreCheckout');
 
+const benefits = require('../utils/benefits');
+
 const router = express.Router();
 const readLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 120, message: 'Demasiadas consultas. Espera un momento.' });
+const cardLimiter = createRateLimiter({ windowMs: 10 * 60 * 1000, max: 20, message: 'Hiciste varios intentos seguidos. Espera unos minutos.' });
 const checkoutLimiter = createRateLimiter({ windowMs: 10 * 60 * 1000, max: 20, message: 'Hiciste varios intentos seguidos. Espera unos minutos.' });
 
 // La vitrina se comparte unos segundos entre visitas; al comprar, precios y disponibilidad se vuelven a calcular.
@@ -89,7 +92,46 @@ router.post('/:slug/quote', readLimiter, async (req, res, next) => {
       pendingReview: Boolean(quote.delivery?.pendingReview),
       lines: quote.items.map((item) => ({ total: item.lineTotal, discount: item.discountAmount, promo: item.promotion?.label || '' })),
       open: storeStatus(context).open,
+      benefits: quote.benefit?.view || null,
     });
+  } catch (error) { sendError(error, res, next); }
+});
+
+// «Mi tarjeta»: con la llave guardada en el dispositivo o el número de un pedido anterior.
+router.post('/:slug/benefits/card', cardLimiter, async (req, res, next) => {
+  try {
+    const { t } = await openStore(req);
+    const config = await benefits.loadBenefits(t);
+    if (!benefits.isActive(config, 'web')) return res.status(404).json({ error: 'Este negocio no tiene beneficios activos' });
+    const phone = String(req.body?.phone || '').slice(0, 30);
+    const member = (req.body?.card ? await benefits.trustedMember(t, config, { phone, card: req.body.card }) : null)
+      || await benefits.proveMember(t, config, phone, req.body?.order);
+    const { stamps, cashback, name } = await benefits.memberCard(t, config, member);
+    res.set('Cache-Control', 'no-store');
+    // Con el puro teléfono se ve cuánto lleva, pero ni su nombre ni la llave de su tarjeta.
+    res.json({ stamps, cashback, ...(config.askProof ? { name, card: member.card_token } : { name: '', card: '' }) });
+  } catch (error) { sendError(error, res, next); }
+});
+
+// Liga personal que va en el resumen de WhatsApp. Funciona aunque el negocio sólo use el chatbot.
+async function cardFromLink(req) {
+  const { tenant, t, config: storeConfig } = await openStore(req, { requirePublished: false });
+  const currency = await getSetting(t, 'currency', 'MXN');
+  const view = await benefits.linkedCard(t, tenant.slug, req.params.token, currency);
+  if (!view) return null;
+  const channels = (await benefits.loadBenefits(t)).channels;
+  return {
+    ...view,
+    business: { name: (await getSetting(t, 'business_name', '')) || tenant.business_name, logo: publicImage(tenant.logo), currency },
+    shopUrl: storeConfig.enabled && channels.web ? `/tienda/${tenant.slug}` : `/c/${tenant.slug}`,
+  };
+}
+router.get('/:slug/benefits/link/:token', readLimiter, async (req, res, next) => {
+  try {
+    const view = await cardFromLink(req);
+    res.set('Cache-Control', 'no-store');
+    if (!view) return res.status(404).json({ error: 'No encontramos esta tarjeta' });
+    res.json(view);
   } catch (error) { sendError(error, res, next); }
 });
 
@@ -110,6 +152,7 @@ router.get('/:slug/checkout/:token', readLimiter, async (req, res, next) => {
     const options = {
       invoiceUrl: Number(tenant.invoicing_enabled) ? invoiceUrlFor(req, tenant) : '',
       orderUrl: `${req.protocol}://${req.get('host')}/tienda/${tenant.slug}?pedido=${req.params.token}`,
+      cardUrl: (orderId, phone) => benefits.cardUrl(`${req.protocol}://${req.get('host')}`, tenant.slug, orderId, phone),
     };
     let view = await checkoutView(t, req.params.token, options);
     if (!view) return res.status(404).json({ error: 'Pedido no encontrado' });
@@ -153,8 +196,10 @@ router.post('/:slug/webhook/:provider', readLimiter, async (req, res, next) => {
 const template = fs.readFileSync(path.join(__dirname, '..', '..', 'public', 'store.html'), 'utf8');
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 
-function renderTemplate(meta) {
-  return template.replace(/\{\{(\w+)\}\}/g, (_, key) => escapeHtml(meta[key] ?? ''));
+const cardTemplate = fs.readFileSync(path.join(__dirname, '..', '..', 'public', 'benefit-page.html'), 'utf8');
+
+function renderTemplate(meta, source = template) {
+  return source.replace(/\{\{(\w+)\}\}/g, (_, key) => escapeHtml(meta[key] ?? ''));
 }
 
 // Título, descripción e imagen van en el HTML para que la liga se vea bien al compartirla y en buscadores.
@@ -186,6 +231,22 @@ async function storePage(req, res, next) {
   } catch (error) { next(error); }
 }
 
+// La vista previa de WhatsApp muestra el logo y el nombre del negocio, sin datos del cliente.
+async function cardPage(req, res, next) {
+  try {
+    const tenant = await findTenant(req.params.slug);
+    const name = tenant ? (await getSetting(tenantDatabase(tenant), 'business_name', '')) || tenant.business_name : 'Tus beneficios';
+    const logo = tenant ? publicImage(tenant.logo) : '';
+    res.status(tenant ? 200 : 404).setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.type('html').send(renderTemplate({
+      title: tenant ? `Tus beneficios en ${name}` : name, description: 'Mira tus sellos, tu saldo y tus premios.',
+      image: logo ? `${req.protocol}://${req.get('host')}${logo}` : '', icon: logo || '/static/favicon.svg',
+    }, cardTemplate));
+  } catch (error) { next(error); }
+}
+
 module.exports = router;
 module.exports.storePage = storePage;
+module.exports.cardPage = cardPage;
 module.exports.clearStoreCache = clearStoreCache;

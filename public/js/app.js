@@ -700,6 +700,7 @@ function startOrdersRealtimeMonitor() {
       toast(`Nuevo autoservicio ${order?.folio || ''} · pendiente de cobro`);
       if (CURRENT_VIEW === 'pos') loadPos().catch(() => {});
     });
+    ORDER_ALERT_SOCKET.on('field_sales_update', () => window.onFieldSalesUpdate?.());
     ORDER_ALERT_SOCKET.on('self_service_status', () => {
       if (!document.hidden && CURRENT_VIEW === 'pos') loadPos().catch(() => {});
     });
@@ -1352,6 +1353,7 @@ const VIEW_META = {
   dashboard: ['Dashboard', 'Resumen de tu negocio', 'ph-chart-pie-slice'],
   pedidos: ['Pedidos', 'Administra y actualiza tus pedidos', 'ph-receipt'],
   clientes: ['Clientes', 'Top, nuevos y fidelidad de chatbot y tienda web', 'ph-users-three'],
+  beneficios: ['Beneficios', 'Tarjeta de fidelidad y cashback para tus clientes en línea', 'ph-gift'],
   pos: ['Punto de venta', 'Caja, cobro y cierre del día', 'ph-cash-register'],
   gastos: ['Gastos', 'Registro y consulta de gastos por sucursal', 'ph-receipt'],
   kds: ['Pantallas KDS', 'Comandas automáticas por área de preparación', 'ph-monitor-play'],
@@ -1360,6 +1362,7 @@ const VIEW_META = {
   'ventas-hora': ['Ventas por hora', 'Qué horas venden más y cuáles necesitan una promoción', 'ph-clock-countdown'],
   'canales-venta': ['Canales de venta', 'Cuánto vendes en local, a domicilio y por plataformas, y dónde se concentra', 'ph-chart-donut'],
   plataformas: ['Plataformas', 'Ventas, comparativa y ranking de Uber Eats, Didi Food y Rappi', 'ph-moped'],
+  'vendedores-externos': ['Vendedor externo', 'Tu equipo que vende en la calle: mercancía, ventas y efectivo', 'ph-van'],
   sar: ['Facturación Honduras', 'CAI, ventas y compras ante el SAR', 'ph-receipt'],
   facturacion: ['Facturación MX', 'CFDI 4.0, timbrado y portal de autofacturación', 'ph-file-text'],
   cfdi: ['CFDI emitidos', 'Facturas, archivos fiscales y seguimiento de cancelaciones', 'ph-files'],
@@ -1388,6 +1391,7 @@ const VIEW_LOADERS = {
   dashboard: loadDashboard,
   pedidos: loadOrders,
   clientes: () => window.loadCustomers?.(),
+  beneficios: () => window.loadBenefits?.(),
   pos: loadPos,
   gastos: loadExpensesView,
   kds: loadKds,
@@ -1396,6 +1400,7 @@ const VIEW_LOADERS = {
   'ventas-hora': () => window.loadHourlySales?.(),
   'canales-venta': () => window.loadChannelMix?.(),
   plataformas: () => window.loadPlatformsReport?.(),
+  'vendedores-externos': () => window.loadFieldSales?.(),
   sar: () => window.loadSar?.(),
   facturacion: loadInvoicing,
   cfdi: loadCfdiDocuments,
@@ -1450,6 +1455,10 @@ function isHondurasTenant() {
   return !ME?.demoSession && tenant?.phoneCountry === 'HN' && (!callingCode || callingCode === '504');
 }
 
+// La venta en ruta sólo aplica a estos modelos de negocio (el servidor lo vuelve a comprobar).
+const FIELD_SALES_MODELS = new Set(['grocery', 'furniture', 'health']);
+const supportsFieldSales = () => FIELD_SALES_MODELS.has(currentBusinessType());
+
 function normalizeView(view) {
   if (PAID_MODULES.has(view)) return 'dashboard';
   if (isCashierUser()) {
@@ -1464,6 +1473,7 @@ function normalizeView(view) {
   if (['facturacion', 'cfdi'].includes(view) && !ME?.tenant?.invoicingEligible) return 'dashboard';
   if (view === 'sar' && (!isHondurasTenant() || ME?.role !== 'owner')) return 'dashboard';
   if (view === 'kds' && !businessUi().supportsRestaurantOperations) return 'dashboard';
+  if (view === 'vendedores-externos' && !supportsFieldSales()) return 'dashboard';
   return VIEW_META[view] ? view : 'dashboard';
 }
 
@@ -1544,7 +1554,9 @@ function applyUserScopeUI() {
     const mexicoAllowed = a.dataset.mexicoOnly !== 'true' || mexicoEligible;
     const roleAllowed = cashierMode ? cashierViewAllowed(a.dataset.view) : (!staffMode || permissions.has(a.dataset.view));
     const ownerVisible = ME?.role !== 'owner' || !hiddenModules.has(a.dataset.view);
-    const businessAllowed = a.dataset.businessFeature !== 'restaurant' || businessUi().supportsRestaurantOperations;
+    const businessAllowed = a.dataset.businessFeature === 'field-sales'
+      ? supportsFieldSales()
+      : a.dataset.businessFeature !== 'restaurant' || businessUi().supportsRestaurantOperations;
     const hondurasAllowed = a.dataset.hondurasOnly !== 'true' || (isHondurasTenant() && ME?.role === 'owner');
     const allowed = !PAID_MODULES.has(a.dataset.view) && mexicoAllowed && hondurasAllowed && roleAllowed && ownerVisible && businessAllowed;
     a.hidden = !allowed;
@@ -6263,7 +6275,7 @@ function orderBranchLabel(order) {
 
 function orderSourceChannel(order) {
   const stored = String(order?.source_channel || '').trim().toLowerCase();
-  if (['chatbot', 'whatsapp', 'whatsapp_bot', 'web', 'kiosk', 'pos'].includes(stored)) return stored;
+  if (['chatbot', 'whatsapp', 'whatsapp_bot', 'web', 'kiosk', 'pos', 'vendedor'].includes(stored)) return stored;
   if (order?.self_service_device_id || order?.self_service_folio) return 'kiosk';
   if (['chatbot', 'whatsapp'].includes(order?.channel)) return 'chatbot';
   if (order?.channel === 'pos' && /Pedido chatbot #/i.test(String(order?.notes || ''))) return 'chatbot';
@@ -6273,6 +6285,7 @@ function orderSourceChannel(order) {
 function orderOriginMeta(order) {
   const source = orderSourceChannel(order);
   if (source === 'kiosk') return { source, label: 'Autoservicio', icon: 'ph-device-tablet-camera', tone: 'kiosk' };
+  if (source === 'vendedor') return { source, label: 'Vendedor externo', icon: 'ph-van', tone: 'vendor' };
   if (source === 'web') return { source, label: order?.channel === 'pos' ? 'Tienda web → Punto de venta' : 'Tienda web', icon: 'ph-storefront', tone: 'web' };
   if (source === 'whatsapp') return { source, label: 'WhatsApp', icon: 'ph-whatsapp-logo', tone: 'whatsapp' };
   if (source === 'whatsapp_bot') return { source, label: 'WhatsApp Bot QR', icon: 'ph-whatsapp-logo', tone: 'whatsapp' };
@@ -6285,6 +6298,7 @@ function buildOrderDeliveryLabel(order) {
   const configuredLabel = String(order?.receiving_mode_label || '').trim();
   const isAddressDelivery = order?.receiving_mode_behavior === 'delivery' || order?.delivery === 'domicilio';
   if (isAddressDelivery) return configuredLabel || 'Domicilio';
+  if (order?.delivery === 'ruta') return 'Venta en ruta';
   const pickup = String(order?.pickup_branch_name || '').trim();
   const label = configuredLabel || (order?.delivery === 'comer_sucursal' ? 'Comer en sucursal' : 'Recoger');
   return pickup ? `${label} · ${pickup}` : label;
@@ -11623,14 +11637,19 @@ function syncPosChatbotAlertAck() {
   try {
     const saved = JSON.parse(sessionStorage.getItem(POS_CHATBOT_ALERT_STORAGE_KEY) || 'null');
     if (saved && saved.scope === scope && Array.isArray(saved.ids)) {
-      saved.ids.forEach((id) => POS_CHATBOT_ALERT_ACK.add(Number(id)));
+      saved.ids.forEach((id) => POS_CHATBOT_ALERT_ACK.add(String(id)));
     }
   } catch {}
 }
 
+// Un pedido programado vuelve a avisar cuando falta poco para su hora: por eso lleva otra clave.
+function posChatbotAlertKey(row) {
+  return row.due_soon ? `${Number(row.id)}:due` : String(Number(row.id));
+}
+
 function ackPosChatbotAlerts(ids = []) {
   syncPosChatbotAlertAck();
-  (ids || []).forEach((id) => POS_CHATBOT_ALERT_ACK.add(Number(id)));
+  (ids || []).forEach((id) => POS_CHATBOT_ALERT_ACK.add(String(id)));
   try {
     sessionStorage.setItem(POS_CHATBOT_ALERT_STORAGE_KEY, JSON.stringify({
       scope: POS_CHATBOT_ALERT_SCOPE,
@@ -11655,6 +11674,8 @@ function setPosChatbotPendingCount(count) {
 
 function posChatbotAlertTitle(rows) {
   if (!rows.length) return 'Tienes pedido chatbot';
+  if (rows.every((row) => row.due_soon)) return rows.length > 1 ? `${rows.length} pedidos programados por entregar` : 'Ya casi es hora de un pedido programado';
+  if (rows.length === 1 && rows[0].scheduled_for_label) return 'Tienes un pedido programado';
   if (rows.length > 1) return `Tienes ${rows.length} pedidos nuevos`;
   const source = orderSourceChannel(rows[0]);
   if (source === 'web') return 'Tienes pedido de la tienda web';
@@ -11675,15 +11696,17 @@ function renderPosChatbotAlert() {
     const details = [
       buildOrderDeliveryLabel(row),
       items ? `${items} producto${items === 1 ? '' : 's'}` : '',
-      row.scheduled_for_label ? `Programado ${row.scheduled_for_label}` : '',
     ].filter(Boolean).join(' · ');
+    const when = row.scheduled_for_label
+      ? `<div class="pos-chatbot-alert-when${row.due_soon ? ' due' : ''}"><i class="ph-bold ph-calendar-check"></i> PROGRAMADO: ${esc(row.scheduled_for_label)}${row.due_soon ? ' · ya casi es hora' : ''}</div>`
+      : '';
     return `<div class="pos-chatbot-alert-card">
       <div class="pos-chatbot-alert-card-main">
         <b>Pedido #${esc(row.id)}</b>
         <span class="pos-chatbot-alert-origin"><i class="ph-bold ${esc(meta.icon)}"></i> ${esc(meta.label)}</span>
       </div>
       <div class="pos-chatbot-alert-card-line"><span>${esc(row.customer_name || 'Cliente')}</span><b>${fmtMoney(row.total)}</b></div>
-      <div class="pos-chatbot-alert-card-meta">${esc(details)}</div>
+      <div class="pos-chatbot-alert-card-meta">${esc(details)}</div>${when}
     </div>`;
   }).join('');
   const hiddenCount = rows.length - visible.length;
@@ -11699,7 +11722,7 @@ function closePosChatbotAlert({ openQueue = false } = {}) {
   const modal = $('#posChatbotAlertModal');
   const wasOpen = Boolean(modal?.classList.contains('show'));
   modal?.classList.remove('show');
-  ackPosChatbotAlerts([...POS_CHATBOT_ALERT_SHOWN.keys()]);
+  ackPosChatbotAlerts([...POS_CHATBOT_ALERT_SHOWN.values()].map(posChatbotAlertKey));
   POS_CHATBOT_ALERT_SHOWN = new Map();
   if (openQueue && wasOpen) openPosChatbotQueueModal();
 }
@@ -11721,16 +11744,20 @@ async function checkPosChatbotAlerts() {
     if (CURRENT_VIEW !== 'pos' || !POS_OVERVIEW?.activeSession) return;
     syncPosChatbotAlertAck();
     const rows = Array.isArray(data?.rows) ? data.rows : [];
-    POS_CHATBOT_ALERT_LAST_IDS = rows.map((row) => Number(row.id));
+    POS_CHATBOT_ALERT_LAST_IDS = rows.map(posChatbotAlertKey);
     POS_CHATBOT_ALERT_TOTAL = Math.max(rows.length, Number(data?.total || 0));
     setPosChatbotPendingCount(data?.enabled === false ? 0 : POS_CHATBOT_ALERT_TOTAL);
 
     // Los que ya se atendieron (o se cobraron) salen del aviso abierto.
-    const stillPending = new Set(POS_CHATBOT_ALERT_LAST_IDS);
+    const stillPending = new Set(rows.map((row) => Number(row.id)));
     [...POS_CHATBOT_ALERT_SHOWN.keys()].forEach((id) => { if (!stillPending.has(id)) POS_CHATBOT_ALERT_SHOWN.delete(id); });
     if (!POS_CHATBOT_ALERT_SHOWN.size) $('#posChatbotAlertModal')?.classList.remove('show');
 
-    const fresh = rows.filter((row) => !POS_CHATBOT_ALERT_ACK.has(Number(row.id)) && !POS_CHATBOT_ALERT_SHOWN.has(Number(row.id)));
+    const fresh = rows.filter((row) => {
+      const key = posChatbotAlertKey(row);
+      const shown = POS_CHATBOT_ALERT_SHOWN.get(Number(row.id));
+      return !POS_CHATBOT_ALERT_ACK.has(key) && (!shown || posChatbotAlertKey(shown) !== key);
+    });
     if (!fresh.length) {
       if (POS_CHATBOT_ALERT_SHOWN.size) renderPosChatbotAlert();
       return;
@@ -11741,8 +11768,9 @@ async function checkPosChatbotAlerts() {
 
     if ($('#posChatbotQueueModal')?.classList.contains('show')) {
       // La lista ya está abierta: sólo se refresca y se avisa con un mensaje breve.
-      ackPosChatbotAlerts(fresh.map((row) => row.id));
-      toast(fresh.length === 1 ? `Llegó el pedido #${fresh[0].id}` : `Llegaron ${fresh.length} pedidos nuevos`);
+      ackPosChatbotAlerts(fresh.map(posChatbotAlertKey));
+      if (fresh.every((row) => row.due_soon)) toast(fresh.length === 1 ? `Ya casi es hora del pedido programado #${fresh[0].id}` : `Ya casi es hora de ${fresh.length} pedidos programados`);
+      else toast(fresh.length === 1 ? `Llegó el pedido #${fresh[0].id}` : `Llegaron ${fresh.length} pedidos nuevos`);
       loadPosChatbotQueue(POS_CHATBOT_PAGE).catch(() => {});
       return;
     }
@@ -16825,7 +16853,11 @@ async function loadBranches() {
   );
 }
 
-function openBranchModal(branch = null) {
+// Quien abre el formulario desde otro módulo puede pedir que se le avise al guardar.
+let branchSavedHandler = null;
+
+function openBranchModal(branch = null, { onSaved = null } = {}) {
+  branchSavedHandler = onSaved;
   $('#branchModalTitle').innerHTML = branch
     ? '<i class="ph-bold ph-pencil-simple"></i> Editar sucursal'
     : '<i class="ph-bold ph-buildings"></i> Nueva sucursal';
@@ -16855,7 +16887,10 @@ $('#branchForm').addEventListener('submit', async (e) => {
   });
   $('#branchModal').classList.remove('show');
   toast(id ? 'Sucursal actualizada' : 'Sucursal creada');
-  loadBranches();
+  const onSaved = branchSavedHandler;
+  branchSavedHandler = null;
+  await loadBranches();
+  await onSaved?.();
 });
 
 $('#addCashierBtn')?.addEventListener('click', async () => {
@@ -16900,7 +16935,8 @@ function moduleLabel(key) {
 }
 
 function businessModuleCatalog() {
-  return MODULE_CATALOG.filter((item) => item.key !== 'kds' || businessUi().supportsRestaurantOperations);
+  return MODULE_CATALOG.filter((item) => (item.key !== 'kds' || businessUi().supportsRestaurantOperations)
+    && (item.key !== 'vendedores-externos' || supportsFieldSales()));
 }
 
 function renderPermissionPicker(selected = []) {
@@ -19522,7 +19558,7 @@ async function boot(navigateToHash = true) {
   renderInstructions();
   loadOrderSoundPreference();
   syncOrdersSoundToggleUI();
-  if (ME.role !== 'staff' || ME.permissions?.some((key) => ['pedidos', 'pos', 'cortes', 'cancelaciones'].includes(key))) startOrdersRealtimeMonitor();
+  if (ME.role !== 'staff' || ME.permissions?.some((key) => ['pedidos', 'pos', 'cortes', 'cancelaciones', 'vendedores-externos'].includes(key))) startOrdersRealtimeMonitor();
 
   if (navigateToHash) {
     const fallbackView = cashier ? 'pos' : 'dashboard';

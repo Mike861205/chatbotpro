@@ -7,13 +7,15 @@ const { createImageUpload, deleteManagedUpload, optimizeUploadedImage, safeUnlin
 const { invoicingPortalUrl } = require('../utils/invoicing');
 const {
   BENEFIT_ICONS, MENU_STYLES, PALETTES, THEMES, buildStorefront, buildStoreCatalog, deliveryByLocation, identityOptions, loadStoreConfig, loadStoreContext, loadStoreSecrets,
-  normalizeStoreConfig, salesPatterns, saveStoreConfig, saveStoreSecrets, storeChecklist, storeImages, welcomeDefaults,
+  normalizeStoreConfig, salesPatterns, saveStoreConfig, saveStoreSecrets, storeChecklist, storeImages, welcomeDefaults, posterData,
+  availabilityFrom, availabilitySettings,
 } = require('../utils/webStore');
 const { PROVIDERS, providerSupportsCurrency, publicSecrets, testProvider } = require('../utils/webStorePayments');
 const { WEB_CHANNEL, ensureCheckoutSchema, recentCheckouts, verifyCheckout } = require('../utils/webStoreCheckout');
 const { clearStoreCache } = require('./storefront');
 const { storeOrdersCsv, storeOrdersReport } = require('../utils/webStoreOrders');
 const { normalizeTimeZone } = require('../utils/regional');
+const { setSetting } = require('../db');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -65,6 +67,7 @@ async function moduleState(req) {
   const hidden = new Set(storeConfig.hidden);
   return {
     config: storeConfig,
+    availability: availabilityFrom(context.settings),
     path: `/tienda/${req.tenant.slug}`,
     currency: context.currency,
     whatsapp: context.whatsapp,
@@ -81,6 +84,7 @@ async function moduleState(req) {
     providers: paymentsStatus(context),
     canEditPayments: req.user.role === 'owner',
     welcomeDefaults: welcomeDefaults(context),
+    poster: posterData(context, req.tenant),
     checklist: storeChecklist(context, catalog.products.filter((product) => !hidden.has(product.id) && !storeConfig.categories[product.categoryId]?.hidden).length),
     stats: { orders: Number(totals?.orders || 0), sales: Number(totals?.sales || 0), suggested: Math.round(suggested * 100) / 100 },
     combos: patterns.top,
@@ -96,6 +100,7 @@ router.put('/', async (req, res, next) => {
   try {
     const previous = await loadStoreConfig(req.tdb, req.tenant);
     const storeConfig = normalizeStoreConfig(req.body?.config, { ...identityOptions(req.tenant), strict: true });
+    const availability = availabilitySettings(req.body?.availability, { strict: true });
     if (storeConfig.enabled) {
       const context = await loadStoreContext(req.tdb, req.tenant, storeConfig);
       const catalog = await buildStoreCatalog(req.tdb, storeConfig);
@@ -103,6 +108,7 @@ router.put('/', async (req, res, next) => {
       if (missing.length) return res.status(409).json({ error: `Para tener la tienda publicada falta: ${missing.map((item) => item.label.toLowerCase()).join(', ')}.` });
     }
     await saveStoreConfig(req.tdb, storeConfig);
+    for (const [key, value] of Object.entries(availability || {})) await setSetting(req.tdb, key, value);
     clearStoreCache();
     const kept = new Set(storeImages(storeConfig));
     for (const image of storeImages(previous)) if (!kept.has(image)) await deleteManagedUpload(image).catch(() => {});
@@ -114,7 +120,10 @@ router.put('/', async (req, res, next) => {
 router.post('/preview', async (req, res, next) => {
   try {
     const draft = normalizeStoreConfig(req.body?.config, identityOptions(req.tenant));
-    res.json(await buildStorefront(req.tdb, req.tenant, draft, { invoiceUrl: invoicingPortalUrl(req, config.INVOICING_PORTAL_ORIGIN, req.tenant.slug) }));
+    res.json(await buildStorefront(req.tdb, req.tenant, draft, {
+      invoiceUrl: invoicingPortalUrl(req, config.INVOICING_PORTAL_ORIGIN, req.tenant.slug),
+      overrides: availabilitySettings(req.body?.availability),
+    }));
   } catch (error) { next(error); }
 });
 
