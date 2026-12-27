@@ -100,6 +100,8 @@ test('la liga personal sólo abre con su firma, y la firma depende del negocio, 
   assert.notEqual(kit.cardUrl('https://x.test', 'mi-negocio', 125, '6241112234'), url);
   assert.notEqual(kit.cardUrl('https://x.test', 'otro-local', 125, '6241112233').split('/').pop(), url.split('/').pop());
   assert.equal(kit.cardUrl('', 'mi-negocio', 125, '6241112233'), '');
+  assert.equal(kit.cardUrl('https://x.test\\nOTRA_CLAVE=abc123', 'mi-negocio', 125, '6241112233'), url, 'una dirección mal configurada no filtra lo pegado');
+  assert.equal(kit.cardUrl('no es una dirección', 'mi-negocio', 125, '6241112233'), '');
   assert.match(kit.cardLinkText(on(), url), /tarjeta de fidelidad y tu cashback/);
   assert.doesNotMatch(kit.cardLinkText(on({ stamps: { enabled: false } }), url), /fidelidad/);
 });

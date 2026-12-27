@@ -491,7 +491,10 @@ async function publicBenefits(t, config, currency, channel) {
 const linkSignature = (slug, orderId, phone) => { const key = phoneKey(phone); return key ? lookupHash(`tarjeta:${slug}:${Number(orderId)}:${key}`).slice(0, 24) : ''; };
 function cardUrl(origin, slug, orderId, phone) {
   const signature = linkSignature(slug, orderId, phone);
-  return origin && signature ? `${origin}/beneficios/${slug}/${Number(orderId)}-${signature}` : '';
+  // Sólo el dominio: si la dirección configurada trae algo pegado, no debe llegar al cliente.
+  let base = '';
+  try { base = new URL(origin).origin; } catch { return ''; }
+  return /^https?:/.test(base) && signature ? `${base}/beneficios/${slug}/${Number(orderId)}-${signature}` : '';
 }
 /** Renglón para el resumen de WhatsApp, según lo que el negocio tenga encendido. */
 function cardLinkText(config, url) {
