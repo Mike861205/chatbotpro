@@ -228,6 +228,7 @@ function normalizeStoreConfig(raw, { slug = '', country = 'MX', strict = false }
       mode: whatsapp.mode === 'branch' ? 'branch' : 'general',
       number: phone(whatsapp.number, 'la tienda'),
       bubble: bool(whatsapp.bubble, true),
+      greeting: text(whatsapp.greeting, 200),
       message: text(whatsapp.message, 160),
       autoOpen: bool(whatsapp.autoOpen, true),
     },
@@ -541,6 +542,23 @@ function welcomeDefaults(context) {
   };
 }
 
+/**
+ * Textos del botón flotante: el saludo lo muestra la tienda; el mensaje es el que el cliente lleva
+ * ya escrito, porque una liga de WhatsApp no puede mandar nada a nombre del negocio.
+ */
+function whatsappDefaults(context) {
+  return {
+    greeting: `¡Hola! 👋 Te damos la bienvenida a la tienda virtual de ${context.businessName}. ¿Cómo te podemos ayudar?`,
+    message: `¡Hola! 👋 Estoy en la tienda virtual de ${context.businessName} y necesito ayuda.`,
+  };
+}
+
+function whatsappTexts(context) {
+  const { greeting, message } = context.config.whatsapp;
+  const defaults = whatsappDefaults(context);
+  return { greeting: greeting || defaults.greeting, message: message || defaults.message };
+}
+
 // Cada campo vacío usa el texto de fábrica; apagado no se manda nada.
 function welcomeContent(context) {
   const { welcome } = context.config;
@@ -636,7 +654,7 @@ async function buildStorefront(t, tenant, config, { invoiceUrl = '', overrides =
     whatsapp: {
       number: context.whatsapp,
       bubble: config.whatsapp.bubble,
-      message: config.whatsapp.message,
+      ...whatsappTexts(context),
       autoOpen: config.whatsapp.autoOpen,
       byBranch: config.whatsapp.mode === 'branch',
     },
@@ -704,5 +722,7 @@ module.exports = {
   welcomeContent,
   posterData,
   welcomeDefaults,
+  whatsappDefaults,
   whatsappForBranch,
+  whatsappTexts,
 };

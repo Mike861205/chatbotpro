@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { normalizeStoreConfig, availablePayments, whatsappForBranch, storeChecklist, salesPatterns, storeUpsell, suggestEmoji, welcomeContent } = require('../src/utils/webStore');
+const { normalizeStoreConfig, availablePayments, whatsappForBranch, storeChecklist, salesPatterns, storeUpsell, suggestEmoji, welcomeContent, whatsappTexts } = require('../src/utils/webStore');
 const { lookupProviderPayment, createProviderCheckout, publicSecrets, webhookReference, mercadoPagoCheckoutToken } = require('../src/utils/webStorePayments');
 const { prepareCheckout, verifyCheckout, checkoutView } = require('../src/utils/webStoreCheckout');
 
@@ -273,6 +273,16 @@ test('el aviso de bienvenida viene encendido, se puede cambiar o apagar y no pro
   assert.equal(welcomeContent(context({ config: { welcome: { enabled: false } } })), null);
   assert.doesNotMatch(welcomeContent(context({ context: { whatsapp: '' } })).steps[2], /WhatsApp/);
   assert.doesNotMatch(welcomeContent(context({ config: { delivery: { enabled: false } } })).steps[1], /ubicación/);
+});
+
+test('el botón de WhatsApp siempre lleva saludo y mensaje, y el dueño puede cambiarlos', () => {
+  const auto = whatsappTexts(context({ context: { businessName: 'Mi Pollo' } }));
+  assert.match(auto.greeting, /bienvenida a la tienda virtual de Mi Pollo\. ¿Cómo te podemos ayudar\?/);
+  assert.match(auto.message, /tienda virtual de Mi Pollo/);
+  const own = whatsappTexts(context({ config: { whatsapp: { greeting: ' Dinos qué se te antoja ', message: '' } } }));
+  assert.equal(own.greeting, 'Dinos qué se te antoja');
+  assert.ok(own.message);
+  assert.equal(normalizeStoreConfig({ whatsapp: { greeting: 'x'.repeat(500) } }, options).whatsapp.greeting.length, 200);
 });
 
 test('un pedido a domicilio sin calle llega a WhatsApp con la ubicación y no pinta texto inventado al cliente', async () => {

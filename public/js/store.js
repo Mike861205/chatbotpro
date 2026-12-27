@@ -330,15 +330,17 @@
   }
 
   function bubbleHtml() {
-    const { whatsapp, branches } = STORE;
+    const { whatsapp, branches, business } = STORE;
     if (!whatsapp.bubble) return '';
-    const own = branches.filter((branch) => branch.whatsapp);
-    if (whatsapp.byBranch && own.length > 1) {
-      return `<div class="bubble"><button type="button" id="bubbleToggle" aria-expanded="false" aria-label="Escríbenos por WhatsApp">${icon('whatsapp-logo', 'fill')}</button>
-        <div class="bubble-menu" id="bubbleMenu" hidden><p>¿Con qué sucursal quieres hablar?</p>${own.map((branch) => `<a href="${waLink(branch.whatsapp, whatsapp.message)}" target="_blank" rel="noopener">${icon('whatsapp-logo', 'fill')}${esc(branch.name)}</a>`).join('')}</div></div>`;
-    }
-    const number = whatsapp.byBranch && own.length === 1 ? own[0].whatsapp : whatsapp.number;
-    return number ? `<div class="bubble"><a href="${waLink(number, whatsapp.message)}" target="_blank" rel="noopener" aria-label="Escríbenos por WhatsApp">${icon('whatsapp-logo', 'fill')}</a></div>` : '';
+    const own = whatsapp.byBranch ? branches.filter((branch) => branch.whatsapp) : [];
+    const targets = own.length ? own.map((branch) => ({ name: branch.name, number: branch.whatsapp })) : whatsapp.number ? [{ name: 'Escribir por WhatsApp', number: whatsapp.number }] : [];
+    if (!targets.length) return '';
+    const several = targets.length > 1;
+    const link = ({ name, number }) => `<a class="${several ? '' : 'btn'}" href="${waLink(number, whatsapp.message)}" target="_blank" rel="noopener">${icon('whatsapp-logo', 'fill')}${esc(several ? name : 'Escribir por WhatsApp')}</a>`;
+    return `<div class="bubble"><button type="button" id="bubbleToggle" aria-expanded="false" aria-controls="bubbleMenu" aria-label="Escríbenos por WhatsApp">${icon('whatsapp-logo', 'fill')}</button>
+      <div class="bubble-menu" id="bubbleMenu" hidden><header>${business.logo ? `<img src="${esc(business.logo)}" alt="">` : icon('whatsapp-logo', 'fill')}<b>${esc(business.name)}</b></header>
+        <p class="bubble-greeting">${esc(whatsapp.greeting)}</p>
+        <div class="bubble-links">${several ? '<p>¿Con qué sucursal quieres hablar?</p>' : ''}${targets.map(link).join('')}</div></div></div>`;
   }
 
   function tabHtml(tab) {
@@ -366,23 +368,31 @@
     startBanners();
   }
 
-  let spy = null;
+  // La categoría encendida es la última que ya llegó al encabezado fijo.
+  let activeTab = '';
+  function setActiveTab(id) {
+    if (id === activeTab) return;
+    activeTab = id;
+    const strip = document.getElementById('tabs');
+    for (const link of strip?.children || []) {
+      const active = link.hash === `#${id}`;
+      link.setAttribute('aria-current', String(active));
+      // Sólo mueve la tira de categorías; nunca la página.
+      if (active) strip.scrollTo({ left: link.offsetLeft - strip.offsetLeft - (strip.clientWidth - link.offsetWidth) / 2, behavior: 'smooth' });
+    }
+  }
+
+  function trackTabs() {
+    const top = document.querySelector('.top');
+    const sections = SEARCH || !top ? [] : [...document.querySelectorAll('.shelf[id]')];
+    if (!sections.length) return;
+    const edge = top.getBoundingClientRect().bottom + 48;
+    setActiveTab((sections.filter((section) => section.getBoundingClientRect().top <= edge).pop() || sections[0]).id);
+  }
+
   function spyTabs() {
-    spy?.disconnect();
-    const links = [...document.querySelectorAll('#tabs a')];
-    if (!links.length || SEARCH) return;
-    spy = new IntersectionObserver((entries) => {
-      for (const entry of entries) {
-        if (!entry.isIntersecting) continue;
-        for (const link of links) {
-          const active = link.hash === `#${entry.target.id}`;
-          link.setAttribute('aria-current', String(active));
-          // Sólo mueve la tira de categorías; nunca la página.
-          if (active) link.parentElement.scrollTo({ left: link.offsetLeft - link.parentElement.offsetLeft - 60, behavior: 'smooth' });
-        }
-      }
-    }, { rootMargin: '-25% 0px -65% 0px' });
-    document.querySelectorAll('.shelf[id]').forEach((shelf) => spy.observe(shelf));
+    activeTab = '';
+    trackTabs();
   }
 
   let bannerTimer = null;
@@ -1203,7 +1213,8 @@
     // Si el destino queda abajo, el encabezado se encoge antes de medir para no pasarse.
     if (top && position() > 460) top.classList.add('compact');
     clearTimeout(jumping);
-    jumping = setTimeout(() => { jumping = 0; }, 1200);
+    jumping = setTimeout(() => { jumping = 0; trackTabs(); }, 1200);
+    if (section.classList.contains('shelf')) setActiveTab(id);
     scrollTo({ top: position(), behavior });
   }
 
@@ -1254,7 +1265,17 @@
     if (hit('[data-wa-order]')) return matchMedia('(pointer: coarse)').matches ? location.assign(ORDER_WHATSAPP) : window.open(ORDER_WHATSAPP, '_blank', 'noopener');
     if (hit('[data-policies]')) { textDialog.innerHTML = `<h2>Políticas de compra</h2><p>${esc(STORE.policies)}</p><button type="button" class="close" data-close aria-label="Cerrar">${icon('x', 'bold')}</button>`; return textDialog.showModal(); }
     const menu = document.getElementById('bubbleMenu');
-    if (menu) { const open = Boolean(hit('#bubbleToggle')) && menu.hidden; menu.hidden = !open; document.getElementById('bubbleToggle').setAttribute('aria-expanded', String(open)); }
+    if (menu && (!hit('#bubbleMenu') || hit('a'))) toggleBubble(Boolean(hit('#bubbleToggle')) && menu.hidden);
+  });
+
+  function toggleBubble(open) {
+    document.getElementById('bubbleMenu').hidden = !open;
+    document.getElementById('bubbleToggle').setAttribute('aria-expanded', String(open));
+  }
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || document.getElementById('bubbleMenu')?.hidden !== false) return;
+    toggleBubble(false);
+    document.getElementById('bubbleToggle').focus();
   });
 
   function refreshProducts() {
@@ -1321,12 +1342,13 @@
     else if (image.closest('.brand')) image.remove();
   }, true);
 
-  // Las burbujas se encogen al bajar para no tapar los productos.
+  // Al bajar las burbujas siguen a la vista; en pantallas chicas sólo se reducen un poco (store.css).
   window.addEventListener('scroll', () => {
     const top = document.querySelector('.top');
     if (!top || jumping) return;
     if (scrollY > 460) top.classList.add('compact');
     else if (scrollY < 220) top.classList.remove('compact');
+    trackTabs();
   }, { passive: true });
 
   // Al volver de WhatsApp se actualiza el estado del pedido, sin consultar en segundo plano.
