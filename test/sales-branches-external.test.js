@@ -215,9 +215,11 @@ test('servidor: lo de Bancos que no cuenta no resta, se sigue listando y la excl
   assert.match(util, /PRIMARY KEY \(source, source_ref\)/);
   assert.doesNotMatch(util, /DELETE FROM \{s\}\.external_expense_exclusions/, 'la foto de Bancos no borra exclusiones');
   // Totales: fuera las cuentas apagadas y los quitados; la lista dice por qué.
-  assert.match(salesJs, /AND NOT \(e\.source = 'bancos' AND \(\s*e\.account_name = ANY\(\$\{excludedAccountsRef\}\)\s*OR EXISTS \(SELECT 1 FROM \{s\}\.external_expense_exclusions x/);
-  assert.match(salesJs, /WHEN e\.account_name = ANY\(\$\{excludedAccountsRef\}\) THEN 'account'/);
-  assert.match(salesJs, /WHEN x\.source_ref IS NOT NULL THEN 'row'/);
+  assert.match(salesJs, /AND \$\{exclusionReasonSql\(excludedAccountsRef\)\} = ''/);
+  assert.match(salesJs, /\$\{exclusionReasonSql\(excludedAccountsRef\)\} AS excluded_reason/);
+  const rule = read('src/utils/commissions.js');
+  assert.match(rule, /external_expense_exclusions x WHERE x\.source = \$\{e\}\.source AND x\.source_ref = \$\{e\}\.source_ref\) THEN 'row'/);
+  assert.match(rule, /account_name = ANY\(\$\{accountsRef\}\) THEN 'account'/);
   assert.match(salesJs, /req\.tdb\.all\(externalTotalsSql, externalParams\)/);
   // Sólo el dueño decide; nada de esto toca Bancos (no hay llamadas salientes).
   for (const route of ["router.get('/external-expenses/bancos/accounts'", "router.put('/external-expenses/bancos/accounts'",
@@ -225,7 +227,8 @@ test('servidor: lo de Bancos que no cuenta no resta, se sigue listando y la excl
     assert.ok(salesJs.includes(route), route);
   }
   assert.match(salesJs, /function requireExternalOwner\(req, res\) \{\s*if \(req\.user\.role === 'owner'\) return true;/);
-  assert.equal((salesJs.match(/if \(!requireExternalOwner\(req, res\)\) return;/g) || []).length, 3);
+  // Cuentas, quitar y volver a contar, más ver y registrar una conciliación.
+  assert.equal((salesJs.match(/if \(!requireExternalOwner\(req, res\)\) return;/g) || []).length, 5);
   assert.match(salesJs, /ON CONFLICT \(source, source_ref\) DO NOTHING/);
   // Las cajas no entran a nada de gastos externos.
   assert.doesNotMatch(salesJs, /'\/external-expenses[^']*': '/);

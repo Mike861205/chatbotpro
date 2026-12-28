@@ -3086,7 +3086,8 @@ const SBR_ORIGIN_LABELS = {
 };
 
 function sbrOriginLabel(row) {
-  return row.source === 'manual' ? 'Capturado aquí' : (SBR_ORIGIN_LABELS[row.origin] || 'Bancos');
+  if (row.source === 'manual') return row.origin === 'reconciliation' ? 'Conciliado aquí' : 'Capturado aquí';
+  return SBR_ORIGIN_LABELS[row.origin] || 'Bancos';
 }
 
 function sbrDateLabel(iso) {
@@ -3183,10 +3184,10 @@ function renderSbrCogsSwitch() {
   if ($('#sbrCogsHint')) {
     $('#sbrCogsHint').textContent = on
       ? 'Encendido: las utilidades ya descuentan lo que costó lo vendido.'
-      : 'Apagado: las utilidades sólo descuentan tus gastos, nómina, renta y gastos externos.';
+      : 'Apagado: las utilidades sólo descuentan tus gastos, nómina, renta, gastos externos y comisiones.';
   }
   if ($('#sbrTableFormula')) {
-    $('#sbrTableFormula').textContent = `Utilidad operativa = ventas ${on ? '− costo ' : ''}− gastos de caja y del módulo Gastos − nómina y renta. Utilidad final = utilidad operativa − gastos externos.${on ? '' : ' El costo de ventas está apagado: se muestra sólo como referencia.'}`;
+    $('#sbrTableFormula').textContent = `Utilidad operativa = ventas ${on ? '− costo ' : ''}− gastos de caja y del módulo Gastos − nómina y renta. Utilidad final = utilidad operativa − gastos externos − comisiones de plataformas y terminales.${on ? '' : ' El costo de ventas está apagado: se muestra sólo como referencia.'}`;
   }
 }
 
@@ -3222,9 +3223,6 @@ function renderSbrSummary() {
   const operatingLoss = Number(s.netProfit) < 0;
   const finalLoss = Number(s.finalProfit) < 0;
   const label = salesPeriodLabel(SBR.mode, data.filters.startDate, data.filters.endDate);
-  const externalNote = Number(s.externalCommissions) > 0
-    ? `Gastos ${fmtMoney(s.externalExpenses)} · Comisiones ${fmtMoney(s.externalCommissions)}`
-    : 'Bancos y capturados aquí';
   const steps = [
     { op: '', tone: 'sales', icon: 'ph-chart-line-up', label: 'Ventas', value: s.sales, note: `${Number(s.tickets) || 0} venta${Number(s.tickets) === 1 ? '' : 's'} · ${sbrScopeLabel()}` },
     sbrSubtractsCogs()
@@ -3233,7 +3231,8 @@ function renderSbrSummary() {
     { op: '−', tone: 'expenses', icon: 'ph-receipt', label: 'Gastos', value: s.expenses, share: pct(s.expenses), note: 'De caja y del módulo Gastos' },
     { op: '−', tone: 'fixed', icon: 'ph-users-three', label: 'Nómina y renta', value: s.fixedCosts, share: pct(s.fixedCosts), note: `Nómina ${fmtMoney(s.payroll)} · Renta ${fmtMoney(s.rent)}` },
     { op: '=', tone: operatingLoss ? 'loss' : 'operating', icon: 'ph-scales', label: 'Utilidad operativa', value: s.netProfit, share: `${Number(s.marginPercent || 0).toFixed(1)}%`, note: 'Lo que deja la operación' },
-    { op: '−', tone: 'external', icon: 'ph-bank', label: 'Gastos externos', value: s.external, share: pct(s.external), note: externalNote },
+    { op: '−', tone: 'external', icon: 'ph-bank', label: 'Gastos externos', value: s.externalExpenses, share: pct(s.externalExpenses), note: 'Bancos y capturados aquí' },
+    { op: '−', tone: 'commission', icon: 'ph-percent', label: 'Comisiones', value: s.externalCommissions, share: pct(s.externalCommissions), note: 'Plataformas y terminales' },
     { op: '=', tone: finalLoss ? 'loss' : 'profit', icon: finalLoss ? 'ph-trend-down' : 'ph-trend-up', label: finalLoss ? 'Pérdida final' : 'Utilidad final', value: s.finalProfit, share: `${Number(s.finalMarginPercent || 0).toFixed(1)}%`, note: 'Margen final sobre ventas' },
   ];
   const stepHtml = steps.map((step) => `
@@ -3250,8 +3249,8 @@ function renderSbrSummary() {
           <span class="sales-pnl-kicker"><i class="ph-bold ph-storefront"></i> Utilidad por sucursal · ${esc(label)}</span>
           <h3>${finalLoss ? 'El periodo cierra en pérdida' : 'El periodo cierra con utilidad'}</h3>
         </div>
-        <div class="sales-pnl-formula" title="Los gastos externos son pagos fuera de la caja: los de Bancos y los que se capturan aquí.">
-          <b>Utilidad operativa</b> − <b>Gastos externos</b> = <b>Utilidad final</b>
+        <div class="sales-pnl-formula" title="Los gastos externos son pagos fuera de la caja: los de Bancos y los que se capturan aquí. Las comisiones salen de conciliar lo vendido contra lo depositado.">
+          <b>Utilidad operativa</b> − <b>Gastos externos</b> − <b>Comisiones</b> = <b>Utilidad final</b>
         </div>
       </div>
       <div class="sales-pnl-flow is-wide">${stepHtml}</div>
@@ -3274,11 +3273,10 @@ function renderSbrTable() {
   };
   const fixedCell = (row) => `${fmtMoney(row.fixedCosts)}${Number(row.payroll) > 0 && Number(row.rent) > 0 ? `<small>Nómina ${fmtMoney(row.payroll)} · Renta ${fmtMoney(row.rent)}</small>` : (Number(row.fixedCosts) > 0 ? `<small>${Number(row.payroll) > 0 ? 'Nómina' : 'Renta'}</small>` : '')}`;
   const externalCell = (row) => {
-    const parts = [];
-    if (Number(row.externalCommissions) > 0) parts.push(`Comisiones ${fmtMoney(row.externalCommissions)}`);
-    if (Number(row.externalCount) > 0) parts.push(`${row.externalCount} movimiento${Number(row.externalCount) === 1 ? '' : 's'}`);
-    return `<b class="${Number(row.external) > 0 ? 'sales-value-loss' : ''}">${fmtMoney(row.external)}</b>${parts.length ? `<small>${parts.join(' · ')}</small>` : ''}`;
+    const count = (Number(row.externalCount) || 0) - (Number(row.commissionCount) || 0);
+    return `<b class="${Number(row.externalExpenses) > 0 ? 'sales-value-loss' : ''}">${fmtMoney(row.externalExpenses)}</b>${count > 0 ? `<small>${count} movimiento${count === 1 ? '' : 's'}</small>` : ''}`;
   };
+  const commissionCell = (row) => `<b class="${Number(row.externalCommissions) > 0 ? 'sales-value-loss' : ''}">${fmtMoney(row.externalCommissions)}</b>${Number(row.externalCommissions) > 0 && Number(row.sales) > 0 ? `<small>${((Number(row.externalCommissions) / Number(row.sales)) * 100).toFixed(1)}% del vendido</small>` : ''}`;
   const cogsOn = sbrSubtractsCogs();
   const cogsCell = (value) => (cogsOn ? fmtMoney(value) : `<span class="sbr-amount-off">${fmtMoney(value)}</span><small>No resta</small>`);
   const totalSales = Number(data.summary?.sales) || 0;
@@ -3299,6 +3297,7 @@ function renderSbrTable() {
       <td>${fixedCell(row)}</td>
       <td>${profitPill(row.netProfit, row.marginPercent, 'del vendido')}</td>
       <td>${externalCell(row)}</td>
+      <td>${commissionCell(row)}</td>
       <td>${profitPill(row.finalProfit, row.finalMarginPercent, 'final')}</td></tr>`;
   }).join('');
   const s = data.summary || {};
@@ -3315,8 +3314,9 @@ function renderSbrTable() {
       <td>${fixedCell(s)}</td>
       <td>${profitPill(s.netProfit, s.marginPercent, 'del vendido')}</td>
       <td>${externalCell({ ...s, externalCount: 0 })}</td>
+      <td>${commissionCell(s)}</td>
       <td>${profitPill(s.finalProfit, s.finalMarginPercent, 'final')}</td></tr></tfoot>` : '';
-  host.innerHTML = `<table class="sales-branch-table sbr-branch-table"><thead><tr><th>Sucursal</th><th>Ventas</th><th>Efectivo</th><th>Tarjeta</th><th>Transferencia</th><th>Plataforma</th><th>Costo vendido</th><th>Gastos</th><th>Nómina y renta</th><th>Utilidad operativa</th><th>Gastos externos</th><th>Utilidad final</th></tr></thead><tbody>${body}</tbody>${footer}</table>`;
+  host.innerHTML = `<table class="sales-branch-table sbr-branch-table"><thead><tr><th>Sucursal</th><th>Ventas</th><th>Efectivo</th><th>Tarjeta</th><th>Transferencia</th><th>Plataforma</th><th>Costo vendido</th><th>Gastos</th><th>Nómina y renta</th><th>Utilidad operativa</th><th>Gastos externos</th><th>Comisiones plat. y terminal</th><th>Utilidad final</th></tr></thead><tbody>${body}</tbody>${footer}</table>`;
 }
 
 function sbrBancosStatusText(bancos = {}) {
@@ -3331,6 +3331,9 @@ function sbrExcludedNote(row) {
   if (row.excludedReason === 'account') {
     return `<small class="sbr-excluded-note"><i class="ph-bold ph-prohibit"></i> No cuenta: la cuenta ${esc(row.accountName || 'sin cuenta')} está apagada</small>`;
   }
+  if (row.excludedReason === 'bancos') {
+    return '<small class="sbr-excluded-note"><i class="ph-bold ph-prohibit"></i> No cuenta: Bancos ya concilió ese periodo</small>';
+  }
   const who = [row.excludedBy, row.excludedAt].filter(Boolean).map(esc).join(' · ');
   return `<small class="sbr-excluded-note"><i class="ph-bold ph-prohibit"></i> Quitado de ChatbotPro${who ? ` · ${who}` : ''}</small>`;
 }
@@ -3338,6 +3341,9 @@ function sbrExcludedNote(row) {
 function sbrExternalActions(row, canManage) {
   if (row.editable) {
     return `<button type="button" class="btn btn-ghost btn-sm" data-sbr-edit="${row.id}" aria-label="Editar gasto"><i class="ph-bold ph-pencil-simple"></i></button><button type="button" class="btn btn-ghost btn-sm" data-sbr-delete="${row.id}" aria-label="Eliminar gasto"><i class="ph-bold ph-trash"></i></button>`;
+  }
+  if (row.deletable) {
+    return canManage ? `<button type="button" class="btn btn-ghost btn-sm sbr-ext-text-btn" data-sbr-delete="${row.id}" title="Quitar esta conciliación"><i class="ph-bold ph-arrow-u-up-left"></i> Anular</button>` : '';
   }
   if (!canManage || !row.ref) return '<i class="ph-bold ph-lock-simple" title="Viene de Bancos: sólo el dueño decide si cuenta aquí"></i>';
   if (row.excludedReason === 'account') {
@@ -3355,10 +3361,12 @@ function sbrExternalDisplayRows(rows) {
   const groups = new Map();
   for (const row of rows) {
     if (!row.splitGroup) { out.push({ ...row, parts: null }); continue; }
-    let item = groups.get(row.splitGroup);
+    // Las partes que cuentan y las que no (conciliación ya registrada en Bancos) se muestran aparte.
+    const key = `${row.splitGroup}|${row.counted !== false}`;
+    let item = groups.get(key);
     if (!item) {
       item = { ...row, amount: 0, parts: [] };
-      groups.set(row.splitGroup, item);
+      groups.set(key, item);
       out.push(item);
     }
     item.parts.push({ name: row.branchName, amount: Number(row.amount) || 0 });
@@ -3390,9 +3398,9 @@ function renderSbrExternal() {
   SBR.displayRows = all;
   const s = SBR.data.summary || {};
   const canManage = Boolean(external.canManage);
-  const summaryParts = [`${counted.length} gasto${counted.length === 1 ? '' : 's'} externo${counted.length === 1 ? '' : 's'}`, `Total ${fmtMoney(s.external)}`];
-  if (Number(s.externalCommissions) > 0) summaryParts.push(`de ellos comisiones ${fmtMoney(s.externalCommissions)}`);
-  if (left.length) summaryParts.push(`${left.length} de Bancos no cuenta${left.length === 1 ? '' : 'n'} (${fmtMoney(external.excluded?.amount ?? 0)})`);
+  const summaryParts = [`${counted.length} movimiento${counted.length === 1 ? '' : 's'}`, `Gastos externos ${fmtMoney(s.externalExpenses)}`];
+  if (Number(s.externalCommissions) > 0) summaryParts.push(`Comisiones ${fmtMoney(s.externalCommissions)}`);
+  if (left.length) summaryParts.push(`${left.length} no cuenta${left.length === 1 ? '' : 'n'} (${fmtMoney(external.excluded?.amount ?? 0)})`);
   if (external.truncated) summaryParts.push('se muestran los 3,000 más recientes');
   $('#sbrExternalSummary').textContent = summaryParts.join(' · ');
   const offAccounts = external.accounts?.excluded || [];
@@ -3401,6 +3409,7 @@ function renderSbrExternal() {
 
   const hasBancos = Boolean(external.bancos?.connected) || all.some((row) => row.source === 'bancos') || offAccounts.length > 0;
   $('#sbrBancosAccountsBtn').hidden = !(canManage && hasBancos);
+  $('#sbrCommissionBtn').hidden = !canManage;
   const undecided = canManage ? (external.accounts?.undecided || []) : [];
   const notice = $('#sbrBancosNotice');
   notice.hidden = !undecided.length;
@@ -3409,7 +3418,7 @@ function renderSbrExternal() {
     : '';
   $('#sbrExcludedToggle').hidden = !left.length;
   $('#sbrShowExcluded').checked = SBR.showExcluded;
-  $('#sbrExcludedToggleText').textContent = `Ver también los ${left.length} gasto${left.length === 1 ? '' : 's'} de Bancos que no cuenta${left.length === 1 ? '' : 'n'} (${fmtMoney(external.excluded?.amount ?? 0)})`;
+  $('#sbrExcludedToggleText').textContent = `Ver también ${left.length === 1 ? 'el gasto que no cuenta' : `los ${left.length} gastos que no cuentan`} (${fmtMoney(external.excluded?.amount ?? 0)})`;
 
   const pages = Math.max(1, Math.ceil(rows.length / SBR.pageSize));
   SBR.page = Math.min(Math.max(1, SBR.page), pages);
@@ -3875,7 +3884,7 @@ async function sbrToggleBancosExpense(button, ref, exclude) {
   if (exclude) {
     const confirmed = await askConfirm(
       'Quitar de ChatbotPro',
-      `"${row.concept}" por ${fmtMoney(row.amount)} dejará de restarse en Ventas por sucursal. En Bancos no se borra ni cambia nada, y aunque Bancos lo vuelva a mandar seguirá fuera. Puedes regresarlo con «Ver también los gastos de Bancos que no cuentan».`,
+      `"${row.concept}" por ${fmtMoney(row.amount)} dejará de restarse en Ventas por sucursal. En Bancos no se borra ni cambia nada, y aunque Bancos lo vuelva a mandar seguirá fuera. Puedes regresarlo con «Ver también los gastos que no cuentan».`,
       { yesLabel: '<i class="ph-bold ph-trash"></i> Sí, quitar' },
     );
     if (!confirmed) return;
@@ -3909,15 +3918,16 @@ $('#sbrExternalTable')?.addEventListener('click', async (event) => {
   if (editButton) { openExternalExpenseModal(id); return; }
   const split = row.splitCount > 1;
   const amount = split ? (row.splitTotal ?? row.amount) : row.amount;
+  const reconciliation = row.origin === 'reconciliation';
   const confirmed = await askConfirm(
-    'Eliminar gasto externo',
-    `¿Eliminar "${row.concept}" por ${fmtMoney(amount)}?${split ? ` Está repartido en ${row.splitCount} sucursales: se quita de todas.` : ''} Dejará de restarse de la utilidad.`,
+    reconciliation ? 'Anular conciliación' : 'Eliminar gasto externo',
+    `¿${reconciliation ? 'Anular' : 'Eliminar'} "${row.concept}" por ${fmtMoney(amount)}?${split ? ` Está repartido en ${row.splitCount} sucursales: se quita de todas.` : ''} Dejará de restarse de la utilidad.`,
   );
   if (!confirmed) return;
   try {
     const done = await runPosActionOnce(`external-expense-delete-${id}`, [deleteButton], () => api(`/api/sales/external-expenses/${id}`, { method: 'DELETE' }));
     if (done === undefined) return;
-    toast('Gasto externo eliminado');
+    toast(reconciliation ? 'Conciliación anulada' : 'Gasto externo eliminado');
     loadSalesBranches();
   } catch (error) {
     toast(error.message || 'No se pudo eliminar el gasto externo', true);
@@ -3932,6 +3942,7 @@ $('#sbrBranch')?.addEventListener('change', (event) => { SBR.branch = String(eve
 $('#sbrRefreshBtn')?.addEventListener('click', () => loadSalesBranches());
 $('#sbrCogsSwitch')?.addEventListener('change', (event) => saveSbrCogsSwitch(event.currentTarget));
 $('#sbrAddExternalBtn')?.addEventListener('click', () => openExternalExpenseModal());
+$('#sbrCommissionBtn')?.addEventListener('click', () => window.openCommissionModal?.({ onSaved: () => loadSalesBranches() }));
 $('#sbrBancosAccountsBtn')?.addEventListener('click', () => openBancosAccountsModal());
 $('#sbrBancosNotice')?.addEventListener('click', (event) => { if (event.target.closest('[data-sbr-accounts]')) openBancosAccountsModal(); });
 $('#sbrShowExcluded')?.addEventListener('change', (event) => { SBR.showExcluded = event.target.checked; SBR.page = 1; renderSbrExternal(); });

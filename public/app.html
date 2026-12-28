@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/fill/style.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/duotone/style.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="/static/css/styles.css?v=20261223-webstore1-posalert1-handover1-gastosbusca1-totalenvio1-webpago1-clientes1-programado1-cfdisuc1-sbrcosto1" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261223-webstore1-posalert1-handover1-gastosbusca1-totalenvio1-webpago1-clientes1-programado1-cfdisuc1-sbrcosto1-comisiones1" />
   <link rel="stylesheet" href="/static/css/sar.css?v=20260929-tabs-1" />
   <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261226-punchrules" />
   <link rel="stylesheet" href="/static/css/cash-semaphore.css?v=20261223-turno1" />
@@ -642,7 +642,7 @@
 
           <div class="card sbr-table-card">
             <div class="sales-panel-heading">
-              <div><h3><i class="ph-bold ph-storefront"></i> <span id="sbrTableTitle">Ventas por sucursal</span></h3><p id="sbrTableFormula">Utilidad operativa = ventas − costo − gastos de caja y del módulo Gastos − nómina y renta. Utilidad final = utilidad operativa − gastos externos.</p></div>
+              <div><h3><i class="ph-bold ph-storefront"></i> <span id="sbrTableTitle">Ventas por sucursal</span></h3><p id="sbrTableFormula">Utilidad operativa = ventas − costo − gastos de caja y del módulo Gastos − nómina y renta. Utilidad final = utilidad operativa − gastos externos − comisiones de plataformas y terminales.</p></div>
             </div>
             <div class="table-wrap" id="sbrTable"></div>
           </div>
@@ -656,11 +656,12 @@
               </div>
               <div class="sbr-external-head-actions">
                 <button class="btn btn-ghost" type="button" id="sbrBancosAccountsBtn" hidden><i class="ph-bold ph-sliders-horizontal"></i> Cuentas de Bancos</button>
+                <button class="btn btn-ghost" type="button" id="sbrCommissionBtn" hidden><i class="ph-bold ph-percent"></i> Conciliar plataformas y terminales</button>
                 <button class="btn btn-primary" type="button" id="sbrAddExternalBtn"><i class="ph-bold ph-plus-circle"></i> Agregar gasto externo</button>
               </div>
             </div>
             <div class="sbr-bancos-notice" id="sbrBancosNotice" role="status" hidden></div>
-            <label class="sbr-excluded-toggle" id="sbrExcludedToggle" hidden><input type="checkbox" id="sbrShowExcluded" /> <span id="sbrExcludedToggleText">Ver también los gastos de Bancos que no cuentan</span></label>
+            <label class="sbr-excluded-toggle" id="sbrExcludedToggle" hidden><input type="checkbox" id="sbrShowExcluded" /> <span id="sbrExcludedToggleText">Ver también los gastos que no cuentan</span></label>
             <div class="table-wrap" id="sbrExternalTable"></div>
             <div class="costing-expense-pagination"><label for="sbrExtPageSize">Mostrar <select id="sbrExtPageSize"><option value="10">10</option><option value="25">25</option><option value="50">50</option></select> gastos</label><span id="sbrExtPageInfo" aria-live="polite"></span><div><button type="button" class="btn btn-ghost" id="sbrExtPrev">Anterior</button><button type="button" class="btn btn-ghost" id="sbrExtNext">Siguiente</button></div></div>
           </div>
@@ -722,6 +723,15 @@
           </div>
         </div>
 
+        <div class="card sbr-cogs-box sbp-commission-box cashier-hidden" id="sbpCommissionBox" hidden>
+          <label class="switch"><input type="checkbox" id="sbpCommissionSwitch" aria-labelledby="sbpCommissionTitle" aria-describedby="sbpCommissionHint" /><span class="track"></span></label>
+          <div>
+            <b id="sbpCommissionTitle">Sumar comisiones de plataformas y terminales al costo</b>
+            <p id="sbpCommissionHint" aria-live="polite"></p>
+          </div>
+          <button type="button" class="btn btn-ghost" id="sbpCommissionBtn" hidden><i class="ph-bold ph-percent"></i> Conciliar</button>
+        </div>
+
         <div class="sbp-stats" id="sbpStats"></div>
 
         <div class="card sbp-branches-wrap" id="sbpBranchesWrap" hidden>
@@ -745,6 +755,7 @@
                   <th class="num sbp-sortable" data-sbp-sort="avgPrice">Precio prom.</th>
                   <th class="num sbp-sortable sort-desc" data-sbp-sort="sales">Venta total</th>
                   <th class="num sbp-sortable" data-sbp-sort="cogs">Costo</th>
+                  <th class="num sbp-sortable" data-sbp-sort="commission" id="sbpCommissionTh" hidden>Comisión plat. / terminal</th>
                   <th class="num sbp-sortable" data-sbp-sort="grossProfit">Utilidad</th>
                   <th class="num sbp-sortable" data-sbp-sort="marginPercent">Margen / %</th>
                 </tr>
@@ -4197,13 +4208,48 @@
         <span class="xe-head-icon" aria-hidden="true"><i class="ph-duotone ph-sliders-horizontal"></i></span>
         <div>
           <h3 id="bancosAccountsTitle">¿Qué cuentas de Bancos cuentan aquí?</h3>
-          <p class="hint">Aquí salen todas las cuentas de Bancos. Los gastos que Bancos manda se restan de la utilidad sólo si salen de una cuenta encendida. Apaga la cuenta de las cajas (p. ej. EFECTIVO PRINCIPAL): lo que sale de ahí ya viene en los cortes. En Bancos no cambia nada.</p>
+          <p class="hint">Aquí salen todas las cuentas de Bancos. Los gastos que Bancos manda se restan de la utilidad sólo si salen de una cuenta encendida. Apaga la cuenta de las cajas (p. ej. EFECTIVO PRINCIPAL): lo que sale de ahí ya viene en los cortes. Las comisiones conciliadas siempre restan. En Bancos no cambia nada.</p>
         </div>
       </div>
       <div class="bancos-accounts-list" id="bancosAccountsList"></div>
       <div class="modal-actions">
         <button class="btn btn-ghost" type="button" id="bancosAccountsCancel">Cancelar</button>
         <button class="btn btn-primary" type="button" id="bancosAccountsSave"><i class="ph-bold ph-floppy-disk"></i> Guardar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: conciliar plataformas y terminales (se abre desde Ventas por sucursal y Ventas por producto) -->
+  <div class="modal-bg" id="commissionModal">
+    <div class="modal commission-modal" role="dialog" aria-modal="true" aria-labelledby="commTitle">
+      <div class="xe-head">
+        <span class="xe-head-icon" aria-hidden="true"><i class="ph-duotone ph-percent"></i></span>
+        <div>
+          <h3 id="commTitle">Conciliar plataformas y terminales</h3>
+          <p class="hint">Lo que vendiste por ese medio menos lo que te depositaron es la comisión: se resta como gasto de cada sucursal. Si ya lo concilias en Bancos, no lo repitas aquí.</p>
+        </div>
+      </div>
+      <div class="segmented comm-segmented" id="commKind" aria-label="Qué vas a conciliar">
+        <button type="button" class="on" data-comm-kind="platform"><i class="ph-bold ph-moped"></i> Plataformas</button>
+        <button type="button" data-comm-kind="terminal"><i class="ph-bold ph-credit-card"></i> Terminales</button>
+      </div>
+      <div class="field" id="commFlowField"><label for="commFlow">Plataforma</label><select id="commFlow"><option value="">Todas juntas</option><option value="platform:uber">Uber Eats</option><option value="platform:didi">Didi Food</option><option value="platform:rappi">Rappi</option><option value="platform:other">Plataforma general</option></select></div>
+      <div class="row-2">
+        <div class="field"><label for="commFrom">Ventas desde</label><input type="date" id="commFrom" /></div>
+        <div class="field"><label for="commTo">Hasta</label><input type="date" id="commTo" /></div>
+      </div>
+      <div class="comm-warning" id="commWarning" role="status" hidden></div>
+      <div class="comm-branches" id="commBranches" aria-label="Sucursales incluidas en el depósito"></div>
+      <div class="segmented comm-segmented" id="commMode" aria-label="Cómo calcular la comisión">
+        <button type="button" class="on" data-comm-mode="deposit">Por depósito real</button>
+        <button type="button" data-comm-mode="percent">Por porcentaje</button>
+      </div>
+      <div class="field"><label for="commValue" id="commValueLabel">¿Cuánto te depositaron?</label><input type="number" id="commValue" min="0" step="0.01" inputmode="decimal" /></div>
+      <div class="comm-result" id="commResult" aria-live="polite"></div>
+      <div class="field"><label for="commNote">Nota (opcional)</label><input type="text" id="commNote" maxlength="160" /></div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" type="button" id="commCancel">Cancelar</button>
+        <button class="btn btn-primary" type="button" id="commSave" disabled><i class="ph-bold ph-floppy-disk"></i> Registrar comisión</button>
       </div>
     </div>
   </div>
@@ -6519,14 +6565,15 @@
   <script src="/static/vendor/qz-tray.js?v=2.3.0"></script>
   <script src="/static/js/whatsapp.js?v=20261009-whatsapp-inbox-app-cfdisuc1-sbrcosto1"></script>
   <script src="/static/js/whatsapp-bot.js?v=20261101-activity-inbox-1"></script>
-  <script src="/static/js/app.js?v=20261223-webstore1-dist1-posalert1-websrc1-handover1-gastosbusca1-gastosui1-gastoscandado1-ticketpago1-totalenvio1-webpago1-clientes1-vendedor2-programado1-beneficios1"></script>
+  <script src="/static/js/app.js?v=20261223-webstore1-dist1-posalert1-websrc1-handover1-gastosbusca1-gastosui1-gastoscandado1-ticketpago1-totalenvio1-webpago1-clientes1-vendedor2-programado1-beneficios1-comisiones1"></script>
   <script src="/static/js/web-store-orders.js?v=20261223-1"></script>
   <script src="/static/js/web-store-poster.js?v=20261226-1"></script>
   <script src="/static/js/web-store.js?v=20261227-saludo"></script>
   <script src="/static/js/delivery-distance.js?v=20261224-tabuladores1"></script>
   <script src="/static/js/insumos.js?v=20261221-dinein"></script>
   <script src="/static/js/recipe-bulk.js?v=20261216-rb-resale2"></script>
-  <script src="/static/js/sales-products.js?v=20261218-livecost"></script>
+  <script src="/static/js/sales-products.js?v=20261228-comisiones1"></script>
+  <script src="/static/js/commissions.js?v=20261228-comisiones1"></script>
   <script src="/static/js/category-report.js?v=20261223-categorias1"></script>
   <script src="/static/js/cost-history.js?v=20261223-categorias1"></script>
   <script src="/static/js/platforms.js?v=20261220-platforms-detail"></script>

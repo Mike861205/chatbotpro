@@ -6,7 +6,7 @@
    Una sola tabla con dos orígenes:
    - 'manual': se capturan en Ventas → Ventas por sucursal.
    - 'bancos': Bancos (FinControl) envía los gastos que se capturaron A MANO en Bancos y las
-     comisiones de "Conciliar depósitos". Lo que Bancos recibió de ChatbotPro (cortes y gastos)
+     comisiones de "Conciliar depósitos" (con su periodo, tipo y plataforma, ver utils/commissions). Lo que Bancos recibió de ChatbotPro (cortes y gastos)
      NO viene: ya está aquí y se contaría dos veces. Las categorías que en Bancos se marcan como
      "costo" SÍ vienen (casi todas lo están: Gastos generales, Publicidad, Telmex, Sigma…); qué cuenta
      lo decide el dueño por cuenta o gasto por gasto, abajo.
@@ -14,8 +14,9 @@
      así lo que se edita o borra en Bancos se refleja en el siguiente envío. Junto con ella manda el
      catálogo de TODAS sus cuentas (aunque no tengan gastos) para poder decidir cuáles cuentan.
 
-   Sólo restan en la subpestaña "Ventas por sucursal" (Utilidad operativa − Gastos externos =
-   Utilidad final); el estado de resultados principal de Ventas no los incluye.
+   Sólo restan en la subpestaña "Ventas por sucursal" (Utilidad operativa − Gastos externos −
+   Comisiones = Utilidad final); el estado de resultados principal de Ventas no los incluye. Las
+   comisiones de plataformas y terminales (kind='commission') también se pueden conciliar aquí.
 
    Qué cuenta de lo que manda Bancos lo decide el dueño AQUÍ, sin tocar Bancos:
    - por cuenta de Bancos (settings `bancos_external_accounts_json`): p. ej. EFECTIVO PRINCIPAL es la
@@ -26,6 +27,7 @@
 
 const crypto = require('crypto');
 const { money } = require('./costing');
+const { normalizeReconInfo } = require('./commissions');
 
 const ensuredSchemas = new Set();
 const MAX_BANCOS_ROWS = 3000;
@@ -78,6 +80,16 @@ async function ensureExternalExpensesSchema(t) {
     ALTER TABLE {s}.external_expenses ADD COLUMN IF NOT EXISTS split_mode TEXT NOT NULL DEFAULT '';
     ALTER TABLE {s}.external_expenses ADD COLUMN IF NOT EXISTS split_total NUMERIC(14,2);
     CREATE INDEX IF NOT EXISTS idx_external_expenses_split ON {s}.external_expenses(split_group) WHERE split_group IS NOT NULL;
+    -- Conciliación de la que nace una comisión: periodo, tipo y plataforma. recon_gross y
+    -- recon_deposit sólo se llenan en las conciliadas aquí.
+    ALTER TABLE {s}.external_expenses ADD COLUMN IF NOT EXISTS recon_group TEXT;
+    ALTER TABLE {s}.external_expenses ADD COLUMN IF NOT EXISTS recon_kind TEXT;
+    ALTER TABLE {s}.external_expenses ADD COLUMN IF NOT EXISTS recon_flow TEXT;
+    ALTER TABLE {s}.external_expenses ADD COLUMN IF NOT EXISTS period_from DATE;
+    ALTER TABLE {s}.external_expenses ADD COLUMN IF NOT EXISTS period_to DATE;
+    ALTER TABLE {s}.external_expenses ADD COLUMN IF NOT EXISTS recon_gross NUMERIC(14,2);
+    ALTER TABLE {s}.external_expenses ADD COLUMN IF NOT EXISTS recon_deposit NUMERIC(14,2);
+    CREATE INDEX IF NOT EXISTS idx_external_expenses_period ON {s}.external_expenses(period_to) WHERE period_from IS NOT NULL;
     -- Gastos de Bancos que el dueño quitó de ChatbotPro. Va aparte porque cada foto de Bancos
     -- borra y vuelve a crear sus renglones; la referencia de Bancos es lo que no cambia.
     CREATE TABLE IF NOT EXISTS {s}.external_expense_exclusions (
@@ -128,6 +140,8 @@ function normalizeBancosSnapshot(body, branchIds) {
     const branchId = Number.isSafeInteger(branchKey) && branchKey > 0 && branchIds.has(branchKey) ? branchKey : null;
     const category = cleanText(raw?.category, 80);
     const kind = KINDS.has(raw?.kind) ? raw.kind : 'expense';
+    // Sólo una comisión trae conciliación; un Bancos sin actualizar no la manda y queda vacía.
+    const recon = kind === 'commission' ? normalizeReconInfo(raw?.recon) : null;
     byRef.set(ref, {
       ref,
       date,
@@ -140,6 +154,11 @@ function normalizeBancosSnapshot(body, branchIds) {
       origin: ORIGINS.has(raw?.origin) ? raw.origin : 'movement',
       amount,
       notes: cleanText(raw?.notes, 240),
+      reconGroup: recon?.group ?? null,
+      reconKind: recon?.kind ?? null,
+      reconFlow: recon?.flow ?? null,
+      periodFrom: recon?.from ?? null,
+      periodTo: recon?.to ?? null,
     });
   }
   const rows = [...byRef.values()].sort((a, b) => (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0));
@@ -187,15 +206,17 @@ async function replaceBancosExpenses(tx, rows) {
     await tx.run(
       `INSERT INTO {s}.external_expenses
          (source, source_ref, kind, origin, branch_id, branch_name, expense_date, concept, category_name,
-          payment_method, account_name, amount, notes, created_by)
+          payment_method, account_name, amount, notes, created_by, recon_group, recon_kind, recon_flow, period_from, period_to)
        SELECT 'bancos', ref, kind, origin, branch_id, branch_name, expense_date, concept, category,
-              '', account, amount, notes, 'Bancos'
+              '', account, amount, notes, 'Bancos', recon_group, recon_kind, recon_flow, period_from, period_to
        FROM unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::text[], $6::date[], $7::text[], $8::text[],
-                   $9::text[], $10::numeric[], $11::text[])
-         AS x(ref, kind, origin, branch_id, branch_name, expense_date, concept, category, account, amount, notes)`,
+                   $9::text[], $10::numeric[], $11::text[], $12::text[], $13::text[], $14::text[], $15::date[], $16::date[])
+         AS x(ref, kind, origin, branch_id, branch_name, expense_date, concept, category, account, amount, notes,
+              recon_group, recon_kind, recon_flow, period_from, period_to)`,
       [
         column('ref'), column('kind'), column('origin'), column('branchId'), column('branchName'), column('date'),
         column('concept'), column('category'), column('account'), column('amount'), column('notes'),
+        column('reconGroup'), column('reconKind'), column('reconFlow'), column('periodFrom'), column('periodTo'),
       ]
     );
   }

@@ -59,10 +59,68 @@
   function sbpFilteredTotals(rows) {
     const totalSales = rows.reduce((s, r) => s + Number(r.sales || 0), 0);
     const totalCogs = rows.reduce((s, r) => s + Number(r.cogs || 0), 0);
-    const totalProfit = totalSales - totalCogs;
+    const totalCommission = rows.reduce((s, r) => s + Number(r.commission || 0), 0);
+    const totalProfit = totalSales - totalCogs - totalCommission;
     const totalUnits = rows.reduce((s, r) => s + Number(r.quantity || 0), 0);
     const marginPercent = totalSales > 0 ? (totalProfit / totalSales) * 100 : 0;
-    return { totalSales, totalCogs, totalProfit, totalUnits, marginPercent };
+    return { totalSales, totalCogs, totalCommission, totalProfit, totalUnits, marginPercent };
+  }
+
+  // Comisiones de plataformas y terminales como costo (interruptor del dueño).
+  const sbpWithCommissions = () => Boolean(SBP_DATA?.commissions?.enabled);
+
+  function sbpCommissionNotes(row) {
+    const count = Number(row.commissionUnits || 0);
+    if (!count) return [];
+    const plain = Number(row.quantity || 0) - count;
+    const unit = Number(row.unitCost || 0);
+    const notes = [];
+    if (plain > 0.0001) notes.push(`${sbpFmtQty(plain)} a ${fmtMoney(unit)}`);
+    notes.push(`${sbpFmtQty(count)} a ${fmtMoney(unit + Number(row.unitCommission || 0))}${Number(row.commissionEstimated || 0) > 0 ? ' · estimado' : ''}`);
+    return notes;
+  }
+
+  function renderSbpCommissionBox() {
+    const box = $('#sbpCommissionBox');
+    const info = SBP_DATA?.commissions;
+    if (!box) return;
+    box.hidden = !info;
+    if (!info) return;
+    const toggle = $('#sbpCommissionSwitch');
+    toggle.checked = Boolean(info.enabled);
+    toggle.disabled = !info.canManage;
+    $('#sbpCommissionBtn').hidden = !info.canManage;
+    let hint;
+    if (!info.enabled) {
+      hint = 'Apagado: el costo es sólo el de la receta. Enciéndelo para sumar lo que te cobran por lo vendido en plataformas y con terminal.';
+    } else if (info.total > 0) {
+      const parts = [];
+      if (info.platform > 0) parts.push(`plataformas ${fmtMoney(info.platform)}`);
+      if (info.terminal > 0) parts.push(`terminales ${fmtMoney(info.terminal)}`);
+      hint = `Se sumaron ${fmtMoney(info.total)} (${parts.join(' · ')}) sólo a lo vendido por esos medios.`;
+      if (info.estimated > 0) hint += ` De eso, ${fmtMoney(info.estimated)} es estimado con la conciliación más cercana porque esos días aún no se concilian.`;
+    } else {
+      hint = info.reconciled
+        ? 'No hay comisión para las ventas de este periodo y filtro.'
+        : 'Todavía no hay conciliaciones cercanas a este periodo. Concilia aquí o en Bancos para que aparezcan.';
+    }
+    if (info.enabled && info.unallocated > 0) hint += ` ${fmtMoney(info.unallocated)} conciliados no tienen ventas a las cuales asignarse.`;
+    $('#sbpCommissionHint').textContent = hint;
+  }
+
+  async function saveSbpCommissionSwitch(input) {
+    const includeCommissions = input.checked;
+    input.disabled = true;
+    try {
+      await api('/api/sales/by-product/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ includeCommissions }) });
+      toast(includeCommissions ? 'Las comisiones se suman al costo' : 'El costo vuelve a ser sólo el de la receta');
+      await loadSalesByProduct();
+    } catch (error) {
+      input.checked = !includeCommissions;
+      toast(error.message || 'No se pudo guardar el cambio', true);
+    } finally {
+      input.disabled = !SBP_DATA?.commissions?.canManage;
+    }
   }
 
   function syncSbpPeriodButtons() {
@@ -107,6 +165,7 @@
     const totals = isSearchFiltered ? sbpFilteredTotals(rows) : {
       totalSales: Number(SBP_DATA.summary?.totalSales || 0),
       totalCogs: Number(SBP_DATA.summary?.totalCogs || 0),
+      totalCommission: Number(SBP_DATA.summary?.totalCommission || 0),
       totalProfit: Number(SBP_DATA.summary?.totalProfit || 0),
       totalUnits: Number(SBP_DATA.summary?.totalUnits || 0),
       marginPercent: Number(SBP_DATA.summary?.marginPercent || 0),
@@ -126,7 +185,7 @@
       </div>
       <div class="card sbp-stat">
         <div class="sbp-stat-ic ic-amber"><i class="ph-bold ph-coins"></i></div>
-        <div><small>Costo de venta (COGS)</small><strong>${fmtMoney(totals.totalCogs)}</strong><span>Margen bruto: ${totals.marginPercent.toFixed(1)}%</span></div>
+        <div><small>${sbpWithCommissions() ? 'Costo con comisiones' : 'Costo de venta (COGS)'}</small><strong>${fmtMoney(totals.totalCogs + totals.totalCommission)}</strong><span>${sbpWithCommissions() ? `Receta ${fmtMoney(totals.totalCogs)} + comisiones ${fmtMoney(totals.totalCommission)} · ` : ''}Margen bruto: ${totals.marginPercent.toFixed(1)}%</span></div>
       </div>
       <div class="card sbp-stat ${totals.totalProfit < 0 ? 'is-loss' : ''}">
         <div class="sbp-stat-ic ic-emerald"><i class="ph-bold ph-trend-up"></i></div>
@@ -172,8 +231,12 @@
     if (!tbody || !tfoot) return;
 
     const rows = sbpFilteredProducts();
+    renderSbpCommissionBox();
     renderSbpStats(rows);
     renderSbpBranchCards();
+    const withCommissions = sbpWithCommissions();
+    $('#sbpCommissionTh').hidden = !withCommissions;
+    if (!withCommissions && SBP_SORT_KEY === 'commission') SBP_SORT_KEY = 'sales';
 
     document.querySelectorAll('#sbpTable th.sbp-sortable').forEach((th) => {
       th.classList.remove('sort-asc', 'sort-desc');
@@ -188,7 +251,7 @@
     if ($('#sbpExcelBtn')) $('#sbpExcelBtn').disabled = !hasRows;
 
     if (!hasRows) {
-      tbody.innerHTML = `<tr><td colspan="10"><div class="empty-cell">No hay ventas de productos registradas para <b>${esc(sbpPeriodLabel())}</b> en <b>${esc(SBP_DATA?.scope?.branchName || 'esta selección')}</b>.</div></td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="${withCommissions ? 11 : 10}"><div class="empty-cell">No hay ventas de productos registradas para <b>${esc(sbpPeriodLabel())}</b> en <b>${esc(SBP_DATA?.scope?.branchName || 'esta selección')}</b>.</div></td></tr>`;
       tfoot.innerHTML = '';
       return;
     }
@@ -216,6 +279,12 @@
             ${Number(row.unitCost || 0) > 0 ? `<small>${sbpFmtQty(row.quantity)} × ${fmtMoney(row.unitCost)}</small>` : ''}
           </div>
         </td>
+        ${withCommissions ? `<td class="num">
+          <div class="sbp-share-cell" title="Unidades sin comisión a costo de receta y unidades cobradas por plataforma o terminal a costo de receta más su comisión promedio">
+            <span class="${Number(row.commission) > 0 ? 'sbp-commission' : ''}">${fmtMoney(row.commission)}</span>
+            ${sbpCommissionNotes(row).map((note) => `<small>${note}</small>`).join('')}
+          </div>
+        </td>` : ''}
         <td class="num"><strong class="costing-profit-value ${tone}">${fmtMoney(row.grossProfit)}</strong></td>
         <td class="num">
           <div class="sbp-share-cell">
@@ -235,6 +304,7 @@
       <td class="num">—</td>
       <td class="num"><b>${fmtMoney(totals.totalSales)}</b></td>
       <td class="num"><b>${fmtMoney(totals.totalCogs)}</b></td>
+      ${withCommissions ? `<td class="num"><b>${fmtMoney(totals.totalCommission)}</b></td>` : ''}
       <td class="num"><strong class="costing-profit-value ${totalTone}">${fmtMoney(totals.totalProfit)}</strong></td>
       <td class="num"><strong class="costing-margin-value ${totalTone}">${totals.marginPercent.toFixed(1)}%</strong></td>
     </tr>`;
@@ -290,6 +360,9 @@
     const scopeName = SBP_DATA?.scope?.branchName || 'Todas las sucursales (General)';
     const periodText = sbpPeriodLabel(SBP_DATA?.period);
     const totals = sbpFilteredTotals(rows);
+    // Con comisiones encendidas cada tabla lleva su columna después del costo.
+    const withCommissions = sbpWithCommissions();
+    const extra = (value) => (withCommissions ? [value] : []);
 
     doc.setFontSize(16);
     doc.setTextColor(15, 23, 42);
@@ -306,13 +379,14 @@
     doc.autoTable({
       startY: 35,
       theme: 'grid',
-      head: [['Ventas totales', 'Unidades vendidas', 'Productos distintos', 'Tickets', 'Costo de venta', 'Utilidad bruta', 'Margen']],
+      head: [['Ventas totales', 'Unidades vendidas', 'Productos distintos', 'Tickets', 'Costo de venta', ...extra('Comisiones'), 'Utilidad bruta', 'Margen']],
       body: [[
         fmtMoney(totals.totalSales),
         sbpFmtQty(totals.totalUnits),
         String(rows.length),
         String(Number(SBP_DATA?.summary?.totalTickets || 0)),
         fmtMoney(totals.totalCogs),
+        ...extra(fmtMoney(totals.totalCommission)),
         fmtMoney(totals.totalProfit),
         `${totals.marginPercent.toFixed(1)}%`,
       ]],
@@ -331,6 +405,7 @@
       fmtMoney(row.avgPrice),
       fmtMoney(row.sales),
       fmtMoney(row.cogs),
+      ...extra(fmtMoney(row.commission)),
       fmtMoney(row.grossProfit),
       `${Number(row.marginPercent || 0).toFixed(1)}%`,
       `${Number(row.salesSharePercent || 0).toFixed(1)}%`,
@@ -344,6 +419,7 @@
       '—',
       fmtMoney(totals.totalSales),
       fmtMoney(totals.totalCogs),
+      ...extra(fmtMoney(totals.totalCommission)),
       fmtMoney(totals.totalProfit),
       `${totals.marginPercent.toFixed(1)}%`,
       '100%',
@@ -352,7 +428,7 @@
     doc.autoTable({
       startY: (doc.lastAutoTable?.finalY || 52) + 5,
       theme: 'striped',
-      head: [['#', 'Producto', 'Categoría', 'Unidades', 'Tickets', 'Precio prom.', 'Venta total', 'Costo', 'Utilidad', 'Margen', '% Part.']],
+      head: [['#', 'Producto', 'Categoría', 'Unidades', 'Tickets', 'Precio prom.', 'Venta total', 'Costo', ...extra('Comisión'), 'Utilidad', 'Margen', '% Part.']],
       body: tableBody,
       styles: { fontSize: 7.8, cellPadding: 2.1, overflow: 'linebreak' },
       headStyles: { fillColor: [79, 70, 229], textColor: 255, fontStyle: 'bold' },
@@ -363,9 +439,10 @@
         5: { halign: 'right' },
         6: { halign: 'right', fontStyle: 'bold' },
         7: { halign: 'right' },
-        8: { halign: 'right', fontStyle: 'bold' },
-        9: { halign: 'right' },
+        8: { halign: 'right', fontStyle: withCommissions ? 'normal' : 'bold' },
+        9: { halign: 'right', fontStyle: withCommissions ? 'bold' : 'normal' },
         10: { halign: 'right' },
+        11: { halign: 'right' },
       },
       didParseCell: (hookData) => {
         if (hookData.section === 'body' && hookData.row.index === tableBody.length - 1) {
@@ -386,7 +463,7 @@
       doc.autoTable({
         startY: nextY + 3,
         theme: 'striped',
-        head: [['Sucursal', 'Unidades', 'Productos', 'Tickets', 'Venta total', 'Costo', 'Utilidad', '% Part.']],
+        head: [['Sucursal', 'Unidades', 'Productos', 'Tickets', 'Venta total', 'Costo', ...extra('Comisiones'), 'Utilidad', '% Part.']],
         body: branchTotals.map((b) => [
           b.branchName,
           sbpFmtQty(b.quantity),
@@ -394,6 +471,7 @@
           String(b.tickets),
           fmtMoney(b.sales),
           fmtMoney(b.cogs),
+          ...extra(fmtMoney(b.commission)),
           fmtMoney(b.grossProfit),
           `${Number(b.salesSharePercent || 0).toFixed(1)}%`,
         ]),
@@ -422,6 +500,9 @@
     const periodText = sbpPeriodLabel(SBP_DATA?.period);
     const totals = sbpFilteredTotals(rows);
     const branchTotals = Array.isArray(SBP_DATA?.branchTotals) ? SBP_DATA.branchTotals : [];
+    const withCommissions = sbpWithCommissions();
+    const commissionTh = withCommissions ? '<th class="num">Comisión</th>' : '';
+    const commissionTd = (value) => (withCommissions ? `<td class="num">${fmtMoney(value)}</td>` : '');
 
     const w = window.open('', '_blank', 'width=980,height=740');
     if (!w) return toast('Permite ventanas emergentes para imprimir el reporte', true);
@@ -447,18 +528,18 @@
       <div class="kpis">
         <div class="kpi"><small>Ventas totales</small><b>${fmtMoney(totals.totalSales)}</b></div>
         <div class="kpi"><small>Unidades vendidas</small><b>${sbpFmtQty(totals.totalUnits)} (${rows.length} prod.)</b></div>
-        <div class="kpi"><small>Costo de venta</small><b>${fmtMoney(totals.totalCogs)}</b></div>
+        <div class="kpi"><small>${withCommissions ? 'Costo con comisiones' : 'Costo de venta'}</small><b>${fmtMoney(totals.totalCogs + totals.totalCommission)}</b></div>
         <div class="kpi"><small>Utilidad bruta</small><b>${fmtMoney(totals.totalProfit)} (${totals.marginPercent.toFixed(1)}%)</b></div>
       </div>
       <table>
-        <thead><tr><th class="num">#</th><th>Producto</th><th>Categoría</th><th class="num">Unidades</th><th class="num">Tickets</th><th class="num">Precio prom.</th><th class="num">Venta total</th><th class="num">Costo</th><th class="num">Utilidad</th><th class="num">Margen</th></tr></thead>
-        <tbody>${rows.map((r, i) => `<tr><td class="num">${i + 1}</td><td><b>${esc(r.name)}</b></td><td>${esc(r.categoryName)}</td><td class="num">${sbpFmtQty(r.quantity)}</td><td class="num">${r.tickets}</td><td class="num">${fmtMoney(r.avgPrice)}</td><td class="num"><b>${fmtMoney(r.sales)}</b></td><td class="num">${fmtMoney(r.cogs)}</td><td class="num"><b>${fmtMoney(r.grossProfit)}</b></td><td class="num">${Number(r.marginPercent || 0).toFixed(1)}%</td></tr>`).join('')}</tbody>
-        <tfoot><tr><td colspan="3">TOTALES</td><td class="num">${sbpFmtQty(totals.totalUnits)}</td><td class="num">${Number(SBP_DATA?.summary?.totalTickets || 0)}</td><td class="num">—</td><td class="num">${fmtMoney(totals.totalSales)}</td><td class="num">${fmtMoney(totals.totalCogs)}</td><td class="num">${fmtMoney(totals.totalProfit)}</td><td class="num">${totals.marginPercent.toFixed(1)}%</td></tr></tfoot>
+        <thead><tr><th class="num">#</th><th>Producto</th><th>Categoría</th><th class="num">Unidades</th><th class="num">Tickets</th><th class="num">Precio prom.</th><th class="num">Venta total</th><th class="num">Costo</th>${commissionTh}<th class="num">Utilidad</th><th class="num">Margen</th></tr></thead>
+        <tbody>${rows.map((r, i) => `<tr><td class="num">${i + 1}</td><td><b>${esc(r.name)}</b></td><td>${esc(r.categoryName)}</td><td class="num">${sbpFmtQty(r.quantity)}</td><td class="num">${r.tickets}</td><td class="num">${fmtMoney(r.avgPrice)}</td><td class="num"><b>${fmtMoney(r.sales)}</b></td><td class="num">${fmtMoney(r.cogs)}</td>${commissionTd(r.commission)}<td class="num"><b>${fmtMoney(r.grossProfit)}</b></td><td class="num">${Number(r.marginPercent || 0).toFixed(1)}%</td></tr>`).join('')}</tbody>
+        <tfoot><tr><td colspan="3">TOTALES</td><td class="num">${sbpFmtQty(totals.totalUnits)}</td><td class="num">${Number(SBP_DATA?.summary?.totalTickets || 0)}</td><td class="num">—</td><td class="num">${fmtMoney(totals.totalSales)}</td><td class="num">${fmtMoney(totals.totalCogs)}</td>${commissionTd(totals.totalCommission)}<td class="num">${fmtMoney(totals.totalProfit)}</td><td class="num">${totals.marginPercent.toFixed(1)}%</td></tr></tfoot>
       </table>
       ${SBP_BRANCH === 'all' && branchTotals.length > 1 ? `
         <h3>Resumen por sucursal</h3>
-        <table><thead><tr><th>Sucursal</th><th class="num">Unidades</th><th class="num">Tickets</th><th class="num">Venta total</th><th class="num">Costo</th><th class="num">Utilidad</th><th class="num">% Part.</th></tr></thead>
-        <tbody>${branchTotals.map((b) => `<tr><td><b>${esc(b.branchName)}</b></td><td class="num">${sbpFmtQty(b.quantity)}</td><td class="num">${b.tickets}</td><td class="num"><b>${fmtMoney(b.sales)}</b></td><td class="num">${fmtMoney(b.cogs)}</td><td class="num"><b>${fmtMoney(b.grossProfit)}</b></td><td class="num">${Number(b.salesSharePercent || 0).toFixed(1)}%</td></tr>`).join('')}</tbody></table>
+        <table><thead><tr><th>Sucursal</th><th class="num">Unidades</th><th class="num">Tickets</th><th class="num">Venta total</th><th class="num">Costo</th>${commissionTh}<th class="num">Utilidad</th><th class="num">% Part.</th></tr></thead>
+        <tbody>${branchTotals.map((b) => `<tr><td><b>${esc(b.branchName)}</b></td><td class="num">${sbpFmtQty(b.quantity)}</td><td class="num">${b.tickets}</td><td class="num"><b>${fmtMoney(b.sales)}</b></td><td class="num">${fmtMoney(b.cogs)}</td>${commissionTd(b.commission)}<td class="num"><b>${fmtMoney(b.grossProfit)}</b></td><td class="num">${Number(b.salesSharePercent || 0).toFixed(1)}%</td></tr>`).join('')}</tbody></table>
       ` : ''}
       <script>window.onload = () => { window.focus(); window.print(); };<\/script>
     </body></html>`);
@@ -484,6 +565,7 @@
       ['Productos distintos', rows.length],
       ['Tickets', Number(SBP_DATA?.summary?.totalTickets || 0)],
       ['Costo de venta', Number(totals.totalCogs.toFixed(2))],
+      ...(sbpWithCommissions() ? [['Comisiones de plataformas y terminales', Number(totals.totalCommission.toFixed(2))]] : []),
       ['Utilidad bruta', Number(totals.totalProfit.toFixed(2))],
       ['Margen %', Number(totals.marginPercent.toFixed(1))],
     ]);
@@ -496,6 +578,7 @@
       'Precio prom.': r.avgPrice,
       'Venta total': r.sales,
       Costo: r.cogs,
+      ...(sbpWithCommissions() ? { Comisión: r.commission, 'Unidades con comisión': r.commissionUnits } : {}),
       Utilidad: r.grossProfit,
       'Margen %': r.marginPercent,
       'Participación %': r.salesSharePercent,
@@ -512,6 +595,7 @@
         Tickets: b.tickets,
         'Venta total': b.sales,
         Costo: b.cogs,
+        ...(sbpWithCommissions() ? { Comisiones: b.commission } : {}),
         Utilidad: b.grossProfit,
         'Participación %': b.salesSharePercent,
       })));
@@ -547,6 +631,8 @@
     renderSbpTable();
   });
   $('#sbpRefreshBtn')?.addEventListener('click', () => loadSalesByProduct());
+  $('#sbpCommissionSwitch')?.addEventListener('change', (e) => saveSbpCommissionSwitch(e.currentTarget));
+  $('#sbpCommissionBtn')?.addEventListener('click', () => window.openCommissionModal?.({ onSaved: () => loadSalesByProduct() }));
   $('#sbpPdfBtn')?.addEventListener('click', exportSalesByProductPdf);
   $('#sbpPrintBtn')?.addEventListener('click', printSalesByProduct);
   $('#sbpExcelBtn')?.addEventListener('click', exportSalesByProductExcel);

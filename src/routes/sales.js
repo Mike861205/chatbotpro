@@ -14,6 +14,10 @@ const {
   cleanText: cleanExternalText, accountKey, accountLabel, isBancosRef, parseAccountRules, normalizeAccountRules, accountCounts,
   excludedAccountNames, parseAccountCatalog, accountTypeLabel,
 } = require('../utils/externalExpenses');
+const {
+  CATEGORY: COMMISSION_CATEGORY, exclusionReasonSql, loadChargedOrders, loadCommissionAllocator, itemShares, paymentAmounts,
+  flowLabel, parsePeriodSelection, grossByBranch, splitProportional, commissionFrom, findOverlaps,
+} = require('../utils/commissions');
 const crypto = require('crypto');
 const { DUPLICATE_WINDOW_SECONDS, cleanRequestId, lockSubmission, duplicateMessage } = require('../utils/submissionGuard');
 const { SETTINGS: BANCOS_KEY_SETTINGS } = require('../utils/bancosExport');
@@ -28,6 +32,9 @@ const {
 // «Ventas por sucursal»: ¿el costo de ventas resta? Encendido salvo que el dueño lo apague (p. ej. si
 // ya registra la compra de mercancía como gasto y no la quiere contar dos veces).
 const BRANCH_REPORT_COGS_SETTING = 'sales_branches_subtract_cogs';
+// «Ventas por producto»: ¿se suman las comisiones de plataformas y terminales al costo? Apagado salvo
+// que el dueño lo encienda.
+const PRODUCT_COMMISSIONS_SETTING = 'sales_products_include_commissions';
 
 const router = express.Router();
 router.use(requireAuth);
@@ -812,7 +819,12 @@ function externalRowView(row) {
     notes: row.notes || '',
     createdBy: row.created_by || '',
     createdAt: row.created_at_label || '',
-    editable: row.source === 'manual',
+    // Una conciliación hecha aquí no se edita: se anula (se borra completa) y se vuelve a registrar.
+    editable: row.source === 'manual' && row.origin !== 'reconciliation',
+    deletable: row.source === 'manual',
+    reconKind: row.recon_kind || '',
+    periodFrom: row.period_from || '',
+    periodTo: row.period_to || '',
     // De Bancos: su referencia (no cambia entre fotos) y si cuenta aquí. 'account' = su cuenta de
     // Bancos está apagada; 'row' = el dueño lo quitó de ChatbotPro.
     ref: row.source === 'bancos' ? (row.source_ref || '') : '',
@@ -926,14 +938,13 @@ router.get('/range', async (req, res, next) => {
              MAX(COALESCE(b.name, NULLIF(e.branch_name, ''), 'Sin sucursal')) AS name,
              COALESCE(SUM(e.amount) FILTER (WHERE e.kind = 'commission'), 0)::float AS commissions,
              COALESCE(SUM(e.amount) FILTER (WHERE e.kind <> 'commission'), 0)::float AS expenses,
-             COUNT(*)::int AS count
+             COUNT(*)::int AS count,
+             COUNT(*) FILTER (WHERE e.kind = 'commission')::int AS commission_count
       FROM {s}.external_expenses e
       LEFT JOIN {s}.branches b ON b.id = e.branch_id
       WHERE e.expense_date BETWEEN $1::date AND $2::date
         ${externalClause}
-        AND NOT (e.source = 'bancos' AND (
-          e.account_name = ANY(${excludedAccountsRef})
-          OR EXISTS (SELECT 1 FROM {s}.external_expense_exclusions x WHERE x.source = e.source AND x.source_ref = e.source_ref)))
+        AND ${exclusionReasonSql(excludedAccountsRef)} = ''
       GROUP BY NULLIF(e.branch_id, 0)`;
     const externalListSql = `
       SELECT e.id, e.source, e.source_ref, e.kind, e.origin, e.branch_id,
@@ -943,10 +954,8 @@ router.get('/range', async (req, res, next) => {
              to_char(e.created_at AT TIME ZONE '${TZ}', 'DD/MM/YYYY HH24:MI') AS created_at_label,
              e.split_group, e.split_mode, e.split_total::float AS split_total,
              CASE WHEN e.split_group IS NULL THEN 1 ELSE (SELECT COUNT(*)::int FROM {s}.external_expenses g WHERE g.split_group = e.split_group) END AS split_count,
-             CASE WHEN e.source <> 'bancos' THEN ''
-                  WHEN e.account_name = ANY(${excludedAccountsRef}) THEN 'account'
-                  WHEN x.source_ref IS NOT NULL THEN 'row'
-                  ELSE '' END AS excluded_reason,
+             e.recon_kind, to_char(e.period_from, 'YYYY-MM-DD') AS period_from, to_char(e.period_to, 'YYYY-MM-DD') AS period_to,
+             ${exclusionReasonSql(excludedAccountsRef)} AS excluded_reason,
              x.excluded_by,
              to_char(x.excluded_at AT TIME ZONE '${TZ}', 'DD/MM/YYYY HH24:MI') AS excluded_at_label
       FROM {s}.external_expenses e
@@ -976,6 +985,7 @@ router.get('/range', async (req, res, next) => {
     const blank = (key, name) => ({
       key, name, sales: 0, cogs: 0, cash: 0, card: 0, transfer: 0, platform: 0, other: 0, tickets: 0,
       expenses: 0, payroll: 0, rent: 0, purchases: 0, externalExpenses: 0, externalCommissions: 0, externalCount: 0,
+      commissionCount: 0,
     });
     const map = new Map();
     const entry = (key, name) => {
@@ -998,6 +1008,7 @@ router.get('/range', async (req, res, next) => {
       current.externalExpenses += Number(row.expenses || 0);
       current.externalCommissions += Number(row.commissions || 0);
       current.externalCount += Number(row.count || 0);
+      current.commissionCount += Number(row.commission_count || 0);
     }
 
     const finish = (row) => {
@@ -1026,7 +1037,7 @@ router.get('/range', async (req, res, next) => {
 
     const totals = blank('total', 'Total');
     for (const row of map.values()) {
-      for (const key of [...BRANCH_SUM_KEYS, 'expenses', 'payroll', 'rent', 'purchases', 'externalExpenses', 'externalCommissions', 'externalCount']) {
+      for (const key of [...BRANCH_SUM_KEYS, 'expenses', 'payroll', 'rent', 'purchases', 'externalExpenses', 'externalCommissions', 'externalCount', 'commissionCount']) {
         totals[key] += Number(row[key] || 0);
       }
     }
@@ -1140,10 +1151,11 @@ async function insertManualExternal(tx, input, names, { createdBy, requestId = n
 async function editableExternal(req, res) {
   const id = Number(req.params.id);
   if (!Number.isSafeInteger(id) || id <= 0) { res.status(400).json({ error: 'Gasto inválido' }); return null; }
-  const row = await req.tdb.get('SELECT id, source, created_by, split_group FROM {s}.external_expenses WHERE id = $1', [id]);
+  const row = await req.tdb.get('SELECT id, source, origin, created_by, split_group FROM {s}.external_expenses WHERE id = $1', [id]);
   if (!row) { res.status(404).json({ error: 'El gasto ya no existe' }); return null; }
   if (row.source !== 'manual') { res.status(409).json({ error: 'Este gasto viene de Bancos: para que no cuente aquí usa «Quitar de ChatbotPro» (en Bancos no cambia nada); para corregirlo, hazlo en Bancos.' }); return null; }
   if (req.user.role !== 'owner' && row.created_by !== req.user.username) { res.status(403).json({ error: 'Sólo el dueño o quien lo capturó puede modificar este gasto' }); return null; }
+  if (row.origin === 'reconciliation' && req.method !== 'DELETE') { res.status(409).json({ error: 'Una conciliación no se edita: anúlala y regístrala de nuevo.' }); return null; }
   return row;
 }
 
@@ -1395,6 +1407,115 @@ router.delete('/external-expenses/:id', requireModules('ventas'), async (req, re
   }
 });
 
+// Enciende o apaga las comisiones como costo en «Ventas por producto».
+router.put('/by-product/settings', requireModules('ventas-productos'), async (req, res, next) => {
+  try {
+    if (req.user.role !== 'owner') return res.status(403).json({ error: 'Sólo el dueño decide si se suman las comisiones' });
+    if (typeof req.body?.includeCommissions !== 'boolean') return res.status(400).json({ error: 'Indica si se suman las comisiones' });
+    await setSetting(req.tdb, PRODUCT_COMMISSIONS_SETTING, req.body.includeCommissions ? '1' : '0');
+    res.json({ ok: true, includeCommissions: req.body.includeCommissions });
+  } catch (error) { next(error); }
+});
+
+// ───────────── Conciliar plataformas y terminales desde ChatbotPro ─────────────
+// La otra opción es hacerlo en Bancos. Lo vendido por ese medio menos lo depositado es la comisión;
+// se reparte entre las sucursales según lo que vendió cada una.
+
+async function commissionPreview(t, timezone, selection) {
+  const [orders, branches] = await Promise.all([
+    loadChargedOrders(t, timezone, selection.from, selection.to),
+    t.all('SELECT id, name FROM {s}.branches ORDER BY name'),
+  ]);
+  const gross = grossByBranch(orders, selection);
+  const names = new Map(branches.map((row) => [Number(row.id), row.name]));
+  return [...gross].map(([branchId, cents]) => ({ branchId, name: names.get(branchId) || (branchId ? 'Sucursal' : 'Sin sucursal'), cents }))
+    .sort((a, b) => b.cents - a.cents);
+}
+
+function overlapMessage(overlaps, branchNames) {
+  const first = overlaps[0];
+  const where = first.source === 'bancos' ? 'en Bancos' : 'aquí';
+  const branch = Number(first.branch_id) ? ` de ${branchNames.get(Number(first.branch_id)) || 'la sucursal'}` : '';
+  return `Ya hay comisiones${branch} conciliadas ${where} del ${first.period_from} al ${first.period_to}. Ajusta el periodo${first.source === 'bancos' ? '' : ' o anula la anterior'} para no descontarlas dos veces.`;
+}
+
+router.get('/commissions/preview', requireModules('ventas', 'ventas-productos'), async (req, res, next) => {
+  try {
+    if (!requireExternalOwner(req, res)) return;
+    const tz = req.timezone || TZ;
+    const selection = parsePeriodSelection(req.query, localIsoDateInTz(tz));
+    if (selection.error) return res.status(400).json({ error: selection.error });
+    await ensureExternalExpensesSchema(req.tdb);
+    const rows = await commissionPreview(req.tdb, tz, selection);
+    const overlaps = rows.length ? await findOverlaps(req.tdb, selection, rows.map((row) => row.branchId)) : [];
+    const names = new Map(rows.map((row) => [row.branchId, row.name]));
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      branches: rows.map((row) => ({
+        id: row.branchId,
+        name: row.name,
+        gross: row.cents / 100,
+        // Con una conciliación "de todas las sucursales" en Bancos (branch 0), ninguna se puede.
+        reconciled: overlaps.some((item) => !Number(item.branch_id) || Number(item.branch_id) === row.branchId),
+      })),
+      warning: overlaps.length ? overlapMessage(overlaps, names) : '',
+    });
+  } catch (error) { next(error); }
+});
+
+router.post('/commissions', requireModules('ventas', 'ventas-productos'), async (req, res, next) => {
+  try {
+    if (!requireExternalOwner(req, res)) return;
+    const tz = req.timezone || TZ;
+    const selection = parsePeriodSelection(req.body, localIsoDateInTz(tz));
+    if (selection.error) return res.status(400).json({ error: selection.error });
+    const wanted = new Set((Array.isArray(req.body?.branches) ? req.body.branches : []).map(Number).filter((id) => Number.isSafeInteger(id) && id >= 0));
+    if (!wanted.size) return res.status(400).json({ error: 'Elige al menos una sucursal' });
+    const note = cleanExternalText(req.body?.note, 160);
+    const requestId = cleanRequestId(req.body?.requestId);
+    await ensureExternalExpensesSchema(req.tdb);
+    const outcome = await req.tdb.tx(async (tx) => {
+      await lockSubmission(tx, ['commission', tx.schema, selection.kind]);
+      if (requestId) {
+        const same = await tx.get('SELECT id FROM {s}.external_expenses WHERE request_id = $1', [requestId]);
+        if (same) return { duplicate: true };
+      }
+      const rows = (await commissionPreview(tx, tz, selection)).filter((row) => wanted.has(row.branchId));
+      const grossCents = rows.reduce((sum, row) => sum + row.cents, 0);
+      const amount = commissionFrom(req.body, grossCents);
+      if (amount.error) return { status: 400, error: amount.error };
+      const overlaps = await findOverlaps(tx, selection, rows.map((row) => row.branchId));
+      if (overlaps.length) return { status: 409, error: overlapMessage(overlaps, new Map(rows.map((row) => [row.branchId, row.name]))) };
+
+      const parts = splitProportional(amount.cents, rows.map((row) => ({ key: row.branchId, weight: row.cents })));
+      const allocations = rows.filter((row) => parts.get(row.branchId) > 0);
+      const group = `rec:${crypto.randomUUID().replace(/-/g, '')}`;
+      const day = (iso) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
+      const concept = `Conciliación ${flowLabel(selection.kind, selection.flow)} ${day(selection.from)}–${day(selection.to)}`;
+      const rate = Math.round((amount.cents / grossCents) * 10000) / 100;
+      const fmt = (cents) => (cents / 100).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const notes = [`Vendido $${fmt(grossCents)} · depósito $${fmt(grossCents - amount.cents)} · comisión $${fmt(amount.cents)} (${rate}%)`, note].filter(Boolean).join(' · ');
+      for (const [index, row] of allocations.entries()) {
+        const cents = parts.get(row.branchId);
+        await tx.run(
+          `INSERT INTO {s}.external_expenses
+             (source, kind, origin, branch_id, branch_name, expense_date, concept, category_name, amount, notes, created_by, request_id,
+              split_group, split_mode, split_total, recon_group, recon_kind, recon_flow, period_from, period_to, recon_gross, recon_deposit)
+           VALUES ('manual', 'commission', 'reconciliation', $1, $2, $3::date, $4, $5, $6, $7, $8, $9,
+                   $10, $11, $12, $13, $14, $15, $16::date, $3::date, $17, $18)`,
+          [row.branchId || null, row.branchId ? row.name : '', selection.to, concept, COMMISSION_CATEGORY[selection.kind], cents / 100, notes,
+            req.user.username, index === 0 ? requestId : null,
+            allocations.length > 1 ? group : null, allocations.length > 1 ? 'custom' : '', allocations.length > 1 ? amount.cents / 100 : null,
+            group, selection.kind, selection.flow, selection.from, row.cents / 100, (row.cents - cents) / 100]
+        );
+      }
+      return { gross: grossCents / 100, commission: amount.cents / 100, deposit: (grossCents - amount.cents) / 100, rate };
+    });
+    if (outcome.error) return res.status(outcome.status).json({ error: outcome.error });
+    res.json({ ok: true, ...outcome });
+  } catch (error) { next(error); }
+});
+
 function localIsoDateInTz(tz = TZ, now = new Date()) {
   try {
     const parts = new Intl.DateTimeFormat('en-CA', {
@@ -1460,7 +1581,7 @@ router.get('/by-product', async (req, res, next) => {
     const categoryFilter = String(req.query.category || 'all').trim();
 
     const ordersSql = `
-      SELECT o.id, o.items,
+      SELECT o.id, o.items, o.payment_method, o.payment_breakdown, o.total::float AS total,
              COALESCE(o.service_branch_id, o.pickup_branch_id, 0) AS branch_id,
              COALESCE(b.name, NULLIF(o.service_branch_name, ''), NULLIF(o.pickup_branch_name, ''), 'Sin sucursal') AS branch_name,
              to_char((COALESCE(o.credit_paid_at, o.created_at) AT TIME ZONE '${tz}')::date, 'YYYY-MM-DD') AS sale_date
@@ -1471,6 +1592,16 @@ router.get('/by-product', async (req, res, next) => {
         AND (COALESCE(o.credit_paid_at, o.created_at) AT TIME ZONE '${tz}')::date BETWEEN $1::date AND $2::date
         ${branchFilter.orderClause}
       ORDER BY COALESCE(o.credit_paid_at, o.created_at) ASC, o.id ASC`;
+
+    // Comisiones de plataformas y terminales: sólo dueño/personal, y sólo si el interruptor está encendido.
+    const seesCommissions = req.user.role !== 'cashier';
+    const withCommissions = seesCommissions && (await getSetting(req.tdb, PRODUCT_COMMISSIONS_SETTING, '0')) === '1';
+    let allocator = null;
+    if (withCommissions) {
+      await ensureExternalExpensesSchema(req.tdb);
+      allocator = await loadCommissionAllocator(req.tdb, tz, period.startDate, period.endDate);
+    }
+    const commissionTotals = { platform: 0, terminal: 0, estimated: 0, platformBase: 0, terminalBase: 0 };
 
     // El costo es unidades × costo ACTUAL de la receta: si se edita la receta o cambia un
     // insumo, el reporte se actualiza (ver utils/liveCosts).
@@ -1501,8 +1632,12 @@ router.get('/by-product', async (req, res, next) => {
 
       const orderSeenProducts = new Set();
       let orderMatchedCategory = false;
+      // La comisión del pedido se reparte entre TODOS sus renglones; un filtro de categoría sólo suma los suyos.
+      const paid = allocator ? paymentAmounts(order) : null;
+      const commission = paid ? allocator.allocate({ date: order.sale_date, branchId: bId, ...paid }) : null;
+      const shares = commission?.total > 0 ? itemShares(items) : null;
 
-      for (const item of items) {
+      for (const [itemIndex, item] of items.entries()) {
         const productId = Number(item?.id || item?.product_id || 0);
         const catalog = productId ? catalogMap.get(productId) : null;
         const catId = catalog?.category_id ? Number(catalog.category_id) : (item?.categoryId ? Number(item.categoryId) : 0);
@@ -1524,6 +1659,13 @@ router.get('/by-product', async (req, res, next) => {
         const unitCost = pickUnitCost(liveCostFor(liveCosts, productId, item), item?.unitCost ?? item?.unit_cost, catalog?.unit_cost);
         const lineSales = price * qty;
         const lineCogs = unitCost * qty;
+        const share = shares ? shares[itemIndex] : 0;
+        const lineCommission = shares ? commission.total * share : 0;
+        if (paid && share > 0) {
+          commissionTotals.platform += commission.platform * share;
+          commissionTotals.terminal += commission.terminal * share;
+          commissionTotals.estimated += commission.estimated * share;
+        }
 
         orderMatchedCategory = true;
         const key = productId ? `id:${productId}` : `name:${name.toLowerCase()}`;
@@ -1538,6 +1680,11 @@ router.get('/by-product', async (req, res, next) => {
             tickets: 0,
             sales: 0,
             cogs: 0,
+            commission: 0,
+            commissionUnits: 0,
+            platformUnits: 0,
+            terminalUnits: 0,
+            commissionEstimated: 0,
             branchMap: new Map(),
           };
           productMap.set(key, agg);
@@ -1545,6 +1692,13 @@ router.get('/by-product', async (req, res, next) => {
         agg.quantity += qty;
         agg.sales += lineSales;
         agg.cogs += lineCogs;
+        if (lineCommission > 0) {
+          agg.commission += lineCommission;
+          agg.commissionUnits += qty;
+          if (commission.platform > 0) agg.platformUnits += qty;
+          if (commission.terminal > 0) agg.terminalUnits += qty;
+          agg.commissionEstimated += commission.estimated * share;
+        }
         if (!orderSeenProducts.has(key)) {
           orderSeenProducts.add(key);
           agg.tickets += 1;
@@ -1557,10 +1711,12 @@ router.get('/by-product', async (req, res, next) => {
           quantity: 0,
           sales: 0,
           cogs: 0,
+          commission: 0,
         };
         pBranch.quantity += qty;
         pBranch.sales += lineSales;
         pBranch.cogs += lineCogs;
+        pBranch.commission += lineCommission;
         agg.branchMap.set(bKey, pBranch);
 
         const bSummary = branchSummaryMap.get(bKey) || {
@@ -1569,12 +1725,14 @@ router.get('/by-product', async (req, res, next) => {
           quantity: 0,
           sales: 0,
           cogs: 0,
+          commission: 0,
           orderIds: new Set(),
           productKeys: new Set(),
         };
         bSummary.quantity += qty;
         bSummary.sales += lineSales;
         bSummary.cogs += lineCogs;
+        bSummary.commission += lineCommission;
         bSummary.orderIds.add(orderId);
         bSummary.productKeys.add(key);
         branchSummaryMap.set(bKey, bSummary);
@@ -1586,15 +1744,16 @@ router.get('/by-product', async (req, res, next) => {
     const totalSalesRaw = [...productMap.values()].reduce((sum, row) => sum + row.sales, 0);
     const totalCogsRaw = [...productMap.values()].reduce((sum, row) => sum + row.cogs, 0);
     const totalUnitsRaw = [...productMap.values()].reduce((sum, row) => sum + row.quantity, 0);
+    const totalCommissionRaw = [...productMap.values()].reduce((sum, row) => sum + row.commission, 0);
 
     const products = [...productMap.values()]
       .map((row) => {
         const quantity = Number(row.quantity.toFixed(4));
         const sales = money(row.sales);
         const cogs = money(row.cogs);
-        const grossProfit = money(row.sales - row.cogs);
+        const grossProfit = money(row.sales - row.cogs - row.commission);
         const avgPrice = quantity > 0 ? money(row.sales / quantity) : 0;
-        const marginPercent = row.sales > 0 ? Number((((row.sales - row.cogs) / row.sales) * 100).toFixed(1)) : 0;
+        const marginPercent = row.sales > 0 ? Number((((row.sales - row.cogs - row.commission) / row.sales) * 100).toFixed(1)) : 0;
         const salesSharePercent = totalSalesRaw > 0 ? Number(((row.sales / totalSalesRaw) * 100).toFixed(1)) : 0;
         const branchBreakdown = [...row.branchMap.values()]
           .map((b) => ({
@@ -1603,7 +1762,8 @@ router.get('/by-product', async (req, res, next) => {
             quantity: Number(b.quantity.toFixed(4)),
             sales: money(b.sales),
             cogs: money(b.cogs),
-            grossProfit: money(b.sales - b.cogs),
+            commission: money(b.commission),
+            grossProfit: money(b.sales - b.cogs - b.commission),
           }))
           .sort((a, b) => b.sales - a.sales || b.quantity - a.quantity);
         return {
@@ -1618,6 +1778,13 @@ router.get('/by-product', async (req, res, next) => {
           unitCost: quantity > 0 ? Number((row.cogs / quantity).toFixed(4)) : 0,
           sales,
           cogs,
+          commission: money(row.commission),
+          commissionUnits: Number(row.commissionUnits.toFixed(4)),
+          platformUnits: Number(row.platformUnits.toFixed(4)),
+          terminalUnits: Number(row.terminalUnits.toFixed(4)),
+          commissionEstimated: money(row.commissionEstimated),
+          // Promedio por pieza vendida con comisión: su costo real es `unitCost` + esto.
+          unitCommission: row.commissionUnits > 0 ? Number((row.commission / row.commissionUnits).toFixed(4)) : 0,
           grossProfit,
           marginPercent,
           salesSharePercent,
@@ -1636,7 +1803,8 @@ router.get('/by-product', async (req, res, next) => {
           quantity: Number(row.quantity.toFixed(4)),
           sales,
           cogs,
-          grossProfit: money(row.sales - row.cogs),
+          commission: money(row.commission),
+          grossProfit: money(row.sales - row.cogs - row.commission),
           tickets: row.orderIds.size,
           distinctProducts: row.productKeys.size,
           salesSharePercent: totalSalesRaw > 0 ? Number(((row.sales / totalSalesRaw) * 100).toFixed(1)) : 0,
@@ -1646,7 +1814,7 @@ router.get('/by-product', async (req, res, next) => {
 
     const totalSales = money(totalSalesRaw);
     const totalCogs = money(totalCogsRaw);
-    const totalProfit = money(totalSalesRaw - totalCogsRaw);
+    const totalProfit = money(totalSalesRaw - totalCogsRaw - totalCommissionRaw);
     const selectedBranchName = branchFilter.key === 'all'
       ? 'Todas las sucursales (General)'
       : branchFilter.key === 'general'
@@ -1666,7 +1834,8 @@ router.get('/by-product', async (req, res, next) => {
         totalSales,
         totalCogs,
         totalProfit,
-        marginPercent: totalSalesRaw > 0 ? Number((((totalSalesRaw - totalCogsRaw) / totalSalesRaw) * 100).toFixed(1)) : 0,
+        totalCommission: money(totalCommissionRaw),
+        marginPercent: totalSalesRaw > 0 ? Number((((totalSalesRaw - totalCogsRaw - totalCommissionRaw) / totalSalesRaw) * 100).toFixed(1)) : 0,
         totalUnits: Number(totalUnitsRaw.toFixed(4)),
         distinctProducts: products.length,
         totalTickets: matchedOrderIds.size,
@@ -1674,6 +1843,16 @@ router.get('/by-product', async (req, res, next) => {
       },
       branchTotals,
       products,
+      commissions: seesCommissions ? {
+        enabled: withCommissions,
+        canManage: req.user.role === 'owner',
+        total: money(totalCommissionRaw),
+        platform: money(commissionTotals.platform),
+        terminal: money(commissionTotals.terminal),
+        estimated: money(commissionTotals.estimated),
+        unallocated: allocator ? allocator.unallocated : 0,
+        reconciled: allocator ? allocator.pools.length > 0 : false,
+      } : null,
     });
   } catch (error) {
     if (error.statusCode) return res.status(error.statusCode).json({ error: error.message });
