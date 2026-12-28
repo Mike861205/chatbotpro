@@ -24,6 +24,7 @@ const {
   extractFacturamaIdentity,
   createRequestKey,
 } = require('../utils/invoicing');
+const { ISSUED_VIA, ISSUED_VIA_SQL, saleOriginLabel, normalizeBranchFilter, normalizeViaFilter } = require('../utils/cfdiOrigin');
 const { readManagedUpload } = require('../utils/uploads');
 const { storeBase64Document, readBase64Document } = require('../utils/storedDocuments');
 
@@ -480,6 +481,10 @@ function cfdiDocumentSummary(row) {
     status: row.status || '', issuerRfc: row.issuer_rfc || '', receiver, total: Number(row.total || 0),
     environment: normalizeEnvironment(row.environment), apiMode: row.api_mode || 'multi',
     branchId: row.service_branch_id ? Number(row.service_branch_id) : null,
+    branchName: row.branch_name || '',
+    issuedVia: row.issued_via || '', issuedViaLabel: ISSUED_VIA[row.issued_via] || '',
+    issuedBy: row.issued_via && row.issued_via !== 'portal' ? (row.issued_by || '') : '',
+    saleOrigin: row.document_type === 'individual' && row.sale_channel ? saleOriginLabel(row) : '',
     orderCount: Number(row.order_count || (row.order_id ? 1 : 0)),
     cancellationMotive: row.cancellation_motive || '', cancellationStatus: row.cancellation_status || '',
     cancellationMessage: row.cancellation_message || '', hasCancellationReceipt: Boolean(row.cancellation_receipt_enc),
@@ -1628,10 +1633,15 @@ router.get('/documents', async (req, res, next) => {
     const dateFrom = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.dateFrom || '')) ? String(req.query.dateFrom) : '';
     const dateTo = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.dateTo || '')) ? String(req.query.dateTo) : '';
     const search = String(req.query.search || '').trim().slice(0, 80);
+    const branch = normalizeBranchFilter(req.query.branch);
+    const via = normalizeViaFilter(req.query.via);
     const params = [];
     const where = [];
     const bind = (value) => { params.push(value); return `$${params.length}`; };
     if (type !== 'all') where.push(`document_type=${bind(type)}`);
+    if (branch === 'none') where.push('COALESCE(service_branch_id,0)=0');
+    else if (branch) where.push(`service_branch_id=${bind(branch)}`);
+    if (via) where.push(`issued_via=${bind(via)}`);
     if (status !== 'all') where.push(`status=${bind(status)}`);
     if (dateFrom) where.push(`COALESCE(issued_at,created_at) >= ${bind(dateFrom)}::date`);
     if (dateTo) where.push(`COALESCE(issued_at,created_at) < (${bind(dateTo)}::date + interval '1 day')`);
@@ -1640,43 +1650,61 @@ router.get('/documents', async (req, res, next) => {
       where.push(`(COALESCE(uuid,'') ILIKE ${bind(term)} OR COALESCE(series,'') ILIKE ${bind(term)} OR COALESCE(folio,'') ILIKE ${bind(term)} OR COALESCE(issuer_rfc,'') ILIKE ${bind(term)} OR COALESCE(order_id::text,'') ILIKE ${bind(term)})`);
     }
     params.push(limit, (page - 1) * limit);
-    const rows = await req.tdb.all(
-      `WITH documents AS (
+    // Las notas de crédito y los complementos de pago heredan la sucursal de la
+    // factura que afectan; si un pago cubre facturas de varias, queda sin una.
+    const [rows, branches] = await Promise.all([req.tdb.all(
+      `WITH income AS (
+         SELECT 'individual'::text AS source_type,i.id AS source_id,o.service_branch_id AS branch_id
+         FROM {s}.invoices i JOIN {s}.orders o ON o.id=i.order_id
+         UNION ALL
+         SELECT 'global'::text,gi.id,gi.service_branch_id FROM {s}.global_invoices gi
+       ), base AS (
          SELECT 'individual'::text AS document_type,i.id,i.order_id,i.provider_id,i.uuid,i.series,i.folio,i.status,i.environment,i.api_mode,
            i.receiver_data_enc,o.total::float AS total,o.service_branch_id,1::int AS order_count,COALESCE(i.issuer_rfc,(SELECT rfc FROM {s}.fiscal_emitters WHERE id=1)) AS issuer_rfc,
            i.cancellation_motive,i.replacement_uuid,i.cancellation_status,i.cancellation_message,i.cancellation_receipt_enc,
            i.cancel_requested_at,i.canceled_at,i.issued_at,i.created_at,i.error_message,i.payment_method,i.payment_form,i.relation_type,
-           NULL::text AS source_document_type,NULL::bigint AS source_document_id
+           NULL::text AS source_document_type,NULL::bigint AS source_document_id,
+           i.issued_by,o.service_branch_name AS sale_branch_name,o.channel AS sale_channel,o.source_channel AS sale_source,
+           o.payment_method AS sale_payment_method,o.payment_breakdown::text AS sale_payment_breakdown,
+           o.self_service_folio::text AS sale_self_service,o.table_number::text AS sale_table
          FROM {s}.invoices i JOIN {s}.orders o ON o.id=i.order_id
          UNION ALL
          SELECT 'global'::text,gi.id,NULL::integer,gi.provider_id,gi.uuid,gi.series,gi.folio,gi.status,gi.environment,gi.api_mode,
            gi.receiver_data_enc,gi.total::float,gi.service_branch_id,gi.order_count,COALESCE(gi.issuer_rfc,(SELECT rfc FROM {s}.fiscal_emitters WHERE id=1)),
            gi.cancellation_motive,gi.replacement_uuid,gi.cancellation_status,gi.cancellation_message,gi.cancellation_receipt_enc,
            gi.cancel_requested_at,gi.canceled_at,gi.issued_at,gi.created_at,gi.error_message,gi.payment_method,gi.payment_form,gi.relation_type,
-           NULL::text,NULL::bigint
+           NULL::text,NULL::bigint,gi.issued_by,NULL::text,NULL::text,NULL::text,NULL::text,NULL::text,NULL::text,NULL::text
          FROM {s}.global_invoices gi
          UNION ALL
          SELECT CASE WHEN di.document_kind IN ('manual_global','credit_note') THEN di.document_kind ELSE 'direct' END,di.id,NULL::integer,di.provider_id,di.uuid,di.series,di.folio,di.status,di.environment,di.api_mode,
-           di.receiver_data_enc,di.total::float,NULL::integer,1::int,COALESCE(di.issuer_rfc,(SELECT rfc FROM {s}.fiscal_emitters WHERE id=1)),
+           di.receiver_data_enc,di.total::float,
+           (SELECT income.branch_id FROM income WHERE income.source_type=di.source_document_type AND income.source_id=di.source_document_id),1::int,COALESCE(di.issuer_rfc,(SELECT rfc FROM {s}.fiscal_emitters WHERE id=1)),
            di.cancellation_motive,di.replacement_uuid,di.cancellation_status,di.cancellation_message,di.cancellation_receipt_enc,
            di.cancel_requested_at,di.canceled_at,di.issued_at,di.created_at,di.error_message,di.payment_method,di.payment_form,di.relation_type,
-           di.source_document_type,di.source_document_id
+           di.source_document_type,di.source_document_id,di.issued_by,NULL::text,NULL::text,NULL::text,NULL::text,NULL::text,NULL::text,NULL::text
          FROM {s}.direct_invoices di
          UNION ALL
          SELECT 'payment'::text,pc.id,NULL::integer,pc.provider_id,pc.uuid,pc.series,pc.folio,pc.status,pc.environment,pc.api_mode,
-           pc.receiver_data_enc,pc.amount::float,NULL::integer,1::int,COALESCE(pc.issuer_rfc,(SELECT rfc FROM {s}.fiscal_emitters WHERE id=1)),
+           pc.receiver_data_enc,pc.amount::float,
+           (SELECT CASE WHEN count(*)=count(income.branch_id) AND min(income.branch_id)=max(income.branch_id) THEN min(income.branch_id) END
+            FROM {s}.payment_complement_documents pcd
+            LEFT JOIN income ON income.source_type=pcd.source_type AND income.source_id=pcd.source_id
+            WHERE pcd.payment_complement_id=pc.id),1::int,COALESCE(pc.issuer_rfc,(SELECT rfc FROM {s}.fiscal_emitters WHERE id=1)),
            pc.cancellation_motive,pc.replacement_uuid,pc.cancellation_status,pc.cancellation_message,pc.cancellation_receipt_enc,
            pc.cancel_requested_at,pc.canceled_at,pc.issued_at,pc.created_at,pc.error_message,NULL::text,pc.payment_form,NULL::text,
-           NULL::text,NULL::bigint
+           NULL::text,NULL::bigint,pc.issued_by,NULL::text,NULL::text,NULL::text,NULL::text,NULL::text,NULL::text,NULL::text
          FROM {s}.payment_complements pc
+       ), documents AS (
+         SELECT base.*,COALESCE(b.name,base.sale_branch_name) AS branch_name,${ISSUED_VIA_SQL} AS issued_via
+         FROM base LEFT JOIN {s}.branches b ON b.id=base.service_branch_id
        )
        SELECT *,count(*) OVER()::int AS total_rows FROM documents
        ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
        ORDER BY COALESCE(issued_at,created_at) DESC,id DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
       params
-    );
+    ), req.tdb.all('SELECT id,name FROM {s}.branches ORDER BY active DESC,name')]);
     const total = Number(rows[0]?.total_rows || 0);
-    res.json({ rows: rows.map(cfdiDocumentSummary), pagination: { page, limit, total, pages: Math.max(1, Math.ceil(total / limit)) } });
+    res.json({ rows: rows.map(cfdiDocumentSummary), branches, pagination: { page, limit, total, pages: Math.max(1, Math.ceil(total / limit)) } });
   } catch (error) { next(error); }
 });
 

@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/fill/style.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/duotone/style.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="/static/css/styles.css?v=20261223-webstore1-posalert1-handover1-gastosbusca1-totalenvio1-webpago1-clientes1-programado1" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261223-webstore1-posalert1-handover1-gastosbusca1-totalenvio1-webpago1-clientes1-programado1-cfdisuc1-sbrcosto1" />
   <link rel="stylesheet" href="/static/css/sar.css?v=20260929-tabs-1" />
   <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261226-punchrules" />
   <link rel="stylesheet" href="/static/css/cash-semaphore.css?v=20261223-turno1" />
@@ -631,11 +631,18 @@
             </div>
           </div>
 
+          <div class="card sbr-cogs-box" id="sbrCogsBox" hidden>
+            <label class="switch"><input type="checkbox" id="sbrCogsSwitch" checked aria-labelledby="sbrCogsTitle" aria-describedby="sbrCogsHint" /><span class="track"></span></label>
+            <div>
+              <b id="sbrCogsTitle">Restar el costo de ventas</b>
+              <p><span id="sbrCogsHint" aria-live="polite">Encendido: las utilidades ya descuentan lo que costó lo vendido.</span> Conviene apagarlo si ya registras la compra de mercancía como gasto, para no contarla dos veces. Sólo cambia este reporte.</p>
+            </div>
+          </div>
           <div class="sales-report-stats" id="sbrSummary"></div>
 
           <div class="card sbr-table-card">
             <div class="sales-panel-heading">
-              <div><h3><i class="ph-bold ph-storefront"></i> <span id="sbrTableTitle">Ventas por sucursal</span></h3><p>Utilidad operativa = ventas − costo − gastos de caja y del módulo Gastos − nómina y renta. Utilidad final = utilidad operativa − gastos externos.</p></div>
+              <div><h3><i class="ph-bold ph-storefront"></i> <span id="sbrTableTitle">Ventas por sucursal</span></h3><p id="sbrTableFormula">Utilidad operativa = ventas − costo − gastos de caja y del módulo Gastos − nómina y renta. Utilidad final = utilidad operativa − gastos externos.</p></div>
             </div>
             <div class="table-wrap" id="sbrTable"></div>
           </div>
@@ -2760,6 +2767,8 @@
             <div class="field"><label>Hasta</label><input id="cfdiDateTo" type="date" /></div>
             <div class="field"><label>Estado</label><select id="cfdiStatus"><option value="all">Todos</option><option value="active">Vigentes</option><option value="cancel_pending">Cancelación pendiente</option><option value="canceled">Cancelados</option><option value="failed">Fallidos</option><option value="unknown">Por verificar</option></select></div>
             <div class="field"><label>Tipo</label><select id="cfdiType"><option value="all">Todos</option><option value="individual">Por ticket</option><option value="global">Globales automáticas</option><option value="direct">Facturas manuales</option><option value="manual_global">Globales manuales</option><option value="credit_note">Notas de crédito</option><option value="payment">Complementos de pago</option></select></div>
+            <div class="field"><label for="cfdiBranch">Sucursal</label><select id="cfdiBranch"><option value="all">Todas</option></select></div>
+            <div class="field"><label for="cfdiVia">Facturado por</label><select id="cfdiVia"><option value="all">Todos</option><option value="portal">Cliente en el portal</option><option value="pos">Caja (punto de venta)</option><option value="panel">Panel de facturación</option></select></div>
             <button class="btn btn-primary" type="button" id="cfdiApplyFilters"><i class="ph-bold ph-magnifying-glass"></i> Consultar</button>
             <button class="btn btn-ghost" type="button" id="cfdiClearFilters"><i class="ph-bold ph-eraser"></i> Limpiar</button>
           </div>
@@ -6508,7 +6517,7 @@
 
   <script src="/socket.io/socket.io.js"></script>
   <script src="/static/vendor/qz-tray.js?v=2.3.0"></script>
-  <script src="/static/js/whatsapp.js?v=20261009-whatsapp-inbox-app"></script>
+  <script src="/static/js/whatsapp.js?v=20261009-whatsapp-inbox-app-cfdisuc1-sbrcosto1"></script>
   <script src="/static/js/whatsapp-bot.js?v=20261101-activity-inbox-1"></script>
   <script src="/static/js/app.js?v=20261223-webstore1-dist1-posalert1-websrc1-handover1-gastosbusca1-gastosui1-gastoscandado1-ticketpago1-totalenvio1-webpago1-clientes1-vendedor2-programado1-beneficios1"></script>
   <script src="/static/js/web-store-orders.js?v=20261223-1"></script>

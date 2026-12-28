@@ -25,6 +25,10 @@ const {
   platformProviderLabel,
 } = require('../utils/paymentMethods');
 
+// «Ventas por sucursal»: ¿el costo de ventas resta? Encendido salvo que el dueño lo apague (p. ej. si
+// ya registra la compra de mercancía como gasto y no la quiere contar dos veces).
+const BRANCH_REPORT_COGS_SETTING = 'sales_branches_subtract_cogs';
+
 const router = express.Router();
 router.use(requireAuth);
 router.use(allowCashierModules('ventas', 'ventas-productos', 'plataformas'));
@@ -838,6 +842,10 @@ router.get('/range', async (req, res, next) => {
     const costParams = [...params, liveCostsJson(await loadLiveCosts(req.tdb))];
     const liveCostRef = `$${costParams.length}`;
     const includeExternal = req.user.role !== 'cashier';
+    // Sólo la subpestaña «Ventas por sucursal» (report=branches) respeta el interruptor del costo; el
+    // reporte general usa esta misma ruta y siempre lo resta.
+    const isBranchReport = includeExternal && req.query.report === 'branches';
+    const subtractCogs = !isBranchReport || (await getSetting(req.tdb, BRANCH_REPORT_COGS_SETTING, '1')) !== '0';
     // Gastos de Bancos que no cuentan: los de cuentas apagadas y los que el dueño quitó.
     let excludedAccounts = [];
     let undecidedAccounts = [];
@@ -993,7 +1001,7 @@ router.get('/range', async (req, res, next) => {
     }
 
     const finish = (row) => {
-      const result = salesResult(row);
+      const result = salesResult(subtractCogs ? row : { ...row, cogs: 0 });
       const external = money(row.externalExpenses + row.externalCommissions);
       const finalProfit = money(result.netProfit - external);
       return {
@@ -1040,6 +1048,9 @@ router.get('/range', async (req, res, next) => {
     const [keyHash, syncedAt, syncFrom] = bancosState;
     res.json({
       filters: { startDate, endDate, branch: branchFilter.key, rangeDays },
+      // `cogs` siempre trae el costo real; `subtractCogs` dice si se restó en las utilidades.
+      subtractCogs,
+      canManageCogs: isBranchReport && req.user.role === 'owner',
       branches: ownBranchOnly(req, branches, (row) => row.id).map((row) => ({ id: Number(row.id), name: row.name, active: Number(row.active) })),
       summary: {
         sales: summary.sales,
@@ -1082,6 +1093,16 @@ router.get('/range', async (req, res, next) => {
   } catch (error) {
     next(error);
   }
+});
+
+// Enciende o apaga el costo de ventas en «Ventas por sucursal». Sólo cambia ese reporte.
+router.put('/branch-report/settings', requireModules('ventas'), async (req, res, next) => {
+  try {
+    if (req.user.role !== 'owner') return res.status(403).json({ error: 'Sólo el dueño decide si se resta el costo de ventas' });
+    if (typeof req.body?.subtractCogs !== 'boolean') return res.status(400).json({ error: 'Indica si se resta el costo de ventas' });
+    await setSetting(req.tdb, BRANCH_REPORT_COGS_SETTING, req.body.subtractCogs ? '1' : '0');
+    res.json({ ok: true, subtractCogs: req.body.subtractCogs });
+  } catch (error) { next(error); }
 });
 
 // ───────────── Gastos externos capturados a mano en ChatbotPro ─────────────

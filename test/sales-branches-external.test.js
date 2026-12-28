@@ -284,3 +284,17 @@ test('servidor: el catálogo se guarda aunque los gastos no cambien y el modal l
   assert.match(appJs, /Desactivada en Bancos/);
   assert.match(appJs, /account\.typeLabel/);
 });
+
+test('costo de ventas: sólo «Ventas por sucursal» puede apagarlo, nace encendido y lo decide el dueño', () => {
+  const route = read('src/routes/sales.js').replace(/\r\n/g, '\n');
+  assert.match(route, /isBranchReport = includeExternal && req\.query\.report === 'branches'/);
+  assert.match(route, /!isBranchReport \|\| \(await getSetting\(req\.tdb, BRANCH_REPORT_COGS_SETTING, '1'\)\) !== '0'/);
+  assert.match(route, /salesResult\(subtractCogs \? row : \{ \.\.\.row, cogs: 0 \}\)/);
+  const save = route.slice(route.indexOf("router.put('/branch-report/settings'"), route.indexOf('Gastos externos capturados a mano'));
+  assert.match(save, /req\.user\.role !== 'owner'\) return res\.status\(403\)/);
+  assert.match(save, /typeof req\.body\?\.subtractCogs !== 'boolean'/);
+  const app = read('public/js/app.js');
+  // El reporte general llama a la misma ruta sin pedir el modo por sucursal.
+  assert.equal((app.match(/report: 'branches'/g) || []).length, 1);
+  assert.match(read('public/app.html'), /id="sbrCogsSwitch" checked/);
+});

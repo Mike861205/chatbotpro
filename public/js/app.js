@@ -73,7 +73,7 @@ let BRANCH_STOCK_ONLY_AVAILABLE = false;
 let BRANCH_STOCK_BRANCH = 'all';
 let BRANCH_STOCK_PAGE = 1;
 let BRANCH_STOCK_PAGE_SIZE = 10;
-let CFDI_QUERY = { page: 1, limit: 10, status: 'all', type: 'all', dateFrom: '', dateTo: '', search: '' };
+let CFDI_QUERY = { page: 1, limit: 10, status: 'all', type: 'all', branch: 'all', via: 'all', dateFrom: '', dateTo: '', search: '' };
 let CFDI_DATA = { rows: [], pagination: { page: 1, pages: 1, total: 0, limit: 10 } };
 try {
   const savedBranchStockPageSize = Number(localStorage.getItem('branchStockPageSize'));
@@ -3152,7 +3152,7 @@ async function loadSalesBranches() {
   if (!SBR.data) $('#sbrSummary').innerHTML = '<div class="card empty"><div class="spinner"></div><p>Calculando la utilidad por sucursal…</p></div>';
   $('#sbrSummary')?.classList.add('is-refreshing');
   try {
-    const query = new URLSearchParams({ startDate: start, endDate: end, branch: SBR.branch });
+    const query = new URLSearchParams({ startDate: start, endDate: end, branch: SBR.branch, report: 'branches' });
     const data = await api(`/api/sales/range?${query.toString()}`);
     if (request !== SBR.request) return;
     SBR.data = data;
@@ -3170,7 +3170,43 @@ async function loadSalesBranches() {
   }
 }
 
+// El costo de ventas resta salvo que el dueño lo apague; el interruptor sólo cambia esta subpestaña.
+function sbrSubtractsCogs() {
+  return SBR.data?.subtractCogs !== false;
+}
+
+function renderSbrCogsSwitch() {
+  const on = sbrSubtractsCogs();
+  const box = $('#sbrCogsBox');
+  if (box) box.hidden = !SBR.data?.canManageCogs;
+  if ($('#sbrCogsSwitch')) $('#sbrCogsSwitch').checked = on;
+  if ($('#sbrCogsHint')) {
+    $('#sbrCogsHint').textContent = on
+      ? 'Encendido: las utilidades ya descuentan lo que costó lo vendido.'
+      : 'Apagado: las utilidades sólo descuentan tus gastos, nómina, renta y gastos externos.';
+  }
+  if ($('#sbrTableFormula')) {
+    $('#sbrTableFormula').textContent = `Utilidad operativa = ventas ${on ? '− costo ' : ''}− gastos de caja y del módulo Gastos − nómina y renta. Utilidad final = utilidad operativa − gastos externos.${on ? '' : ' El costo de ventas está apagado: se muestra sólo como referencia.'}`;
+  }
+}
+
+async function saveSbrCogsSwitch(input) {
+  const subtractCogs = input.checked;
+  input.disabled = true;
+  try {
+    await api('/api/sales/branch-report/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ subtractCogs }) });
+    toast(subtractCogs ? 'El costo de ventas vuelve a restar en este reporte' : 'El costo de ventas ya no resta en este reporte');
+    await loadSalesBranches();
+  } catch (error) {
+    input.checked = !subtractCogs;
+    toast(error.message || 'No se pudo guardar el cambio', true);
+  } finally {
+    input.disabled = false;
+  }
+}
+
 function renderSalesBranches() {
+  renderSbrCogsSwitch();
   renderSbrSummary();
   renderSbrTable();
   renderSbrExternal();
@@ -3191,7 +3227,9 @@ function renderSbrSummary() {
     : 'Bancos y capturados aquí';
   const steps = [
     { op: '', tone: 'sales', icon: 'ph-chart-line-up', label: 'Ventas', value: s.sales, note: `${Number(s.tickets) || 0} venta${Number(s.tickets) === 1 ? '' : 's'} · ${sbrScopeLabel()}` },
-    { op: '−', tone: 'cogs', icon: 'ph-package', label: 'Costo de ventas', value: s.cogs, share: pct(s.cogs), note: `Utilidad bruta ${fmtMoney(s.grossProfit)}` },
+    sbrSubtractsCogs()
+      ? { op: '−', tone: 'cogs', icon: 'ph-package', label: 'Costo de ventas', value: s.cogs, share: pct(s.cogs), note: `Utilidad bruta ${fmtMoney(s.grossProfit)}` }
+      : { op: '·', tone: 'off', icon: 'ph-package', label: 'Costo de ventas', value: s.cogs, note: 'No se descuenta' },
     { op: '−', tone: 'expenses', icon: 'ph-receipt', label: 'Gastos', value: s.expenses, share: pct(s.expenses), note: 'De caja y del módulo Gastos' },
     { op: '−', tone: 'fixed', icon: 'ph-users-three', label: 'Nómina y renta', value: s.fixedCosts, share: pct(s.fixedCosts), note: `Nómina ${fmtMoney(s.payroll)} · Renta ${fmtMoney(s.rent)}` },
     { op: '=', tone: operatingLoss ? 'loss' : 'operating', icon: 'ph-scales', label: 'Utilidad operativa', value: s.netProfit, share: `${Number(s.marginPercent || 0).toFixed(1)}%`, note: 'Lo que deja la operación' },
@@ -3241,6 +3279,8 @@ function renderSbrTable() {
     if (Number(row.externalCount) > 0) parts.push(`${row.externalCount} movimiento${Number(row.externalCount) === 1 ? '' : 's'}`);
     return `<b class="${Number(row.external) > 0 ? 'sales-value-loss' : ''}">${fmtMoney(row.external)}</b>${parts.length ? `<small>${parts.join(' · ')}</small>` : ''}`;
   };
+  const cogsOn = sbrSubtractsCogs();
+  const cogsCell = (value) => (cogsOn ? fmtMoney(value) : `<span class="sbr-amount-off">${fmtMoney(value)}</span><small>No resta</small>`);
   const totalSales = Number(data.summary?.sales) || 0;
   let rank = 0;
   const body = rows.map((row) => {
@@ -3254,7 +3294,7 @@ function renderSbrTable() {
       <td><span class="sales-pay-chip sales-pay-card">${fmtMoney(row.card || 0)}</span></td>
       <td><span class="sales-pay-chip sales-pay-transfer">${fmtMoney(row.transfer || 0)}</span></td>
       <td><span class="sales-pay-chip sales-pay-platform">${fmtMoney(row.platform || 0)}</span></td>
-      <td>${fmtMoney(row.cogs)}</td>
+      <td>${cogsCell(row.cogs)}</td>
       <td>${fmtMoney(row.expenses)}</td>
       <td>${fixedCell(row)}</td>
       <td>${profitPill(row.netProfit, row.marginPercent, 'del vendido')}</td>
@@ -3270,7 +3310,7 @@ function renderSbrTable() {
       <td><span class="sales-pay-chip sales-pay-card">${fmtMoney(p.card || 0)}</span></td>
       <td><span class="sales-pay-chip sales-pay-transfer">${fmtMoney(p.transfer || 0)}</span></td>
       <td><span class="sales-pay-chip sales-pay-platform">${fmtMoney(p.platform || 0)}</span></td>
-      <td>${fmtMoney(s.cogs)}</td>
+      <td>${cogsCell(s.cogs)}</td>
       <td>${fmtMoney(s.expenses)}</td>
       <td>${fixedCell(s)}</td>
       <td>${profitPill(s.netProfit, s.marginPercent, 'del vendido')}</td>
@@ -3890,6 +3930,7 @@ $('#sbrStartDate')?.addEventListener('change', () => setSbrRange('custom'));
 $('#sbrEndDate')?.addEventListener('change', () => setSbrRange('custom'));
 $('#sbrBranch')?.addEventListener('change', (event) => { SBR.branch = String(event.target.value || 'all'); loadSalesBranches(); });
 $('#sbrRefreshBtn')?.addEventListener('click', () => loadSalesBranches());
+$('#sbrCogsSwitch')?.addEventListener('change', (event) => saveSbrCogsSwitch(event.currentTarget));
 $('#sbrAddExternalBtn')?.addEventListener('click', () => openExternalExpenseModal());
 $('#sbrBancosAccountsBtn')?.addEventListener('click', () => openBancosAccountsModal());
 $('#sbrBancosNotice')?.addEventListener('click', (event) => { if (event.target.closest('[data-sbr-accounts]')) openBancosAccountsModal(); });
@@ -10915,7 +10956,29 @@ function cfdiDate(value) {
   return Number.isNaN(date.getTime()) ? String(value) : new Intl.DateTimeFormat('es-MX', { dateStyle: 'medium', timeStyle: 'short' }).format(date);
 }
 
+const CFDI_VIA_ICONS = { portal: 'ph-device-mobile', pos: 'ph-cash-register', panel: 'ph-desktop' };
+
+// Sucursal, quién pidió la factura y de dónde salió la venta.
+function cfdiOriginHTML(doc) {
+  const branch = doc.branchName || (doc.branchId ? `Sucursal #${doc.branchId}` : '');
+  return `<div class="cfdi-doc-origin">
+    <span class="${branch ? 'branch' : 'no-branch'}"><i class="ph-bold ph-storefront"></i>${esc(branch || 'Sin sucursal')}</span>
+    ${doc.issuedViaLabel ? `<span class="via-${esc(doc.issuedVia)}"><i class="ph-bold ${CFDI_VIA_ICONS[doc.issuedVia] || 'ph-file-text'}"></i>Facturó: ${esc(doc.issuedViaLabel)}${doc.issuedBy ? ` · @${esc(doc.issuedBy)}` : ''}</span>` : ''}
+    ${doc.saleOrigin ? `<span><i class="ph-bold ph-receipt"></i>Venta: ${esc(doc.saleOrigin)}</span>` : ''}
+  </div>`;
+}
+
+function renderCfdiBranchFilter() {
+  const select = $('#cfdiBranch');
+  if (!select) return;
+  const branches = Array.isArray(CFDI_DATA.branches) ? CFDI_DATA.branches : [];
+  select.innerHTML = `<option value="all">Todas</option>${branches.map((branch) => `<option value="${esc(String(branch.id))}">${esc(branch.name)}</option>`).join('')}<option value="none">Sin sucursal</option>`;
+  select.value = CFDI_QUERY.branch;
+  if (!select.value) select.value = 'all';
+}
+
 function renderCfdiDocuments() {
+  renderCfdiBranchFilter();
   const rows = CFDI_DATA.rows || [];
   const canManageFiscalDocuments = !isCashierUser();
   const pagination = CFDI_DATA.pagination || { page: 1, pages: 1, total: 0, limit: 10 };
@@ -10929,6 +10992,7 @@ function renderCfdiDocuments() {
     const sourceActions = canManageFiscalDocuments && doc.status === 'active' && ['individual','global','direct'].includes(doc.type) ? `${doc.paymentMethod === 'PPD' ? `<button class="btn btn-primary" data-payment-cfdi="${doc.type}:${doc.id}"><i class="ph-bold ph-hand-coins"></i> Registrar pago</button>` : ''}<button class="btn btn-ghost" data-credit-cfdi="${doc.type}:${doc.id}"><i class="ph-bold ph-arrow-u-down-left"></i> Nota de crédito</button>` : '';
     return `<article class="cfdi-document-card ${statusClass}">
       <header><div class="cfdi-doc-icon"><i class="ph-bold ${['global','manual_global'].includes(doc.type) ? 'ph-stack' : doc.type === 'payment' ? 'ph-hand-coins' : 'ph-file-text'}"></i></div><div><span>${esc(typeLabel)}</span><h3>${esc(identity)}</h3></div><span class="cfdi-status ${statusClass}"><i class="ph-bold ${statusIcon}"></i>${esc(statusLabel)}</span></header>
+      ${cfdiOriginHTML(doc)}
       <div class="cfdi-doc-body"><div><span>UUID</span><b class="cfdi-copy-value">${esc(doc.uuid || 'Pendiente')}</b></div><div><span>Emisor</span><b>${esc(doc.issuerRfc || '—')}</b></div><div><span>Receptor</span><b>${esc(receiver.rfc || '—')}</b><small>${esc(receiver.name || '')}</small></div><div><span>Total</span><b class="cfdi-total">${fmtMoney(doc.total)}</b></div><div><span>Pago</span><b>${esc(doc.type === 'payment' ? 'REP 2.0' : (doc.paymentMethod || 'PUE'))}</b></div><div><span>Emisión</span><b>${esc(cfdiDate(doc.issuedAt || doc.createdAt))}</b></div>${doc.cancellationMotive ? `<div><span>Cancelación</span><b>Motivo ${esc(doc.cancellationMotive)}</b><small>${esc(doc.cancellationMessage || doc.cancellationStatus || '')}</small></div>` : ''}</div>
       ${doc.error ? `<div class="cfdi-doc-alert"><i class="ph-bold ph-warning-circle"></i>${esc(doc.error)}</div>` : ''}
       <footer>${doc.status !== 'failed' && doc.providerId ? `<a class="btn btn-ghost" href="${base}/pdf" target="_blank"><i class="ph-bold ph-file-pdf"></i> PDF</a><a class="btn btn-ghost" href="${base}/xml" target="_blank"><i class="ph-bold ph-code"></i> XML</a>` : ''}${sourceActions}${canManageFiscalDocuments && doc.status === 'active' ? `<button class="btn btn-ghost" data-email-cfdi="${doc.type}:${doc.id}"><i class="ph-bold ph-envelope"></i> Correo</button>` : ''}${doc.hasCancellationReceipt ? `<a class="btn btn-ghost" href="/api/invoicing/documents/${doc.type}/${doc.id}/cancellation-receipt" target="_blank"><i class="ph-bold ph-seal-check"></i> Acuse</a>` : ''}${canManageFiscalDocuments && doc.status === 'cancel_pending' ? `<button class="btn btn-ghost" data-refresh-cfdi="${doc.type}:${doc.id}"><i class="ph-bold ph-arrows-clockwise"></i> Actualizar estado</button>` : ''}${canManageFiscalDocuments && doc.status === 'unknown' ? `<button class="btn btn-ghost" data-reconcile-cfdi="${doc.type}:${doc.id}"><i class="ph-bold ph-magnifying-glass"></i> Conciliar</button>` : ''}${canManageFiscalDocuments && doc.status === 'active' ? `<button class="btn btn-danger" data-open-cfdi-cancel="${doc.type}:${doc.id}"><i class="ph-bold ph-x-circle"></i> Solicitar cancelación</button>` : ''}</footer>
@@ -10973,13 +11037,13 @@ function openCfdiCancelModal(doc) {
 }
 
 $('#cfdiApplyFilters')?.addEventListener('click', () => {
-  CFDI_QUERY = { ...CFDI_QUERY, page: 1, search: $('#cfdiSearch').value.trim(), dateFrom: $('#cfdiDateFrom').value, dateTo: $('#cfdiDateTo').value, status: $('#cfdiStatus').value, type: $('#cfdiType').value };
+  CFDI_QUERY = { ...CFDI_QUERY, page: 1, search: $('#cfdiSearch').value.trim(), dateFrom: $('#cfdiDateFrom').value, dateTo: $('#cfdiDateTo').value, status: $('#cfdiStatus').value, type: $('#cfdiType').value, branch: $('#cfdiBranch').value || 'all', via: $('#cfdiVia').value };
   loadCfdiDocuments().catch((error) => toast(error.message, true));
 });
 $('#cfdiClearFilters')?.addEventListener('click', () => {
   ['#cfdiSearch','#cfdiDateFrom','#cfdiDateTo'].forEach((selector) => { $(selector).value = ''; });
-  $('#cfdiStatus').value = 'all'; $('#cfdiType').value = 'all';
-  CFDI_QUERY = { page: 1, limit: CFDI_QUERY.limit, status: 'all', type: 'all', dateFrom: '', dateTo: '', search: '' };
+  ['#cfdiStatus','#cfdiType','#cfdiBranch','#cfdiVia'].forEach((selector) => { $(selector).value = 'all'; });
+  CFDI_QUERY = { page: 1, limit: CFDI_QUERY.limit, status: 'all', type: 'all', branch: 'all', via: 'all', dateFrom: '', dateTo: '', search: '' };
   loadCfdiDocuments().catch((error) => toast(error.message, true));
 });
 $('#cfdiCancelMotive')?.addEventListener('change', (event) => { $('#cfdiReplacementRow').hidden = event.target.value !== '01'; });
