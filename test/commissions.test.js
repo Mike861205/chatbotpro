@@ -121,14 +121,19 @@ test('las comisiones no dependen de la cuenta de Bancos y una conciliación repe
 
 test('servidor y pantalla: conciliar y sumar comisiones es del dueño; las cajas no las ven', () => {
   const sales = read('src/routes/sales.js');
-  assert.match(sales, /router\.put\('\/by-product\/settings'/);
+  // El interruptor vive en «Ventas por sucursal», no en «Ventas por producto».
+  const save = sales.slice(sales.indexOf("router.put('/branch-report/settings'"), sales.indexOf('Gastos externos capturados a mano'));
+  assert.match(save, /req\.user\.role !== 'owner'\) return res\.status\(403\)/);
+  assert.match(save, /setSetting\(req\.tdb, PRODUCT_COMMISSIONS_SETTING/);
+  assert.doesNotMatch(sales, /by-product\/settings/);
   assert.match(sales, /const seesCommissions = req\.user\.role !== 'cashier';/);
   assert.match(sales, /getSetting\(req\.tdb, PRODUCT_COMMISSIONS_SETTING, '0'\)\) === '1'/, 'nace apagado');
   assert.doesNotMatch(sales, /'\/commissions[^']*': '/);
   assert.match(sales, /lockSubmission\(tx, \['commission'/);
   const html = read('public/app.html');
-  for (const id of ['commissionModal', 'commKind', 'commFlow', 'commFrom', 'commTo', 'commBranches', 'commMode', 'commValue', 'commSave', 'sbrCommissionBtn', 'sbpCommissionSwitch', 'sbpCommissionTh']) {
+  for (const id of ['commissionModal', 'commKind', 'commFlow', 'commFrom', 'commTo', 'commBranches', 'commMode', 'commValue', 'commSave', 'sbrCommissionBtn', 'sbrCommissionSwitch', 'sbpCommissionNote', 'sbpCommissionTh']) {
     assert.match(html, new RegExp(`id="${id}"`), id);
   }
+  assert.doesNotMatch(html, /sbpCommissionSwitch/);
   assert.match(html, /\/static\/js\/commissions\.js/);
 });

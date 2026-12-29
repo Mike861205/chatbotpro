@@ -80,47 +80,27 @@
     return notes;
   }
 
-  function renderSbpCommissionBox() {
-    const box = $('#sbpCommissionBox');
+  // El interruptor vive en «Ventas por sucursal»; aquí sólo se explica qué se sumó.
+  function renderSbpCommissionNote() {
+    const note = $('#sbpCommissionNote');
     const info = SBP_DATA?.commissions;
-    if (!box) return;
-    box.hidden = !info;
-    if (!info) return;
-    const toggle = $('#sbpCommissionSwitch');
-    toggle.checked = Boolean(info.enabled);
-    toggle.disabled = !info.canManage;
-    $('#sbpCommissionBtn').hidden = !info.canManage;
-    let hint;
-    if (!info.enabled) {
-      hint = 'Apagado: el costo es sólo el de la receta. Enciéndelo para sumar lo que te cobran por lo vendido en plataformas y con terminal.';
-    } else if (info.total > 0) {
+    if (!note) return;
+    note.hidden = !info?.enabled;
+    if (note.hidden) return;
+    let text;
+    if (info.total > 0) {
       const parts = [];
       if (info.platform > 0) parts.push(`plataformas ${fmtMoney(info.platform)}`);
       if (info.terminal > 0) parts.push(`terminales ${fmtMoney(info.terminal)}`);
-      hint = `Se sumaron ${fmtMoney(info.total)} (${parts.join(' · ')}) sólo a lo vendido por esos medios.`;
-      if (info.estimated > 0) hint += ` De eso, ${fmtMoney(info.estimated)} es estimado con la conciliación más cercana porque esos días aún no se concilian.`;
+      text = `Comisiones sumadas al costo: ${fmtMoney(info.total)} (${parts.join(' · ')}), sólo a lo vendido por esos medios.`;
+      if (info.estimated > 0) text += ` De eso, ${fmtMoney(info.estimated)} es estimado con la conciliación más cercana porque esos días aún no se concilian.`;
     } else {
-      hint = info.reconciled
+      text = info.reconciled
         ? 'No hay comisión para las ventas de este periodo y filtro.'
-        : 'Todavía no hay conciliaciones cercanas a este periodo. Concilia aquí o en Bancos para que aparezcan.';
+        : 'Todavía no hay conciliaciones con periodo cercanas a estas fechas, así que no se sumó ninguna comisión.';
     }
-    if (info.enabled && info.unallocated > 0) hint += ` ${fmtMoney(info.unallocated)} conciliados no tienen ventas a las cuales asignarse.`;
-    $('#sbpCommissionHint').textContent = hint;
-  }
-
-  async function saveSbpCommissionSwitch(input) {
-    const includeCommissions = input.checked;
-    input.disabled = true;
-    try {
-      await api('/api/sales/by-product/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ includeCommissions }) });
-      toast(includeCommissions ? 'Las comisiones se suman al costo' : 'El costo vuelve a ser sólo el de la receta');
-      await loadSalesByProduct();
-    } catch (error) {
-      input.checked = !includeCommissions;
-      toast(error.message || 'No se pudo guardar el cambio', true);
-    } finally {
-      input.disabled = !SBP_DATA?.commissions?.canManage;
-    }
+    if (info.unallocated > 0) text += ` ${fmtMoney(info.unallocated)} de comisiones no se pudieron repartir entre productos.`;
+    note.textContent = text;
   }
 
   function syncSbpPeriodButtons() {
@@ -231,7 +211,7 @@
     if (!tbody || !tfoot) return;
 
     const rows = sbpFilteredProducts();
-    renderSbpCommissionBox();
+    renderSbpCommissionNote();
     renderSbpStats(rows);
     renderSbpBranchCards();
     const withCommissions = sbpWithCommissions();
@@ -631,8 +611,6 @@
     renderSbpTable();
   });
   $('#sbpRefreshBtn')?.addEventListener('click', () => loadSalesByProduct());
-  $('#sbpCommissionSwitch')?.addEventListener('change', (e) => saveSbpCommissionSwitch(e.currentTarget));
-  $('#sbpCommissionBtn')?.addEventListener('click', () => window.openCommissionModal?.({ onSaved: () => loadSalesByProduct() }));
   $('#sbpPdfBtn')?.addEventListener('click', exportSalesByProductPdf);
   $('#sbpPrintBtn')?.addEventListener('click', printSalesByProduct);
   $('#sbpExcelBtn')?.addEventListener('click', exportSalesByProductExcel);

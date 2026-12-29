@@ -11762,6 +11762,25 @@ kbd {
 .sbr-branch-table { min-width:1430px; }
 .sbr-branch-table tr.sbr-general-row td { background:#fffbeb; }
 .sbr-external-table td small { display:block; margin-top:3px; color:var(--muted); font-size:11px; }
+.sbr-date-head { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+.sbr-tx-time { display:inline-flex; align-items:center; gap:4px; padding:2px 7px; border-radius:999px; background:#f1f5f9; color:#0f172a; font-size:11px; font-weight:800; font-variant-numeric:tabular-nums; }
+.sbr-external-table small.sbr-sync-stamp { display:inline-flex; align-items:center; gap:4px; margin-top:4px; color:#1d4ed8; font-weight:700; font-variant-numeric:tabular-nums; }
+.sbr-external-table small.sbr-manual-stamp { display:inline-flex; align-items:center; gap:4px; margin-top:4px; color:#64748b; font-weight:600; font-variant-numeric:tabular-nums; }
+.exp-report-table small.exp-capture-time { display:flex; align-items:center; gap:4px; margin-top:3px; color:var(--muted); font-size:11px; font-weight:700; font-variant-numeric:tabular-nums; }
+.exp-report-table .exp-time-pill { display:inline-flex; align-items:center; gap:3px; padding:1px 6px; border-radius:999px; background:#f1f5f9; color:#0f172a; font-size:11px; font-weight:800; }
+.xe-date-time-row { display:grid; grid-template-columns:minmax(0, 1.35fr) minmax(110px, .85fr); gap:10px; }
+.cut-movements-box { margin-top:14px; padding:12px 14px; border:1px solid var(--border); border-radius:14px; background:#f8fafc; }
+.cut-movements-box h4 { margin:0 0 10px; font-size:13px; display:flex; align-items:center; gap:6px; color:var(--ink); }
+.cut-mov-list { display:flex; flex-direction:column; gap:7px; }
+.cut-mov-item { display:grid; grid-template-columns:auto auto minmax(0,1fr) auto; align-items:center; gap:10px; padding:7px 10px; border-radius:10px; background:#fff; border:1px solid #e2e8f0; font-size:12.5px; }
+.cut-mov-time { font-weight:800; color:#0f172a; font-variant-numeric:tabular-nums; display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
+.cut-mov-kind { padding:2px 8px; border-radius:999px; font-size:11px; font-weight:800; white-space:nowrap; }
+.cut-mov-kind.income { background:#dcfce7; color:#15803d; }
+.cut-mov-kind.expense { background:#fee2e2; color:#b91c1c; }
+.cut-mov-kind.withdrawal { background:#fef3c7; color:#b45309; }
+.cut-mov-note { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--ink-2); }
+.cut-mov-note small { color:var(--muted); margin-left:6px; }
+.cut-mov-amt { font-weight:800; font-variant-numeric:tabular-nums; white-space:nowrap; }
 .sbr-origin { display:inline-flex; padding:3px 9px; border-radius:999px; font-size:11px; font-weight:800; white-space:nowrap; }
 .sbr-origin-bancos { background:#eff6ff; color:#1d4ed8; }
 .sbr-origin-manual { background:#fef3c7; color:#b45309; }
@@ -14493,8 +14512,8 @@ body.cashier-mode #view-checador .chk-panel:not(#chkPanelAttendance) { display: 
 .web-pay-badge.pending { background: var(--amber); color: #111; }
 
 /* ── Comisiones de plataformas y terminales ── */
-.sbp-commission-box { margin-bottom:16px; flex-wrap:wrap; }
-.sbp-commission-box > div { flex:1 1 320px; min-width:0; }
+.sbp-commission-note { margin:0 0 16px; }
+.sbp-commission-note[hidden] { display:none !important; }
 .sbp-commission { color:#be185d; font-weight:800; }
 .modal.commission-modal { max-width:580px; padding:26px 28px 22px; }
 .commission-modal .field { margin-bottom:12px; }

@@ -20,7 +20,8 @@ const {
   accountCatalogJson,
 } = require('../utils/externalExpenses');
 const {
-  SETTINGS, PLATFORM_IDS, NO_CATEGORY, generateKey, hashKey, keyMatches, bearerToken, parseIds, isIsoDate, buildCutExport, buildExpenseExport,
+  SETTINGS, PLATFORM_IDS, NO_CATEGORY, generateKey, hashKey, keyMatches, bearerToken, parseIds, isIsoDate,
+  buildCutExport, buildExpenseExport, formatLocalTime,
 } = require('../utils/bancosExport');
 
 const router = express.Router();
@@ -43,11 +44,19 @@ function requireRealOwner(req, res, next) {
 }
 
 async function keyStatus(t) {
-  const [hash, hint, createdAt, lastUsedAt] = await Promise.all([
+  const [hash, hint, createdAt, lastUsedAt, externalSyncedAt, externalCount] = await Promise.all([
     getSetting(t, SETTINGS.hash, ''), getSetting(t, SETTINGS.hint, ''),
     getSetting(t, SETTINGS.createdAt, ''), getSetting(t, SETTINGS.lastUsedAt, ''),
+    getSetting(t, EXTERNAL_SETTINGS.syncedAt, ''), getSetting(t, EXTERNAL_SETTINGS.count, ''),
   ]);
-  return { configured: Boolean(hash), hint, createdAt: createdAt || null, lastUsedAt: lastUsedAt || null };
+  return {
+    configured: Boolean(hash),
+    hint,
+    createdAt: createdAt || null,
+    lastUsedAt: lastUsedAt || null,
+    externalSyncedAt: externalSyncedAt || null,
+    externalCount: externalCount ? Number(externalCount) || 0 : 0,
+  };
 }
 
 router.get('/bancos', requireAuth, requireRealOwner, async (req, res, next) => {
@@ -143,10 +152,13 @@ machine.get('/cuts', async (req, res, next) => {
     const to = String(req.query.to || '');
     if (!isIsoDate(from) || (to && !isIsoDate(to))) return res.status(400).json({ error: 'Usa fechas AAAA-MM-DD' });
     const t = req.itdb;
+    const nowIso = new Date().toISOString();
     const rows = await t.all(
-      `SELECT id, branch_id, branch_name, closed_at,
+      `SELECT id, branch_id, branch_name, opened_at, closed_at,
               to_char(opened_at AT TIME ZONE $1, 'YYYY-MM-DD') AS opened_date,
-              to_char(closed_at AT TIME ZONE $1, 'YYYY-MM-DD') AS closed_date
+              to_char(closed_at AT TIME ZONE $1, 'YYYY-MM-DD') AS closed_date,
+              to_char(opened_at AT TIME ZONE $1, 'HH24:MI') AS opened_time,
+              to_char(closed_at AT TIME ZONE $1, 'HH24:MI') AS closed_time
        FROM {s}.pos_sessions
        WHERE status = 'closed' AND closed_at IS NOT NULL
          AND closed_at >= ($2::date)::timestamp AT TIME ZONE $1
@@ -157,38 +169,46 @@ machine.get('/cuts', async (req, res, next) => {
     );
     res.json({
       timezone: t.timezone,
+      exportedAt: nowIso,
+      exportedTime: formatLocalTime(nowIso, t.timezone),
       truncated: rows.length > MAX_CUTS_LISTED,
       cuts: rows.slice(0, MAX_CUTS_LISTED).map((row) => ({
         id: Number(row.id),
         branchId: Number(row.branch_id) > 0 ? Number(row.branch_id) : null,
         branchName: row.branch_name || '',
+        openedAt: row.opened_at ? new Date(row.opened_at).toISOString() : null,
         closedAt: new Date(row.closed_at).toISOString(),
         openedDate: row.opened_date,
         closedDate: row.closed_date,
+        openedTime: row.opened_time || null,
+        closedTime: row.closed_time || null,
       })),
     });
   } catch (error) { next(error); }
 });
 
-// Detalle de hasta 30 cortes cerrados, con las cifras del cierre de caja.
+// Detalle de hasta 30 cortes cerrados, con las cifras del cierre de caja y horas de gastos/ingresos/retiros.
 machine.get('/cuts/detail', async (req, res, next) => {
   try {
     const ids = parseIds(req.query.ids);
     if (!ids.length) return res.status(400).json({ error: 'Indica los cortes a consultar' });
     const t = req.itdb;
+    const nowIso = new Date().toISOString();
     const sessions = await t.all(
       `SELECT id, status, branch_id, branch_name, opened_at, closed_at, opened_by, closed_by,
               opening_amount::float AS opening_amount, expected_amount::float AS expected_amount,
               closing_amount::float AS closing_amount, difference_amount::float AS difference_amount,
               to_char(opened_at AT TIME ZONE $2, 'YYYY-MM-DD') AS opened_date,
-              to_char(closed_at AT TIME ZONE $2, 'YYYY-MM-DD') AS closed_date
+              to_char(closed_at AT TIME ZONE $2, 'YYYY-MM-DD') AS closed_date,
+              to_char(opened_at AT TIME ZONE $2, 'HH24:MI') AS opened_time,
+              to_char(closed_at AT TIME ZONE $2, 'HH24:MI') AS closed_time
        FROM {s}.pos_sessions WHERE id = ANY($1::int[]) AND status = 'closed'
        ORDER BY closed_at, id`,
       [ids, t.timezone]
     );
     const cuts = [];
     for (const session of sessions) {
-      const [totals, expenseRows, expenseLines] = await Promise.all([
+      const [totals, expenseRows, expenseLines, movementLines] = await Promise.all([
         getSessionTotals(t, session.id),
         t.all(
           `SELECT COALESCE(NULLIF(trim(category_name), ''), $2) AS category, MAX(category_id) AS category_id,
@@ -203,11 +223,22 @@ machine.get('/cuts/detail', async (req, res, next) => {
            FROM {s}.pos_cash_movements WHERE session_id = $1 AND kind = 'expense' ORDER BY id`,
           [session.id, NO_CATEGORY]
         ),
+        t.all(
+          `SELECT id, kind, amount::float AS amount, note, created_by, created_at
+           FROM {s}.pos_cash_movements WHERE session_id = $1 AND kind IN ('income', 'withdrawal') ORDER BY id`,
+          [session.id]
+        ),
       ]);
-      cuts.push(buildCutExport(session, totals, expenseRows, expenseLines));
+      cuts.push(buildCutExport(session, totals, expenseRows, expenseLines, movementLines, { timezone: t.timezone }));
     }
     const found = new Set(cuts.map((cut) => cut.id));
-    res.json({ cuts, missing: ids.filter((id) => !found.has(id)) });
+    res.json({
+      timezone: t.timezone,
+      exportedAt: nowIso,
+      exportedTime: formatLocalTime(nowIso, t.timezone),
+      cuts,
+      missing: ids.filter((id) => !found.has(id)),
+    });
   } catch (error) { next(error); }
 });
 
@@ -221,6 +252,7 @@ machine.get('/expenses', async (req, res, next) => {
     if (!isIsoDate(from) || (to && !isIsoDate(to))) return res.status(400).json({ error: 'Usa fechas AAAA-MM-DD' });
     if (createdSince && Number.isNaN(Date.parse(createdSince))) return res.status(400).json({ error: 'Fecha de captura inválida' });
     const t = req.itdb;
+    const nowIso = new Date().toISOString();
     await ensureCostingSchema(t);
     const rows = await t.all(
       `SELECT e.id, e.branch_id, COALESCE(NULLIF(e.branch_name, ''), b.name, '') AS branch_name,
@@ -235,8 +267,10 @@ machine.get('/expenses', async (req, res, next) => {
     );
     res.json({
       timezone: t.timezone,
+      exportedAt: nowIso,
+      exportedTime: formatLocalTime(nowIso, t.timezone),
       truncated: rows.length > MAX_EXPENSES_LISTED,
-      expenses: rows.slice(0, MAX_EXPENSES_LISTED).map(buildExpenseExport),
+      expenses: rows.slice(0, MAX_EXPENSES_LISTED).map((row) => buildExpenseExport(row, { timezone: t.timezone })),
     });
   } catch (error) { next(error); }
 });

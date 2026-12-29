@@ -808,6 +808,7 @@ function externalRowView(row) {
     kind: row.kind,
     origin: row.origin || '',
     date: row.expense_date,
+    time: row.tx_time_label || '',
     branchKey: Number(row.branch_id) > 0 ? String(Number(row.branch_id)) : 'general',
     branchName: Number(row.branch_id) > 0 ? (row.branch_name || 'Sucursal') : 'Sin sucursal',
     concept: row.concept,
@@ -819,6 +820,9 @@ function externalRowView(row) {
     notes: row.notes || '',
     createdBy: row.created_by || '',
     createdAt: row.created_at_label || '',
+    recordedAt: row.recorded_at_label || '',
+    syncedAt: row.synced_at_label || '',
+    syncedTime: row.synced_time_label || '',
     // Una conciliación hecha aquí no se edita: se anula (se borra completa) y se vuelve a registrar.
     editable: row.source === 'manual' && row.origin !== 'reconciliation',
     deletable: row.source === 'manual',
@@ -952,6 +956,26 @@ router.get('/range', async (req, res, next) => {
              to_char(e.expense_date, 'YYYY-MM-DD') AS expense_date, e.concept, e.category_name,
              e.payment_method, e.account_name, e.amount::float AS amount, e.notes, e.created_by,
              to_char(e.created_at AT TIME ZONE '${TZ}', 'DD/MM/YYYY HH24:MI') AS created_at_label,
+             CASE
+               WHEN COALESCE(e.recorded_time, '') <> '' THEN e.recorded_time
+               WHEN e.recorded_at IS NOT NULL THEN to_char(e.recorded_at AT TIME ZONE '${TZ}', 'HH24:MI')
+               WHEN e.source = 'manual' THEN to_char(e.created_at AT TIME ZONE '${TZ}', 'HH24:MI')
+               ELSE ''
+             END AS tx_time_label,
+             CASE
+               WHEN e.recorded_at IS NOT NULL THEN to_char(e.recorded_at AT TIME ZONE '${TZ}', 'DD/MM/YYYY HH24:MI')
+               ELSE ''
+             END AS recorded_at_label,
+             CASE
+               WHEN e.synced_at IS NOT NULL THEN to_char(e.synced_at AT TIME ZONE '${TZ}', 'DD/MM/YYYY HH24:MI')
+               WHEN e.source = 'bancos' THEN to_char(e.created_at AT TIME ZONE '${TZ}', 'DD/MM/YYYY HH24:MI')
+               ELSE ''
+             END AS synced_at_label,
+             CASE
+               WHEN e.synced_at IS NOT NULL THEN to_char(e.synced_at AT TIME ZONE '${TZ}', 'HH24:MI')
+               WHEN e.source = 'bancos' THEN to_char(e.created_at AT TIME ZONE '${TZ}', 'HH24:MI')
+               ELSE ''
+             END AS synced_time_label,
              e.split_group, e.split_mode, e.split_total::float AS split_total,
              CASE WHEN e.split_group IS NULL THEN 1 ELSE (SELECT COUNT(*)::int FROM {s}.external_expenses g WHERE g.split_group = e.split_group) END AS split_count,
              e.recon_kind, to_char(e.period_from, 'YYYY-MM-DD') AS period_from, to_char(e.period_to, 'YYYY-MM-DD') AS period_to,
@@ -1062,6 +1086,7 @@ router.get('/range', async (req, res, next) => {
       // `cogs` siempre trae el costo real; `subtractCogs` dice si se restó en las utilidades.
       subtractCogs,
       canManageCogs: isBranchReport && req.user.role === 'owner',
+      includeProductCommissions: isBranchReport && (await getSetting(req.tdb, PRODUCT_COMMISSIONS_SETTING, '0')) === '1',
       branches: ownBranchOnly(req, branches, (row) => row.id).map((row) => ({ id: Number(row.id), name: row.name, active: Number(row.active) })),
       summary: {
         sales: summary.sales,
@@ -1106,13 +1131,19 @@ router.get('/range', async (req, res, next) => {
   }
 });
 
-// Enciende o apaga el costo de ventas en «Ventas por sucursal». Sólo cambia ese reporte.
+// Los dos interruptores de «Ventas por sucursal»: el costo de ventas (sólo cambia ese reporte) y las
+// comisiones como costo de los productos (se ve en «Ventas por producto»). Llega uno por petición.
 router.put('/branch-report/settings', requireModules('ventas'), async (req, res, next) => {
   try {
-    if (req.user.role !== 'owner') return res.status(403).json({ error: 'Sólo el dueño decide si se resta el costo de ventas' });
-    if (typeof req.body?.subtractCogs !== 'boolean') return res.status(400).json({ error: 'Indica si se resta el costo de ventas' });
-    await setSetting(req.tdb, BRANCH_REPORT_COGS_SETTING, req.body.subtractCogs ? '1' : '0');
-    res.json({ ok: true, subtractCogs: req.body.subtractCogs });
+    if (req.user.role !== 'owner') return res.status(403).json({ error: 'Sólo el dueño cambia los costos de los reportes' });
+    const { subtractCogs, includeCommissions } = req.body || {};
+    if (typeof includeCommissions === 'boolean') {
+      await setSetting(req.tdb, PRODUCT_COMMISSIONS_SETTING, includeCommissions ? '1' : '0');
+      return res.json({ ok: true, includeCommissions });
+    }
+    if (typeof subtractCogs !== 'boolean') return res.status(400).json({ error: 'Indica si se resta el costo de ventas' });
+    await setSetting(req.tdb, BRANCH_REPORT_COGS_SETTING, subtractCogs ? '1' : '0');
+    res.json({ ok: true, subtractCogs });
   } catch (error) { next(error); }
 });
 
@@ -1136,11 +1167,12 @@ async function insertManualExternal(tx, input, names, { createdBy, requestId = n
     const row = await tx.get(
       `INSERT INTO {s}.external_expenses
          (source, kind, origin, branch_id, branch_name, expense_date, concept, category_name, payment_method, amount, notes,
-          created_by, request_id, split_group, split_mode, split_total, created_at)
-       VALUES ('manual', 'expense', 'manual', $1, $2, $3::date, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, COALESCE($14::timestamptz, now()))
+          created_by, request_id, split_group, split_mode, split_total, created_at, recorded_at, recorded_time)
+       VALUES ('manual', 'expense', 'manual', $1, $2, $3::date, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+               COALESCE($14::timestamptz, now()), COALESCE($14::timestamptz, now()), $15)
        RETURNING id`,
       [item.branchId, names.get(item.branchId) || '', input.date, input.concept, input.category, input.paymentMethod, item.amount, input.notes,
-        createdBy, index === 0 ? requestId : null, group, group ? input.splitMode : '', group ? input.amount : null, createdAt]
+        createdBy, index === 0 ? requestId : null, group, group ? input.splitMode : '', group ? input.amount : null, createdAt, input.time || '']
     );
     ids.push(Number(row.id));
   }
@@ -1313,9 +1345,13 @@ router.get('/external-expenses/:id', requireModules('ventas'), async (req, res, 
     if (!rows.length) return res.status(404).json({ error: 'El gasto ya no existe' });
     const first = rows[0];
     const total = money(rows.reduce((sum, item) => sum + Number(item.amount || 0), 0));
+    const fallbackTime = first.created_at
+      ? new Intl.DateTimeFormat('en-GB', { timeZone: req.timezone || 'UTC', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(first.created_at))
+      : '';
     res.json({
       id: Number(row.id),
       date: first.expense_date instanceof Date ? first.expense_date.toISOString().slice(0, 10) : String(first.expense_date).slice(0, 10),
+      time: first.recorded_time || fallbackTime,
       concept: first.concept,
       category: first.category_name || '',
       paymentMethod: first.payment_method || 'transfer',
@@ -1405,16 +1441,6 @@ router.delete('/external-expenses/:id', requireModules('ventas'), async (req, re
   } catch (error) {
     next(error);
   }
-});
-
-// Enciende o apaga las comisiones como costo en «Ventas por producto».
-router.put('/by-product/settings', requireModules('ventas-productos'), async (req, res, next) => {
-  try {
-    if (req.user.role !== 'owner') return res.status(403).json({ error: 'Sólo el dueño decide si se suman las comisiones' });
-    if (typeof req.body?.includeCommissions !== 'boolean') return res.status(400).json({ error: 'Indica si se suman las comisiones' });
-    await setSetting(req.tdb, PRODUCT_COMMISSIONS_SETTING, req.body.includeCommissions ? '1' : '0');
-    res.json({ ok: true, includeCommissions: req.body.includeCommissions });
-  } catch (error) { next(error); }
 });
 
 // ───────────── Conciliar plataformas y terminales desde ChatbotPro ─────────────
@@ -1845,7 +1871,6 @@ router.get('/by-product', async (req, res, next) => {
       products,
       commissions: seesCommissions ? {
         enabled: withCommissions,
-        canManage: req.user.role === 'owner',
         total: money(totalCommissionRaw),
         platform: money(commissionTotals.platform),
         terminal: money(commissionTotals.terminal),

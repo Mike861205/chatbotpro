@@ -3330,6 +3330,33 @@ router.get('/cuts', async (req, res, next) => {
             FROM cut_base ps ${rowWhereSql} ORDER BY ps.opened_at DESC, ps.id DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
       [...params, pageSize, (page - 1) * pageSize]
     );
+    const sessionIds = rows.map((row) => Number(row.id)).filter((id) => Number.isInteger(id) && id > 0);
+    const movementRows = sessionIds.length
+      ? await req.tdb.all(
+        `SELECT id, session_id, kind, amount::float AS amount, note, created_by, COALESCE(category_name, '') AS category_name,
+                to_char(created_at AT TIME ZONE '${tz}', 'DD/MM/YYYY HH24:MI') AS created_at,
+                to_char(created_at AT TIME ZONE '${tz}', 'HH24:MI') AS created_time
+           FROM {s}.pos_cash_movements
+          WHERE session_id = ANY($1::int[])
+          ORDER BY id ASC`,
+        [sessionIds]
+      )
+      : [];
+    const movementsBySession = new Map();
+    for (const mov of movementRows) {
+      const sid = Number(mov.session_id);
+      if (!movementsBySession.has(sid)) movementsBySession.set(sid, []);
+      movementsBySession.get(sid).push({
+        id: Number(mov.id),
+        kind: mov.kind,
+        amount: n(mov.amount),
+        note: mov.note || '',
+        created_by: mov.created_by || '',
+        category_name: mov.category_name || '',
+        created_at: mov.created_at || '',
+        created_time: mov.created_time || '',
+      });
+    }
     const enriched = await Promise.all(rows.map(async (row) => {
       const totals = await getSessionTotals(req.tdb, row.id);
       const { prev_id, prev_closing_amount, prev_closed_by, prev_closed_at, ...session } = row;
@@ -3338,6 +3365,7 @@ router.get('/cuts', async (req, res, next) => {
         expected_cash: row.status === 'closed' ? n(row.expected_amount) : expectedCashForSession(row, totals),
         opening_check: cutOpeningCheck(row),
         totals,
+        cash_movements: movementsBySession.get(Number(row.id)) || [],
       };
     }));
     const branches = isCashier

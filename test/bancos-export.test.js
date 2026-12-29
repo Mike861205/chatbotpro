@@ -54,35 +54,56 @@ const expenseLineRows = [
   { id: 904, category: 'COCA COLA', category_id: 4, amount: 0, note: 'ajuste en cero', created_by: 'x', created_at: null },
 ];
 
-test('cada gasto de caja se exporta con su concepto, monto y quién lo capturó', () => {
-  const cut = be.buildCutExport(session, totals, expenseRows, expenseLineRows);
+test('cada gasto de caja se exporta con su concepto, monto, quién lo capturó y su hora local', () => {
+  const cut = be.buildCutExport(session, totals, expenseRows, expenseLineRows, [], { timezone: 'America/Mexico_City' });
   assert.deepEqual(cut.expenseLines.map((line) => line.id), [901, 902, 903], 'ordenados y sin montos en cero');
   assert.deepEqual(cut.expenseLines[0], {
-    id: 901, category: 'COCA COLA', categoryId: 4, amount: 420, note: 'Coca auroras', createdBy: 'mike1000', createdAt: '2026-12-19T18:00:00.000Z',
+    id: 901, category: 'COCA COLA', categoryId: 4, amount: 420, note: 'Coca auroras', createdBy: 'mike1000',
+    createdAt: '2026-12-19T18:00:00.000Z', createdDate: '2026-12-19', createdTime: '12:00',
   });
+  assert.equal(cut.openedTime, '09:00');
+  assert.equal(cut.closedTime, '00:30');
   assert.equal(cut.expenseLines[2].note, '', 'la nota en blanco se limpia');
   // Los renglones suman lo mismo que los gastos agrupados por categoría.
   assert.equal(cut.expenseLines.reduce((sum, line) => sum + line.amount, 0), cut.expenses.reduce((sum, row) => sum + row.amount, 0));
   // Si cambia un renglón (por ejemplo se borra un gasto), el corte cambia de hash.
-  const without = be.buildCutExport(session, totals, expenseRows, expenseLineRows.filter((r) => r.id !== 902));
+  const without = be.buildCutExport(session, totals, expenseRows, expenseLineRows.filter((r) => r.id !== 902), [], { timezone: 'America/Mexico_City' });
   assert.notEqual(cut.hash, without.hash);
   // Un corte sin renglones sigue siendo válido.
   assert.deepEqual(be.buildCutExport(session, totals, expenseRows).expenseLines, []);
 });
 
-test('un gasto del módulo Gastos se exporta con sucursal, fecha, categoría y monto', () => {
+test('los ingresos y retiros manuales de caja también se exportan con su hora exacta', () => {
+  const movementRows = [
+    { id: 105, kind: 'withdrawal', amount: 600, note: 'Retiro parcial bóveda', created_by: 'caja.lomas', created_at: '2026-12-19T22:15:00Z' },
+    { id: 102, kind: 'income', amount: 350, note: 'Cambio morralla', created_by: 'mike1000', created_at: '2026-12-19T16:45:00Z' },
+    { id: 108, kind: 'income', amount: 0, note: 'En cero', created_by: 'x', created_at: '2026-12-19T17:00:00Z' },
+  ];
+  const cut = be.buildCutExport(session, totals, expenseRows, expenseLineRows, movementRows, { timezone: 'America/Mexico_City' });
+  assert.deepEqual(cut.incomeLines, [{
+    id: 102, kind: 'income', amount: 350, note: 'Cambio morralla', createdBy: 'mike1000',
+    createdAt: '2026-12-19T16:45:00.000Z', createdDate: '2026-12-19', createdTime: '10:45',
+  }]);
+  assert.deepEqual(cut.withdrawalLines, [{
+    id: 105, kind: 'withdrawal', amount: 600, note: 'Retiro parcial bóveda', createdBy: 'caja.lomas',
+    createdAt: '2026-12-19T22:15:00.000Z', createdDate: '2026-12-19', createdTime: '16:15',
+  }]);
+});
+
+test('un gasto del módulo Gastos se exporta con sucursal, fecha, hora local, categoría y monto', () => {
   const row = {
     id: 77, branch_id: 3, branch_name: ' Auroras ', expense_date: '2026-12-18', concept: ' Coca auroras ', notes: '',
-    amount: '420.5', category_id: 4, category_name: 'COCA COLA', created_by: 'mike1000', created_at: '2026-12-18T17:00:00Z',
+    amount: '420.5', category_id: 4, category_name: 'COCA COLA', created_by: 'mike1000', created_at: '2026-12-18T17:35:00Z',
   };
-  const expense = be.buildExpenseExport(row);
+  const expense = be.buildExpenseExport(row, { timezone: 'America/Mexico_City' });
   assert.deepEqual({ ...expense, hash: undefined }, {
     id: 77, branchId: 3, branchName: 'Auroras', expenseDate: '2026-12-18', concept: 'Coca auroras', notes: '', amount: 420.5,
-    categoryId: 4, category: 'COCA COLA', createdBy: 'mike1000', createdAt: '2026-12-18T17:00:00.000Z', hash: undefined,
+    categoryId: 4, category: 'COCA COLA', createdBy: 'mike1000', createdAt: '2026-12-18T17:35:00.000Z',
+    createdDate: '2026-12-18', createdTime: '11:35', hash: undefined,
   });
   assert.match(expense.hash, /^[a-f0-9]{64}$/);
-  assert.equal(be.buildExpenseExport({ ...row }).hash, expense.hash, 'mismo gasto, mismo hash');
-  assert.notEqual(be.buildExpenseExport({ ...row, amount: 400 }).hash, expense.hash);
+  assert.equal(be.buildExpenseExport({ ...row }, { timezone: 'America/Mexico_City' }).hash, expense.hash, 'mismo gasto, mismo hash');
+  assert.notEqual(be.buildExpenseExport({ ...row, amount: 400 }, { timezone: 'America/Mexico_City' }).hash, expense.hash);
   // Sin sucursal ni categoría.
   const loose = be.buildExpenseExport({ ...row, branch_id: null, branch_name: '', category_id: null, category_name: '' });
   assert.equal(loose.branchId, null);

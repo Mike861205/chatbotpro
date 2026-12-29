@@ -90,6 +90,11 @@ async function ensureExternalExpensesSchema(t) {
     ALTER TABLE {s}.external_expenses ADD COLUMN IF NOT EXISTS recon_gross NUMERIC(14,2);
     ALTER TABLE {s}.external_expenses ADD COLUMN IF NOT EXISTS recon_deposit NUMERIC(14,2);
     CREATE INDEX IF NOT EXISTS idx_external_expenses_period ON {s}.external_expenses(period_to) WHERE period_from IS NOT NULL;
+    -- Hora original del movimiento (cuando Bancos la envía o al capturar a mano) y hora exacta en que
+    -- sincronizó con Bancos, para distinguir el instante del gasto frente a la sincronización API.
+    ALTER TABLE {s}.external_expenses ADD COLUMN IF NOT EXISTS recorded_at TIMESTAMPTZ;
+    ALTER TABLE {s}.external_expenses ADD COLUMN IF NOT EXISTS recorded_time TEXT NOT NULL DEFAULT '';
+    ALTER TABLE {s}.external_expenses ADD COLUMN IF NOT EXISTS synced_at TIMESTAMPTZ;
     -- Gastos de Bancos que el dueño quitó de ChatbotPro. Va aparte porque cada foto de Bancos
     -- borra y vuelve a crear sus renglones; la referencia de Bancos es lo que no cambia.
     CREATE TABLE IF NOT EXISTS {s}.external_expense_exclusions (
@@ -114,6 +119,24 @@ function isIsoDate(value) {
 
 function cleanText(value, max) {
   return String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+/** Hora opcional HH:MM (o HH:MM:SS → HH:MM); cadena vacía si no es válida. */
+function normalizeOptionalTime(value) {
+  const match = /^([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$/.exec(String(value ?? '').trim());
+  return match ? `${match[1]}:${match[2]}` : '';
+}
+
+/** Instante ISO opcional enviado por Bancos (recordedAt, createdAt, timestamp o datetime). */
+function normalizeOptionalTimestamp(raw) {
+  const candidate = raw?.recordedAt ?? raw?.createdAt ?? raw?.timestamp ?? raw?.datetime ?? '';
+  const text = String(candidate ?? '').trim();
+  if (!text || (!text.includes('T') && !text.includes(':'))) return null;
+  const parsed = new Date(text);
+  if (Number.isNaN(parsed.getTime())) return null;
+  const year = parsed.getUTCFullYear();
+  if (year < 2000 || year > 2100) return null;
+  return parsed.toISOString();
 }
 
 /**
@@ -142,6 +165,8 @@ function normalizeBancosSnapshot(body, branchIds) {
     const kind = KINDS.has(raw?.kind) ? raw.kind : 'expense';
     // Sólo una comisión trae conciliación; un Bancos sin actualizar no la manda y queda vacía.
     const recon = kind === 'commission' ? normalizeReconInfo(raw?.recon) : null;
+    const recordedAt = normalizeOptionalTimestamp(raw);
+    const recordedTime = normalizeOptionalTime(raw?.time ?? raw?.recordedTime ?? raw?.createdTime);
     byRef.set(ref, {
       ref,
       date,
@@ -159,6 +184,8 @@ function normalizeBancosSnapshot(body, branchIds) {
       reconFlow: recon?.flow ?? null,
       periodFrom: recon?.from ?? null,
       periodTo: recon?.to ?? null,
+      recordedAt,
+      recordedTime,
     });
   }
   const rows = [...byRef.values()].sort((a, b) => (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0));
@@ -198,25 +225,58 @@ function snapshotHash(from, rows) {
 }
 
 /** Reemplaza todos los gastos de Bancos por la foto recibida (dentro de la transacción `tx`). */
-async function replaceBancosExpenses(tx, rows) {
+async function replaceBancosExpenses(tx, rows, syncedAtIso = new Date().toISOString()) {
+  const previous = typeof tx.all === 'function'
+    ? await tx.all(
+      `SELECT source_ref, created_at, recorded_at, recorded_time, synced_at,
+              to_char(expense_date, 'YYYY-MM-DD') AS expense_date,
+              amount::float AS amount, concept, category_name, account_name
+       FROM {s}.external_expenses WHERE source = 'bancos'`
+    )
+    : [];
+  const prevByRef = new Map((previous || []).map((item) => [item.source_ref, item]));
   await tx.run("DELETE FROM {s}.external_expenses WHERE source = 'bancos'");
   for (let i = 0; i < rows.length; i += 500) {
-    const batch = rows.slice(i, i + 500);
+    const batch = rows.slice(i, i + 500).map((row) => {
+      const prev = prevByRef.get(row.ref);
+      const unchangedRow = Boolean(
+        prev
+        && prev.expense_date === row.date
+        && money(prev.amount) === money(row.amount)
+        && prev.concept === row.concept
+        && (prev.category_name || '') === (row.category || '')
+        && (prev.account_name || '') === (row.account || '')
+      );
+      const prevCreated = prev?.created_at ? new Date(prev.created_at).toISOString() : null;
+      const prevRecorded = prev?.recorded_at ? new Date(prev.recorded_at).toISOString() : null;
+      const prevSynced = prev?.synced_at ? new Date(prev.synced_at).toISOString() : prevCreated;
+      return {
+        ...row,
+        createdAt: prevCreated || syncedAtIso,
+        recordedAt: row.recordedAt || prevRecorded || null,
+        recordedTime: row.recordedTime || prev?.recorded_time || '',
+        syncedAt: (unchangedRow && prevSynced) ? prevSynced : syncedAtIso,
+      };
+    });
     const column = (key) => batch.map((row) => row[key]);
     await tx.run(
       `INSERT INTO {s}.external_expenses
          (source, source_ref, kind, origin, branch_id, branch_name, expense_date, concept, category_name,
-          payment_method, account_name, amount, notes, created_by, recon_group, recon_kind, recon_flow, period_from, period_to)
+          payment_method, account_name, amount, notes, created_by, recon_group, recon_kind, recon_flow,
+          period_from, period_to, created_at, recorded_at, recorded_time, synced_at)
        SELECT 'bancos', ref, kind, origin, branch_id, branch_name, expense_date, concept, category,
-              '', account, amount, notes, 'Bancos', recon_group, recon_kind, recon_flow, period_from, period_to
+              '', account, amount, notes, 'Bancos', recon_group, recon_kind, recon_flow,
+              period_from, period_to, created_at, recorded_at, recorded_time, synced_at
        FROM unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::text[], $6::date[], $7::text[], $8::text[],
-                   $9::text[], $10::numeric[], $11::text[], $12::text[], $13::text[], $14::text[], $15::date[], $16::date[])
+                   $9::text[], $10::numeric[], $11::text[], $12::text[], $13::text[], $14::text[], $15::date[], $16::date[],
+                   $17::timestamptz[], $18::timestamptz[], $19::text[], $20::timestamptz[])
          AS x(ref, kind, origin, branch_id, branch_name, expense_date, concept, category, account, amount, notes,
-              recon_group, recon_kind, recon_flow, period_from, period_to)`,
+              recon_group, recon_kind, recon_flow, period_from, period_to, created_at, recorded_at, recorded_time, synced_at)`,
       [
         column('ref'), column('kind'), column('origin'), column('branchId'), column('branchName'), column('date'),
         column('concept'), column('category'), column('account'), column('amount'), column('notes'),
         column('reconGroup'), column('reconKind'), column('reconFlow'), column('periodFrom'), column('periodTo'),
+        column('createdAt'), column('recordedAt'), column('recordedTime'), column('syncedAt'),
       ]
     );
   }
@@ -352,9 +412,14 @@ function parseManualExternalExpense(body = {}) {
     }
   }
 
+  const rawTime = String(body.time ?? '').trim();
+  const time = rawTime ? normalizeOptionalTime(rawTime) : '';
+  if (rawTime && !time) return { error: 'Selecciona una hora válida (HH:MM)' };
+
   const paymentMethod = Object.hasOwn(PAYMENT_METHODS, body.paymentMethod) ? body.paymentMethod : 'transfer';
   return {
     date,
+    time,
     concept,
     amount,
     branchId: allocations[0].branchId,
@@ -372,6 +437,8 @@ module.exports = {
   SETTINGS,
   ensureExternalExpensesSchema,
   normalizeBancosSnapshot,
+  normalizeOptionalTime,
+  normalizeOptionalTimestamp,
   normalizeAccountCatalog,
   parseAccountCatalog,
   accountCatalogJson,

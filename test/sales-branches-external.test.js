@@ -295,9 +295,87 @@ test('costo de ventas: sólo «Ventas por sucursal» puede apagarlo, nace encend
   assert.match(route, /salesResult\(subtractCogs \? row : \{ \.\.\.row, cogs: 0 \}\)/);
   const save = route.slice(route.indexOf("router.put('/branch-report/settings'"), route.indexOf('Gastos externos capturados a mano'));
   assert.match(save, /req\.user\.role !== 'owner'\) return res\.status\(403\)/);
-  assert.match(save, /typeof req\.body\?\.subtractCogs !== 'boolean'/);
+  assert.match(save, /typeof subtractCogs !== 'boolean'/);
   const app = read('public/js/app.js');
   // El reporte general llama a la misma ruta sin pedir el modo por sucursal.
   assert.equal((app.match(/report: 'branches'/g) || []).length, 1);
   assert.match(read('public/app.html'), /id="sbrCogsSwitch" checked/);
+});
+
+test('horas en transacciones de Bancos y manuales: conserva hora original, hora de sincronización API y valida hora manual', async () => {
+  const { replaceBancosExpenses } = require('../src/utils/externalExpenses');
+  const snap = normalizeBancosSnapshot({
+    from: '2026-12-21',
+    expenses: [
+      row({ ref: 'tx:withIso', createdAt: '2026-12-28T19:45:00Z', time: '13:45:22' }),
+      row({ ref: 'tx:changed', amount: 900 }),
+      row({ ref: 'tx:newOne', amount: 300, time: '16:20' }),
+    ],
+  }, new Set([2]));
+  assert.equal(snap.error, undefined);
+  const byRef = Object.fromEntries(snap.rows.map((r) => [r.ref, r]));
+  assert.equal(byRef['tx:withIso'].recordedAt, '2026-12-28T19:45:00.000Z');
+  assert.equal(byRef['tx:withIso'].recordedTime, '13:45');
+  assert.equal(byRef['tx:newOne'].recordedTime, '16:20');
+
+  // Simular reemplazo conservando synced_at en filas sin cambios y actualizando en filas nuevas o modificadas.
+  let insertedArgs = null;
+  const fakeTx = {
+    all: async () => [
+      {
+        source_ref: 'tx:withIso',
+        created_at: '2026-12-28T20:00:00.000Z',
+        recorded_at: '2026-12-28T19:45:00.000Z',
+        recorded_time: '13:45',
+        synced_at: '2026-12-28T20:00:00.000Z',
+        expense_date: '2026-12-21',
+        amount: 1500,
+        concept: 'Honorarios contador',
+        category_name: 'CONTADOR',
+        account_name: 'MIKE',
+      },
+      {
+        source_ref: 'tx:changed',
+        created_at: '2026-12-28T20:00:00.000Z',
+        recorded_at: null,
+        recorded_time: '10:15',
+        synced_at: '2026-12-28T20:00:00.000Z',
+        expense_date: '2026-12-21',
+        amount: 500, // antes era 500, ahora llega en 900 -> debe actualizar synced_at
+        concept: 'Honorarios contador',
+        category_name: 'CONTADOR',
+        account_name: 'MIKE',
+      },
+    ],
+    run: async (sql, params) => {
+      if (sql.includes('INSERT INTO')) insertedArgs = params;
+    },
+  };
+  await replaceBancosExpenses(fakeTx, snap.rows, '2026-12-29T17:30:00.000Z');
+  assert.ok(insertedArgs, 'inserta el lote con columnas de tiempo');
+  const refs = insertedArgs[0];
+  const createdCol = insertedArgs[16];
+  const recordedTimeCol = insertedArgs[18];
+  const syncedCol = insertedArgs[19];
+  const idxUnchanged = refs.indexOf('tx:withIso');
+  const idxChanged = refs.indexOf('tx:changed');
+  const idxNew = refs.indexOf('tx:newOne');
+  assert.equal(syncedCol[idxUnchanged], '2026-12-28T20:00:00.000Z', 'sin cambios conserva su hora original de sincronización');
+  assert.equal(syncedCol[idxChanged], '2026-12-29T17:30:00.000Z', 'modificado actualiza hora de sincronización');
+  assert.equal(createdCol[idxChanged], '2026-12-28T20:00:00.000Z', 'conserva created_at de primera importación');
+  assert.equal(recordedTimeCol[idxChanged], '10:15', 'conserva hora registrada previa');
+  assert.equal(syncedCol[idxNew], '2026-12-29T17:30:00.000Z', 'nuevo gasto toma la hora actual de sincronización');
+
+  // Hora opcional en gasto externo manual
+  const manualWithTime = parseManualExternalExpense({ date: '2026-12-29', time: '14:05', concept: 'Pago IMSS', amount: 1200 });
+  assert.equal(manualWithTime.error, undefined);
+  assert.equal(manualWithTime.time, '14:05');
+  assert.match(parseManualExternalExpense({ date: '2026-12-29', time: '25:99', concept: 'Pago IMSS', amount: 1200 }).error, /hora/);
+
+  // Interfaz muestra etiquetas de hora y sincronización API
+  assert.match(read('public/app.html'), /id="externalExpenseTime"/);
+  assert.match(read('public/js/app.js'), /Sincronizado API/);
+  assert.match(read('public/js/app.js'), /sbr-tx-time/);
+  assert.match(read('public/js/app.js'), /exp-time-pill/);
+  assert.match(read('public/js/app.js'), /cut-movements-box/);
 });

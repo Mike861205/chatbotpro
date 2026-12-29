@@ -3206,8 +3206,45 @@ async function saveSbrCogsSwitch(input) {
   }
 }
 
+// Comisiones como costo de los productos: se decide aquí y se ve en «Ventas por producto». Las
+// utilidades de este reporte no cambian, porque ya restan las comisiones en su propia columna.
+function renderSbrCommissionSwitch() {
+  const data = SBR.data;
+  const box = $('#sbrCommissionBox');
+  if (box) box.hidden = !data?.canManageCogs;
+  const on = Boolean(data?.includeProductCommissions);
+  if ($('#sbrCommissionSwitch')) $('#sbrCommissionSwitch').checked = on;
+  if (!$('#sbrCommissionHint')) return;
+  let hint = on
+    ? 'Encendido: en «Ventas por producto», lo vendido por plataforma y terminal carga además su comisión.'
+    : 'Apagado: en «Ventas por producto» el costo es sólo el de la receta.';
+  hint += ' Las utilidades de este reporte no cambian: aquí las comisiones ya restan en su columna.';
+  // Sin periodo no se sabe a qué ventas tocan: pasa con lo que mandó Bancos antes de actualizarse.
+  const loose = (data?.external?.rows || [])
+    .filter((row) => row.kind === 'commission' && row.counted && !row.periodFrom)
+    .reduce((sum, row) => sum + Number(row.amount || 0), 0);
+  if (loose > 0) hint += ` Ojo: ${fmtMoney(loose)} en comisiones llegaron sin periodo y todavía no se pueden repartir entre productos; en Bancos pulsa «Sincronizar ahora».`;
+  $('#sbrCommissionHint').textContent = hint;
+}
+
+async function saveSbrCommissionSwitch(input) {
+  const includeCommissions = input.checked;
+  input.disabled = true;
+  try {
+    await api('/api/sales/branch-report/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ includeCommissions }) });
+    toast(includeCommissions ? 'Las comisiones se suman al costo de los productos' : 'El costo de los productos vuelve a ser sólo el de la receta');
+    await loadSalesBranches();
+  } catch (error) {
+    input.checked = !includeCommissions;
+    toast(error.message || 'No se pudo guardar el cambio', true);
+  } finally {
+    input.disabled = false;
+  }
+}
+
 function renderSalesBranches() {
   renderSbrCogsSwitch();
+  renderSbrCommissionSwitch();
   renderSbrSummary();
   renderSbrTable();
   renderSbrExternal();
@@ -3436,13 +3473,19 @@ function renderSbrExternal() {
       : emptyHTML('ph-bank', 'Sin gastos externos en este periodo', 'Agrega aquí pagos como contador, IMSS, impuestos o publicidad, o regístralos en Bancos.');
     return;
   }
-  host.innerHTML = `<table class="sbr-external-table"><thead><tr><th>Fecha</th><th>Sucursal</th><th>Concepto</th><th>Origen</th><th>Monto</th><th></th></tr></thead><tbody>${pageRows.map((row) => `<tr class="${row.counted === false ? 'is-excluded' : ''}">
-      <td><b>${esc(sbrDateLabel(row.date))}</b>${row.source === 'manual' && row.createdAt ? `<small>Capturado ${esc(row.createdAt)}${row.createdBy ? ` · ${esc(row.createdBy)}` : ''}</small>` : ''}</td>
+  host.innerHTML = `<table class="sbr-external-table"><thead><tr><th>Fecha y hora</th><th>Sucursal</th><th>Concepto</th><th>Origen</th><th>Monto</th><th></th></tr></thead><tbody>${pageRows.map((row) => {
+    const timeBadge = row.time ? `<span class="sbr-tx-time" title="Hora de la transacción"><i class="ph-bold ph-clock"></i> ${esc(row.time)}</span>` : '';
+    const stampHtml = row.source === 'manual'
+      ? (row.createdAt ? `<small class="sbr-manual-stamp"><i class="ph-bold ph-pencil-simple-line"></i> ${row.origin === 'reconciliation' ? 'Conciliado manual' : 'Capturado manual'} ${esc(row.createdAt)}${row.createdBy ? ` · ${esc(row.createdBy)}` : ''}</small>` : '')
+      : `${row.recordedAt ? `<small class="sbr-manual-stamp"><i class="ph-bold ph-bank"></i> Mov. Bancos ${esc(row.recordedAt)}</small>` : ''}${row.syncedAt || row.createdAt ? `<small class="sbr-sync-stamp"><i class="ph-bold ph-arrows-clockwise"></i> Sincronizado API ${esc(row.syncedAt || row.createdAt)}</small>` : ''}`;
+    return `<tr class="${row.counted === false ? 'is-excluded' : ''}">
+      <td><div class="sbr-date-head"><b>${esc(sbrDateLabel(row.date))}</b>${timeBadge}</div>${stampHtml}</td>
       <td>${sbrExternalBranchCell(row)}</td>
       <td><b>${esc(row.concept)}</b>${row.categoryName ? `<small><span class="sbr-category-tag">${esc(row.categoryName)}</span></small>` : ''}${row.notes ? `<small>${esc(row.notes)}</small>` : ''}</td>
       <td><span class="sbr-origin sbr-origin-${row.source === 'manual' ? 'manual' : 'bancos'}">${esc(sbrOriginLabel(row))}</span>${row.accountName || row.paymentLabel ? `<small>${esc(row.accountName || row.paymentLabel)}</small>` : ''}${row.counted === false ? sbrExcludedNote(row) : ''}</td>
       <td>${row.counted === false ? `<b class="sbr-amount-off">${fmtMoney(row.amount)}</b><small>No resta</small>` : `<b class="sales-value-loss">${fmtMoney(row.amount)}</b>`}</td>
-      <td class="sbr-external-actions">${sbrExternalActions(row, canManage)}</td></tr>`).join('')}</tbody></table>`;
+      <td class="sbr-external-actions">${sbrExternalActions(row, canManage)}</td></tr>`;
+  }).join('')}</tbody></table>`;
 }
 
 /* Cuentas de Bancos que cuentan aquí: el dueño enciende o apaga cada cuenta. Bancos no se toca. */
@@ -3727,11 +3770,28 @@ async function createXeCategory() {
   }
 }
 
+function businessLocalTimeNow() {
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: businessTimeZone(),
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(new Date());
+    const hh = parts.find((p) => p.type === 'hour')?.value;
+    const mm = parts.find((p) => p.type === 'minute')?.value;
+    return hh && mm ? `${hh === '24' ? '00' : hh}:${mm}` : '';
+  } catch {
+    return new Date().toTimeString().slice(0, 5);
+  }
+}
+
 function fillExternalExpenseForm(detail = null) {
   $('#externalExpenseModalTitle').textContent = detail ? 'Editar gasto externo' : 'Agregar gasto externo';
   $('#externalExpenseSubmit').innerHTML = `<i class="ph-bold ph-floppy-disk"></i> ${detail ? 'Guardar cambios' : 'Guardar gasto'}`;
   $('#externalExpenseId').value = detail ? String(detail.id) : '';
   $('#externalExpenseDate').value = detail?.date || businessIsoDate();
+  if ($('#externalExpenseTime')) $('#externalExpenseTime').value = detail ? (detail.time || '') : businessLocalTimeNow();
   $('#externalExpenseConcept').value = detail?.concept || '';
   $('#externalExpenseAmount').value = detail ? Number(detail.amount).toFixed(2) : '';
   $('#externalExpenseNotes').value = detail?.notes || '';
@@ -3837,6 +3897,7 @@ $('#externalExpenseForm')?.addEventListener('submit', async (event) => {
   }
   const payload = {
     date: $('#externalExpenseDate').value,
+    time: $('#externalExpenseTime')?.value || '',
     branches: [...XE.branches],
     split: XE.split,
     allocations: allocations.map((item) => ({ branch: item.key, amount: item.amount })),
@@ -3941,6 +4002,7 @@ $('#sbrEndDate')?.addEventListener('change', () => setSbrRange('custom'));
 $('#sbrBranch')?.addEventListener('change', (event) => { SBR.branch = String(event.target.value || 'all'); loadSalesBranches(); });
 $('#sbrRefreshBtn')?.addEventListener('click', () => loadSalesBranches());
 $('#sbrCogsSwitch')?.addEventListener('change', (event) => saveSbrCogsSwitch(event.currentTarget));
+$('#sbrCommissionSwitch')?.addEventListener('change', (event) => saveSbrCommissionSwitch(event.currentTarget));
 $('#sbrAddExternalBtn')?.addEventListener('click', () => openExternalExpenseModal());
 $('#sbrCommissionBtn')?.addEventListener('click', () => window.openCommissionModal?.({ onSaved: () => loadSalesBranches() }));
 $('#sbrBancosAccountsBtn')?.addEventListener('click', () => openBancosAccountsModal());
@@ -4743,11 +4805,18 @@ function renderExpenseTable(expenses) {
     return;
   }
   const pageRows = rows.slice((COSTING_EXPENSE_PAGE - 1) * COSTING_EXPENSE_PAGE_SIZE, COSTING_EXPENSE_PAGE * COSTING_EXPENSE_PAGE_SIZE);
-  host.innerHTML = `<table class="exp-report-table"><thead><tr><th>Fecha</th><th>Concepto</th><th>Categoría</th><th>Sucursal</th><th>Registró</th><th class="exp-amount">Monto</th><th>Acciones</th></tr></thead><tbody>${pageRows.map((expense) => `<tr>
-    <td>${esc(String(expense.expense_date || '').slice(0, 10))}</td><td><b>${esc(expense.concept)}</b>${expense.notes ? `<small class="costing-expense-note">${esc(expense.notes)}</small>` : ''}</td>
+  host.innerHTML = `<table class="exp-report-table"><thead><tr><th>Fecha y hora</th><th>Concepto</th><th>Categoría</th><th>Sucursal</th><th>Registró</th><th class="exp-amount">Monto</th><th>Acciones</th></tr></thead><tbody>${pageRows.map((expense) => {
+    const capParts = String(expense.created_at || '').trim().split(/\s+/);
+    const capTime = capParts[1] || '';
+    const timeHtml = capTime
+      ? `<small class="exp-capture-time"><span class="exp-time-pill"><i class="ph-bold ph-clock"></i> ${esc(capTime)}</span><span>reg. ${esc(expense.created_at)}</span></small>`
+      : '';
+    return `<tr>
+    <td><b>${esc(String(expense.expense_date || '').slice(0, 10))}</b>${timeHtml}</td><td><b>${esc(expense.concept)}</b>${expense.notes ? `<small class="costing-expense-note">${esc(expense.notes)}</small>` : ''}</td>
     <td>${expenseCategoryTag(expense)}</td><td>${esc(expense.branch_name)}</td>
     <td><span class="exp-who">${esc(expense.created_by || '—')}<small>${expense.source === 'pos' ? 'Punto de venta' : 'Manual'}</small></span></td><td class="exp-amount"><b>${fmtMoney(expense.amount)}</b></td>
-    <td>${expense.locked ? PAST_EXPENSE_LOCK : ME?.role === 'owner' || isCashierUser() ? `<button type="button" class="btn btn-ghost btn-sm costing-delete-expense" data-expense-id="${expense.id}" title="Borrar operación" aria-label="Borrar operación ${esc(expense.concept)}"><i class="ph-bold ph-trash"></i> Borrar</button>` : ''}</td></tr>`).join('')}</tbody></table>`;
+    <td>${expense.locked ? PAST_EXPENSE_LOCK : ME?.role === 'owner' || isCashierUser() ? `<button type="button" class="btn btn-ghost btn-sm costing-delete-expense" data-expense-id="${expense.id}" title="Borrar operación" aria-label="Borrar operación ${esc(expense.concept)}"><i class="ph-bold ph-trash"></i> Borrar</button>` : ''}</td></tr>`;
+  }).join('')}</tbody></table>`;
   host.querySelectorAll('.costing-delete-expense').forEach((button) => button.addEventListener('click', () => {
     const expense = rows.find((row) => Number(row.id) === Number(button.dataset.expenseId));
     if (expense) openDeleteExpenseModal(expense);
@@ -4895,12 +4964,16 @@ function exportExpensesPdf() {
   doc.autoTable({
     startY: 44,
     theme: 'striped',
-    head: [['Fecha', 'Sucursal', 'Tipo', 'Categoría', 'Concepto y notas', 'Origen', 'Monto', 'Usuario']],
-    body: data.expenses.map((expense) => [
-      String(expense.expense_date || '').slice(0, 10), expense.branch_name, expense.movement_kind === 'withdrawal' ? 'Retiro' : 'Gasto', expense.movement_kind === 'withdrawal' ? '' : expense.category_name || 'Sin categoría (histórico)',
-      `${expense.concept}${expense.notes ? `\n${expense.notes}` : ''}`,
-      expense.source === 'pos' ? 'Punto de venta' : 'Manual', fmtMoney(expense.amount), expense.created_by || '—',
-    ]),
+    head: [['Fecha / Hora', 'Sucursal', 'Tipo', 'Categoría', 'Concepto y notas', 'Origen', 'Monto', 'Usuario']],
+    body: data.expenses.map((expense) => {
+      const capTime = String(expense.created_at || '').trim().split(/\s+/)[1] || '';
+      const dateCol = `${String(expense.expense_date || '').slice(0, 10)}${capTime ? ` ${capTime}` : ''}`;
+      return [
+        dateCol, expense.branch_name, expense.movement_kind === 'withdrawal' ? 'Retiro' : 'Gasto', expense.movement_kind === 'withdrawal' ? '' : expense.category_name || 'Sin categoría (histórico)',
+        `${expense.concept}${expense.notes ? `\n${expense.notes}` : ''}`,
+        expense.source === 'pos' ? 'Punto de venta' : 'Manual', fmtMoney(expense.amount), expense.created_by || '—',
+      ];
+    }),
     styles: { fontSize: 8, cellPadding: 2.5, overflow: 'linebreak' },
     headStyles: { fillColor: [31, 134, 79] },
     margin: { left: 14, right: 14, bottom: 14 },
@@ -4926,15 +4999,15 @@ function exportExpensesPdf() {
   doc.save(`${filename}.pdf`);
 }
 
+document.querySelectorAll('#costingSort [data-cost-sort]').forEach((button) => button.addEventListener('click', () => {
+  COSTING_SORT = button.dataset.costSort === 'category' ? 'category' : 'alphabetical';
+  document.querySelectorAll('#costingSort [data-cost-sort]').forEach((row) => row.classList.toggle('on', row.dataset.costSort === COSTING_SORT));
+  renderCostingProducts();
+}));
 document.querySelectorAll('#costingScope [data-cost-scope]').forEach((button) => button.addEventListener('click', () => {
   COSTING_SCOPE = ['all', 'product', 'supply'].includes(button.dataset.costScope) ? button.dataset.costScope : 'all';
   COSTING_CATEGORY = 'all';
   populateCostingFilters();
-  renderCostingProducts();
-}));
-document.querySelectorAll('#costingSort [data-cost-sort]').forEach((button) => button.addEventListener('click', () => {
-  COSTING_SORT = button.dataset.costSort === 'category' ? 'category' : 'alphabetical';
-  document.querySelectorAll('#costingSort [data-cost-sort]').forEach((row) => row.classList.toggle('on', row.dataset.costSort === COSTING_SORT));
   renderCostingProducts();
 }));
 document.querySelectorAll('#costingView [data-cost-view]').forEach((button) => button.addEventListener('click', () => {
@@ -17658,8 +17731,12 @@ function renderBancosIntegration(state = {}) {
   $('#bancosIntegrationUrl').value = location.origin;
   $('#bancosIntegrationSlug').value = state.slug || '';
   const when = (value) => (value ? new Date(value).toLocaleString('es-MX', { dateStyle: 'medium', timeStyle: 'short' }) : '');
+  const syncParts = [];
+  if (state.lastUsedAt) syncParts.push(`última lectura API de Bancos ${when(state.lastUsedAt)}`);
+  else syncParts.push('Bancos aún no consulta cortes/gastos');
+  if (state.externalSyncedAt) syncParts.push(`último envío de gastos desde Bancos ${when(state.externalSyncedAt)} (${Number(state.externalCount || 0)} movs)`);
   $('#bancosIntegrationMeta').textContent = configured
-    ? `Clave terminada en ${state.hint || '····'} · creada ${when(state.createdAt)}${state.lastUsedAt ? ` · última consulta de Bancos ${when(state.lastUsedAt)}` : ' · Bancos aún no la usa'}`
+    ? `Clave terminada en ${state.hint || '····'} · creada ${when(state.createdAt)} · ${syncParts.join(' · ')}`
     : 'Genera una clave y pégala en Bancos junto con la dirección y el identificador del negocio.';
   $('#bancosIntegrationGenerate').innerHTML = configured
     ? '<i class="ph-bold ph-arrows-clockwise"></i> Generar clave nueva'
@@ -18452,6 +18529,16 @@ function openCutDetail(id) {
   const handoverNote = row.received_by
     ? `<div class="ck-d-handover ${row.handover_accepted ? 'accepted' : 'declared'}"><i class="ph-fill ${row.handover_accepted ? 'ph-signature' : 'ph-hand-palm'}"></i><div><b>${esc(row.received_by)} ${row.handover_accepted ? 'recibió la caja y aceptó la cantidad del cierre anterior' : `recibió la caja declarando ${fmtMoney(row.opening_amount || 0)}`}</b>${row.handover_note ? `<p>Motivo: ${esc(row.handover_note)}</p>` : ''}</div></div>`
     : '';
+  const cashMovements = Array.isArray(row.cash_movements) ? row.cash_movements : [];
+  const kindLabels = { income: 'Ingreso manual', expense: 'Gasto de caja', withdrawal: 'Retiro de caja' };
+  const cashMovementsHtml = cashMovements.length
+    ? `<section class="cut-movements-box"><h4><i class="ph-bold ph-clock-clockwise"></i> Movimientos manuales de caja (${cashMovements.length})</h4><div class="cut-mov-list">${cashMovements.map((mov) => {
+      const sign = mov.kind === 'income' ? '+' : '−';
+      const label = kindLabels[mov.kind] || mov.kind;
+      const desc = [mov.category_name, mov.note].filter(Boolean).join(' · ') || label;
+      return `<div class="cut-mov-item"><span class="cut-mov-time"><i class="ph-bold ph-clock"></i> ${esc(mov.created_time || mov.created_at || '—')}</span><span class="cut-mov-kind ${esc(mov.kind)}">${esc(label)}</span><span class="cut-mov-note" title="${esc(desc)}">${esc(desc)}${mov.created_by ? `<small>· ${esc(mov.created_by)}</small>` : ''}</span><span class="cut-mov-amt">${sign}${fmtMoney(mov.amount)}</span></div>`;
+    }).join('')}</div></section>`
+    : '';
   $('#cutsDetailTitle').innerHTML = `<i class="ph-bold ph-receipt"></i> Corte #${row.id} · ${esc(row.branch_name || 'General')}`;
   $('#cutsDetailContent').innerHTML = `
     <div class="cut-detail-meta"><span><i class="ph-bold ph-user"></i><b>Abrió</b>${esc(row.opened_by || '—')}</span><span><i class="ph-bold ph-door-open"></i><b>Apertura</b>${esc(row.opened_at || '—')}</span><span><i class="ph-bold ph-lock-key"></i><b>Cierre</b>${esc(row.closed_at || 'Pendiente')}</span></div>
@@ -18459,6 +18546,7 @@ function openCutDetail(id) {
     ${handoverNote}
     <div class="ck-d-kpis"><article class="sales"><i class="ph-bold ph-chart-line-up"></i><span>Ventas</span><b>${fmtMoney(totals.totalSales || 0)}</b><small>${cutsPlural(Number(totals.tickets || 0), 'ticket', 'tickets')}</small></article>${Number(productTax.lines || 0) > 0 ? `<article class="tax"><i class="ph-bold ph-percent"></i><span>IVA productos</span><b>${fmtMoney(productTax.tax || 0)}</b><small>Base ${fmtMoney(productTax.base || 0)}</small></article>` : ''}${openCredit.tickets ? `<article class="credit"><i class="ph-bold ph-credit-card"></i><span>Crédito abierto</span><b>${fmtMoney(openCredit.total || 0)}</b><small>${Number(openCredit.tickets)} sin cobrar</small></article>` : ''}${cancellations > 0 ? `<article class="cancel"><i class="ph-bold ph-prohibit"></i><span>Cancelaciones</span><b>${fmtMoney(cancellations)}</b></article>` : ''}</div>
     <div class="ck-d-main">${cutsLedgerHtml(row)}<section class="ck-methods"><h4><i class="ph-bold ph-credit-card"></i> Ventas por medio</h4><div><span>Efectivo <b>${fmtMoney(methods.cash || 0)}</b></span><span>Tarjeta <b>${fmtMoney(methods.card || 0)}</b></span><span>Transferencia <b>${fmtMoney(methods.transfer || 0)}</b></span><span>Plataforma <b>${fmtMoney(methods.platform || 0)}</b></span>${customPayments.map((method) => `<span>${esc(method.label)} <b>${fmtMoney(method.total || 0)}</b></span>`).join('')}<span>Mixto <b>${fmtMoney(methods.mixed || 0)}</b></span></div></section></div>
+    ${cashMovementsHtml}
     ${openCredit.tickets ? `<div class="cut-detail-notes"><i class="ph-bold ph-warning"></i><div><b>Ventas a crédito abiertas al cierre · ${fmtMoney(openCredit.total || 0)}</b><p>${(openCredit.lines || []).map((line) => `#${line.id} ${esc(line.customerName || 'Cliente')} (${fmtMoney(line.amount || 0)})`).join(' · ')}</p></div></div>` : ''}
     ${row.notes ? `<div class="cut-detail-notes"><i class="ph-bold ph-note"></i><div><b>Notas del corte</b><p>${esc(row.notes)}</p></div></div>` : ''}`;
   $('#cutsDetailModal').classList.add('show');
