@@ -413,22 +413,40 @@
 
     const punches = OVERVIEW.recent_punches || [];
     $c('#chkRecentTable').innerHTML = punches.length
-      ? `<table class="chk-table">
-          <thead><tr><th>Hora</th><th>Empleado</th><th>Movimiento</th><th>Método</th><th>Dispositivo</th><th>Evidencia</th><th></th></tr></thead>
-          <tbody>${punches.map((punch) => `
-            <tr class="${punch.status === 'valid' ? '' : 'chk-punch-voided'}">
-              <td><b>${timeLabel(punch.punched_at)}</b></td>
-              <td>${esc(punch.employee_name)}${punch.emp_code ? `<small> · ${esc(punch.emp_code)}</small>` : ''}</td>
-              <td><span class="chk-tag ${punch.punch_type === 'in' ? 'ok' : punch.punch_type === 'out' ? 'bad' : 'warn'}">${esc(PUNCH_LABELS[punch.punch_type] || punch.punch_type)}</span></td>
-              <td>${esc(METHOD_LABELS[punch.method] || punch.method)}</td>
-              <td>${esc(punch.device_name || (punch.source === 'admin' ? 'Capturada en el panel' : '—'))}<small>${esc(punch.branch_name || '')}</small></td>
-              <td>${punch.photo_url ? `<a href="${esc(punch.photo_url)}" target="_blank" rel="noopener"><img class="chk-thumb" src="${esc(punch.photo_url)}" alt="" /></a>` : '—'}</td>
-              <td class="num">${punch.status === 'valid'
-                ? `<button class="btn btn-ghost btn-sm" type="button" data-chk-punch-void="${punch.id}" title="Anular checada"><i class="ph-bold ph-prohibit"></i> Anular</button>`
-                : '<span class="chk-tag rest">Anulada</span>'}</td>
-            </tr>`).join('')}
-          </tbody></table>`
+      ? punchesTable(punches)
       : emptyState('ph-clock-countdown', 'Sin movimientos hoy', 'Las checadas aparecerán aquí en cuanto el personal use la liga del checador.');
+  }
+
+  const PUNCH_META = {
+    in: ['ok', 'ph-sign-in'], out: ['bad', 'ph-sign-out'], break_start: ['warn', 'ph-fork-knife'], break_end: ['info', 'ph-arrow-u-up-left'],
+  };
+  const METHOD_ICONS = {
+    pin: 'ph-password', qr: 'ph-qr-code', biometric: 'ph-fingerprint', device: 'ph-plugs', manual: 'ph-pencil-simple', photo: 'ph-camera',
+  };
+
+  function punchesTable(punches) {
+    return `<table class="chk-table chk-mov-table">
+      <thead><tr><th>Hora</th><th>Empleado</th><th>Movimiento</th><th>Método</th><th>Dispositivo</th><th>Evidencia</th><th></th></tr></thead>
+      <tbody>${punches.map((punch) => {
+        const [tone, icon] = PUNCH_META[punch.punch_type] || ['rest', 'ph-clock'];
+        const employee = EMPLOYEES.find((item) => String(item.id) === String(punch.employee_id));
+        const device = punch.device_name || (punch.source === 'admin' ? 'Capturada en el panel' : '');
+        return `<tr class="tone-${tone}${punch.status === 'valid' ? '' : ' chk-punch-voided'}">
+          <td class="chk-mov-time"><div class="chk-mov-cell"><span class="chk-mov-icon"><i class="ph-bold ${icon}"></i></span><b>${timeLabel(punch.punched_at)}</b></div></td>
+          <td class="chk-mov-emp"><div class="chk-mov-cell">
+            <span class="chk-avatar sm" style="background:${esc(employee?.avatar_color || '#6c47ff')}">${employee?.photo_url ? `<img src="${esc(employee.photo_url)}" alt="" />` : esc(initials(punch.employee_name))}</span>
+            <div><b>${esc(punch.employee_name)}</b>${punch.emp_code ? `<small>No. ${esc(punch.emp_code)}</small>` : ''}</div>
+          </div></td>
+          <td class="chk-mov-type"><span class="chk-tag ${tone}"><i class="ph-bold ${icon}"></i> ${esc(PUNCH_LABELS[punch.punch_type] || punch.punch_type)}</span></td>
+          <td class="chk-mov-method"><span class="chk-chip"><i class="ph-bold ${METHOD_ICONS[punch.method] || 'ph-dots-three'}"></i> ${esc(METHOD_LABELS[punch.method] || punch.method)}</span></td>
+          <td class="chk-mov-device">${device || punch.branch_name ? `<div class="chk-mov-cell"><i class="ph-bold ph-device-mobile"></i><div><b>${esc(device || '—')}</b>${punch.branch_name ? `<small>${esc(punch.branch_name)}</small>` : ''}</div></div>` : '<span class="chk-mov-none">—</span>'}</td>
+          <td class="chk-mov-proof">${punch.photo_url ? `<a href="${esc(punch.photo_url)}" target="_blank" rel="noopener" title="Ver foto"><img class="chk-thumb" src="${esc(punch.photo_url)}" alt="Foto de la checada" /></a>` : '<span class="chk-mov-none"><i class="ph-bold ph-image-broken"></i> Sin foto</span>'}</td>
+          <td class="num chk-mov-action">${punch.status === 'valid'
+            ? `<button class="btn btn-ghost btn-sm chk-mov-void" type="button" data-chk-punch-void="${punch.id}" title="Anular checada"><i class="ph-bold ph-prohibit"></i> Anular</button>`
+            : '<span class="chk-tag rest">Anulada</span>'}</td>
+        </tr>`;
+      }).join('')}
+      </tbody></table>`;
   }
 
   /* ═══════════ Asistencia ═══════════ */
@@ -706,6 +724,7 @@
           <button class="btn btn-ghost btn-sm" type="button" data-chk-emp-badge="${employee.id}"><i class="ph-bold ph-qr-code"></i> Gafete</button>
           ${employee.credentials.length ? `<button class="btn btn-ghost btn-sm" type="button" data-chk-emp-creds="${employee.id}"><i class="ph-bold ph-trash"></i> Borrar credenciales</button>` : ''}
           ${employee.active ? `<button class="btn btn-danger btn-icon btn-sm" type="button" data-chk-emp-del="${employee.id}" title="Dar de baja"><i class="ph-bold ph-user-minus"></i></button>` : ''}
+          <button class="btn btn-danger btn-icon btn-sm" type="button" data-chk-emp-purge="${employee.id}" title="Eliminar definitivamente" aria-label="Eliminar definitivamente"><i class="ph-bold ph-trash"></i></button>
         </div>
       </article>`).join('');
   }
@@ -2347,6 +2366,18 @@
         await api(`/api/checador/credentials/${credential.id}`, { method: 'DELETE' });
       }
       toast('Credenciales eliminadas');
+      await loadBase();
+      renderEmployees();
+      return;
+    }
+
+    const purge = event.target.closest('[data-chk-emp-purge]');
+    if (purge) {
+      const employee = EMPLOYEES.find((item) => String(item.id) === purge.dataset.chkEmpPurge);
+      const ok = await askConfirm('¿Eliminar definitivamente al empleado?', `Se borrará a ${employee.name} de la base de datos junto con sus checadas, incidencias, credenciales y adelantos pendientes de descontar. Las nóminas ya aprobadas o pagadas y los gastos de caja se conservan. No se puede deshacer. Si sólo dejó de trabajar, usa "Dar de baja".`, { yesLabel: '<i class="ph-bold ph-trash"></i> Sí, eliminar' });
+      if (!ok) return;
+      await api(`/api/checador/employees/${employee.id}/permanent`, { method: 'DELETE' });
+      toast('Empleado eliminado');
       await loadBase();
       renderEmployees();
       return;

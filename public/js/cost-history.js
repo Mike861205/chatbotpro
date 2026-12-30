@@ -221,14 +221,14 @@
     const pills = [
       `<span class="ch-type ${item.itemType}">${item.itemType === 'supply' ? 'Insumo' : 'Producto'}</span>`,
       item.isResale ? '<span class="ch-type resale">Reventa</span>' : '',
-      item.hasRecipe ? '<span class="ch-type recipe">Receta</span>' : '',
+      item.hasRecipe ? `<span class="ch-type recipe">${rw('Receta')}</span>` : '',
     ].join('');
     const delta = item.direction === 'new'
       ? '<span class="ch-delta new"><i class="ph-bold ph-plus-circle"></i> Nuevo costo</span>'
       : item.events === 0
         ? '<span class="ch-muted">Sin cambios</span>'
         : chDeltaPill(item.deltaAmount, item.deltaPercent);
-    const srcTitle = `Compras/entradas: ${item.sources.purchase || 0} · Receta: ${item.sources.recipe || 0} · Ediciones/altas: ${item.sources.manual || 0}`;
+    const srcTitle = `Compras/entradas: ${item.sources.purchase || 0} · ${rw('Receta')}: ${item.sources.recipe || 0} · Ediciones/altas: ${item.sources.manual || 0}`;
     return `<tr class="ch-row ${open ? 'is-open' : ''} tone-${tone}" data-ch-id="${item.id}" tabindex="0">
       <td class="ch-caret"><i class="ph-bold ph-caret-right"></i></td>
       <td><b>${esc(item.name)}</b><div class="ch-sub">${pills}<span>${esc(item.categoryName || '')}${item.unit && item.itemType === 'supply' ? ` · por ${esc(item.unit)}` : ''}</span></div></td>
@@ -259,7 +259,7 @@
       const meta = [ev.atLabel, ev.branchName, ev.actor].filter(Boolean).map(esc).join(' · ');
       return `<li class="ch-ev g-${ev.group}">
         <span class="ch-ev-dot ${moved ? tone : 'flat'}"><i class="ph-bold ${GROUP_ICON[ev.group] || 'ph-pencil-simple'}"></i></span>
-        <div class="ch-ev-body"><div class="ch-ev-head"><b>${esc(ev.title)}</b><small>${meta}</small></div>${costLine}${paid}</div>
+        <div class="ch-ev-body"><div class="ch-ev-head"><b>${esc(rw(ev.title))}</b><small>${meta}</small></div>${costLine}${paid}</div>
       </li>`;
     }).join('')}</ol>`;
   }
@@ -270,7 +270,7 @@
     const rows = recipe.components;
     const total = item.deltaAmount;
     return `<section class="ch-panel">
-      <h4><i class="ph-bold ph-cooking-pot"></i> Qué movió el costo de la receta</h4>
+      <h4><i class="ph-bold ph-cooking-pot"></i> ${rw('Qué movió el costo de la receta')}</h4>
       <div class="table-wrap"><table class="ch-mini">
         <thead><tr><th>Componente</th><th class="num">Cant.</th><th class="num">Costo antes</th><th class="num">Costo hoy</th><th class="num">Impacto</th></tr></thead>
         <tbody>${rows.map((r) => `<tr>
@@ -280,7 +280,7 @@
           <td class="num">${chMoney(r.currentCost)} ${Math.abs(r.currentCost - r.startCost) > 0.00005 ? `<small class="ch-tone ${chTone(r.currentCost - r.startCost)}">${chPct(r.deltaPercent)}</small>` : ''}</td>
           <td class="num"><b class="ch-tone ${chTone(r.impact)}">${Math.abs(r.impact) < 0.005 ? '—' : chSigned(r.impact)}</b></td>
         </tr>`).join('')}
-        ${Math.abs(recipe.residual) >= 0.005 ? `<tr class="ch-resid"><td colspan="4">Cambio de receta o del costo de compra del artículo</td><td class="num"><b class="ch-tone ${chTone(recipe.residual)}">${chSigned(recipe.residual)}</b></td></tr>` : ''}
+        ${Math.abs(recipe.residual) >= 0.005 ? `<tr class="ch-resid"><td colspan="4">${rw('Cambio de receta o del costo de compra del artículo')}</td><td class="num"><b class="ch-tone ${chTone(recipe.residual)}">${chSigned(recipe.residual)}</b></td></tr>` : ''}
         </tbody>
         <tfoot><tr><td colspan="4">Cambio total del costo del producto</td><td class="num"><b class="ch-tone ${chTone(total)}">${chSigned(total)}</b></td></tr></tfoot>
       </table></div>
@@ -342,7 +342,7 @@
       const hasAny = (CH_DATA?.items || []).some((i) => i.events > 0);
       tbody.innerHTML = `<tr><td colspan="9"><div class="empty-cell">${hasAny
         ? 'Ningún producto o insumo coincide con los filtros elegidos.'
-        : `No hay cambios de costo registrados en <b>${esc(chPeriodLabel())}</b>. El historial se llena cuando entra una compra, se edita el costo de un insumo o se cambia una receta.`}</div></td></tr>`;
+        : `No hay cambios de costo registrados en <b>${esc(chPeriodLabel())}</b>. ${rw('El historial se llena cuando entra una compra, se edita el costo de un insumo o se cambia una receta.')}`}</div></td></tr>`;
       return;
     }
     tbody.innerHTML = rows.map((item) => renderRow(item)
@@ -380,7 +380,7 @@
           <div class="field"><label for="chType">Tipo</label>
             <select id="chType"><option value="all">Productos e insumos</option><option value="product">Solo productos</option><option value="supply">Solo insumos</option></select></div>
           <div class="field"><label for="chSource">Origen del cambio</label>
-            <select id="chSource">${Object.entries(SOURCE_LABEL).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></div>
+            <select id="chSource">${Object.entries(SOURCE_LABEL).map(([k, v]) => `<option value="${k}">${rw(v)}</option>`).join('')}</select></div>
           <div class="field"><label for="chShow">Mostrar</label>
             <select id="chShow">
               <option value="moved">Con movimientos</option>
@@ -544,7 +544,7 @@
   function filterLabel() {
     return [
       CH_TYPE === 'product' ? 'Solo productos' : CH_TYPE === 'supply' ? 'Solo insumos' : 'Productos e insumos',
-      SOURCE_LABEL[CH_SOURCE],
+      rw(SOURCE_LABEL[CH_SOURCE]),
       { moved: 'Con movimientos', up: 'Subieron', down: 'Bajaron', pricier: 'Compras más caras', all: 'Todos' }[CH_SHOW],
       CH_SEARCH.trim() ? `Búsqueda: "${CH_SEARCH.trim()}"` : '',
     ].filter(Boolean).join(' · ');
@@ -583,7 +583,7 @@
       'Variación %': i.deltaPercent ?? '',
       Movimientos: i.events,
       'Compras/entradas': i.sources.purchase,
-      'Por receta': i.sources.recipe,
+      [rw('Por receta')]: i.sources.recipe,
       'Ediciones/altas': i.sources.manual,
       'Mínimo del periodo': i.events ? i.minCost : '',
       'Máximo del periodo': i.events ? i.maxCost : '',
@@ -593,7 +593,7 @@
       'Precio de venta': i.price || '',
       'Margen inicial %': i.marginStart ?? '',
       'Margen actual %': i.marginNow ?? '',
-      'Último movimiento': i.last ? `${i.last.atLabel} · ${i.last.title}` : '',
+      'Último movimiento': i.last ? `${i.last.atLabel} · ${rw(i.last.title)}` : '',
     }))), 'Costos');
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sourceEvents(rows).map((ev) => {
       const item = CH_DATA.items.find((i) => i.id === ev.productId);
@@ -601,8 +601,8 @@
         Fecha: ev.atLabel,
         Nombre: item?.name || `#${ev.productId}`,
         Tipo: item?.itemType === 'supply' ? 'Insumo' : 'Producto',
-        Origen: ev.kind,
-        Detalle: ev.title,
+        Origen: rw(ev.kind),
+        Detalle: rw(ev.title),
         'Costo anterior': ev.previousCost,
         'Costo nuevo': ev.newCost,
         'Cambio $': ev.delta,
@@ -612,7 +612,7 @@
         'vs. compra anterior %': ev.paidChangePercent ?? '',
         Sucursal: ev.branchName,
         Usuario: ev.actor,
-        Nota: ev.notes,
+        Nota: rw(ev.notes),
       };
     })), 'Movimientos');
     XLSX.writeFile(wb, `${fileBase()}.xlsx`);
@@ -664,7 +664,7 @@
         i.events ? chSigned(i.deltaAmount) : '—',
         i.direction === 'new' ? 'Nuevo' : chPct(i.deltaPercent),
         String(i.events),
-        i.last ? `${i.last.atLabel} · ${i.last.title}` : '—',
+        i.last ? `${i.last.atLabel} · ${rw(i.last.title)}` : '—',
         i.marginNow === null ? '—' : i.marginStart !== null && Math.abs(i.marginStart - i.marginNow) >= 0.1
           ? `${i.marginStart.toFixed(1)}% → ${i.marginNow.toFixed(1)}%` : `${i.marginNow.toFixed(1)}%`,
       ]),

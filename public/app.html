@@ -13,7 +13,8 @@
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <link rel="stylesheet" href="/static/css/styles.css?v=20261223-webstore1-posalert1-handover1-gastosbusca1-totalenvio1-webpago1-clientes1-programado1-cfdisuc1-sbrcosto1-comisiones2-horas1" />
   <link rel="stylesheet" href="/static/css/sar.css?v=20260929-tabs-1" />
-  <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261226-punchrules" />
+  <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261229-movements" />
+  <link rel="stylesheet" href="/static/css/product-import.css?v=20261229-1" />
   <link rel="stylesheet" href="/static/css/cash-semaphore.css?v=20261223-turno1" />
   <link rel="stylesheet" href="/static/css/hourly-sales.css?v=20261218-ventas-hora1" />
   <link rel="stylesheet" href="/static/css/channel-mix.css?v=20261218-canales1" />
@@ -24,7 +25,7 @@
   <link rel="stylesheet" href="/static/css/benefits.css?v=20261227-1" />
   <link rel="stylesheet" href="/static/css/cuts-kardex.css?v=20261223-handover1" />
   <link rel="stylesheet" href="/static/css/expenses.css?v=20261223-1" />
-  <link rel="stylesheet" href="/static/css/field-sales.css?v=20261226-2" />
+  <link rel="stylesheet" href="/static/css/field-sales.css?v=20261229-2" />
   <link rel="stylesheet" href="/static/css/web-store.css?v=20261226-cartelqr-horario" />
   <link rel="stylesheet" href="/static/css/delivery-distance.css?v=20261224-tabuladores1" />
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
@@ -345,6 +346,17 @@
                 <div class="orders-payment-meta" id="ordersDeliverySummary"></div>
               </div>
               <div class="orders-payment-chips" id="ordersDeliveryChips" role="group" aria-label="Filtrar pedidos por tipo de entrega"></div>
+            </div>
+            <div class="orders-payment-filter orders-delivery-filter" id="ordersSourceFilterBar">
+              <div class="orders-payment-head">
+                <div class="orders-payment-title">
+                  <i class="ph-bold ph-storefront"></i>
+                  <span>Origen del pedido</span>
+                  <small>Elige Tienda web para ver sólo lo que entró por tu página</small>
+                </div>
+                <div class="orders-payment-meta" id="ordersSourceSummary"></div>
+              </div>
+              <div class="orders-payment-chips" id="ordersSourceChips" role="group" aria-label="Filtrar pedidos por origen"></div>
             </div>
             <div class="orders-payment-filter" id="ordersPaymentFilterBar">
               <div class="orders-payment-head">
@@ -1424,6 +1436,7 @@
               <button type="button" class="btn btn-ghost" data-prod-view="compact"><i class="ph-bold ph-grid-four"></i> Íconos</button>
             </div>
             <button type="button" class="btn btn-ghost" id="addCatBtn" aria-label="Nueva categoría"><i class="ph-bold ph-folder-plus"></i><span class="prod-action-label-full">Categoría</span><span class="prod-action-label-short" aria-hidden="true">Categoría</span></button>
+            <button type="button" class="btn btn-ghost" id="prodImportBtn" aria-label="Alta masiva desde Excel o PDF"><i class="ph-bold ph-file-arrow-up"></i><span class="prod-action-label-full">Importar Excel / PDF</span><span class="prod-action-label-short" aria-hidden="true">Importar</span></button>
             <button type="button" class="btn btn-ghost" id="aiImportBtn" aria-label="Cargar productos por IA"><i class="ph-bold ph-magic-wand"></i><span class="prod-action-label-full">Cargar por IA</span><span class="prod-action-label-short" aria-hidden="true">Por IA</span></button>
             <button type="button" class="btn btn-ghost" id="prodBulkRecipesBtn" aria-label="Ligar insumos y recetas masivamente"><i class="ph-bold ph-sparkle"></i><span class="prod-action-label-full">Recetas masivas</span><span class="prod-action-label-short" aria-hidden="true">Recetas</span></button>
             <button type="button" class="btn btn-ai-images" id="generateCatalogImagesBtn" aria-label="Crear imágenes faltantes con inteligencia artificial" hidden><i class="ph-bold ph-sparkle"></i><span class="prod-action-label-full">Crear imágenes con IA</span><span class="prod-action-label-short" aria-hidden="true">Fotos IA</span></button>
@@ -4860,6 +4873,46 @@
     </div>
   </div>
 
+  <!-- ════════ Modal: alta masiva desde Excel / CSV / PDF ════════ -->
+  <div class="modal-bg" id="prodImportModal" role="dialog" aria-modal="true" aria-labelledby="prodImportTitle">
+    <div class="modal pimp-modal">
+      <h3 id="prodImportTitle"><i class="ph-bold ph-file-arrow-up"></i> Alta masiva de productos</h3>
+      <div class="hint">Sube tu lista y el sistema toma nombre, código de barras, descripción, marca, presentación, unidad, precio de costo, precio de venta, categoría e imagen. Revisas antes de guardar.</div>
+      <div class="pimp-drop" id="prodImportDrop">
+        <i class="ph-bold ph-file-xls"></i>
+        <div>
+          <b>Arrastra aquí tu Excel, CSV o PDF</b>
+          <span>Excel/CSV: hasta 2,000 productos y 8 MB, con fotos pegadas en la fila o una columna con la liga. PDF: lo lee la IA, hasta 60 por lote.</span>
+          <span id="prodImportName">Ningún archivo seleccionado</span>
+        </div>
+        <button type="button" class="btn btn-ghost" id="prodImportTemplate"><i class="ph-bold ph-download-simple"></i> Plantilla</button>
+        <button type="button" class="btn btn-primary" id="prodImportPick"><i class="ph-bold ph-upload-simple"></i> Elegir archivo</button>
+        <input type="file" id="prodImportFile" accept=".xlsx,.xls,.csv,.pdf" hidden />
+      </div>
+      <div id="prodImportResult" hidden>
+        <div class="field" id="prodImportSheetField" style="max-width:280px" hidden><label for="prodImportSheet">Hoja del archivo</label><select id="prodImportSheet"></select></div>
+        <div class="hint">Columnas detectadas. Corrige la que no corresponda:</div>
+        <div class="pimp-mapping" id="prodImportMapping"></div>
+        <div class="pimp-options">
+          <label><input type="checkbox" id="prodImportCategories" checked /> Crear las categorías que falten</label>
+          <label><input type="checkbox" id="prodImportUpdate" /> Actualizar los que ya existen (precio, costo y datos)</label>
+        </div>
+        <div class="pimp-totals" id="prodImportTotals"></div>
+        <div class="pimp-table-wrap">
+          <table class="pimp-table">
+            <thead><tr><th>Acción</th><th>Producto</th><th>Código</th><th>Marca</th><th>Presentación</th><th>Unidad</th><th class="num">Costo</th><th class="num">Venta</th><th>Categoría</th></tr></thead>
+            <tbody id="prodImportRows"></tbody>
+          </table>
+        </div>
+        <div class="hint" id="prodImportShown"></div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="prodImportCancel">Cancelar</button>
+        <button type="button" class="btn btn-primary" id="prodImportConfirm" disabled><i class="ph-bold ph-check"></i> Importar</button>
+      </div>
+    </div>
+  </div>
+
   <!-- ════════ Modal importación IA de menú ════════ -->
   <div class="modal-bg" id="aiProductModal">
     <div class="modal ai-product-modal" style="max-width:1180px">
@@ -6566,28 +6619,30 @@
 
   <script src="/socket.io/socket.io.js"></script>
   <script src="/static/vendor/qz-tray.js?v=2.3.0"></script>
-  <script src="/static/js/whatsapp.js?v=20261009-whatsapp-inbox-app-cfdisuc1-sbrcosto1"></script>
+  <script src="/static/js/recipe-wording.js?v=20261229-1"></script>
+  <script src="/static/js/whatsapp.js?v=20261009-whatsapp-inbox-app-cfdisuc1-sbrcosto1-vendedor3"></script>
   <script src="/static/js/whatsapp-bot.js?v=20261101-activity-inbox-1"></script>
-  <script src="/static/js/app.js?v=20261223-webstore1-dist1-posalert1-websrc1-handover1-gastosbusca1-gastosui1-gastoscandado1-ticketpago1-totalenvio1-webpago1-clientes1-vendedor2-programado1-beneficios1-comisiones2-horas1"></script>
+  <script src="/static/js/app.js?v=20261223-webstore1-dist1-posalert1-websrc1-handover1-gastosbusca1-gastosui1-gastoscandado1-ticketpago1-totalenvio1-webpago1-clientes1-vendedor2-programado1-beneficios1-comisiones2-horas1-webfiltro1-importa1-insumos1"></script>
   <script src="/static/js/web-store-orders.js?v=20261223-1"></script>
   <script src="/static/js/web-store-poster.js?v=20261226-1"></script>
   <script src="/static/js/web-store.js?v=20261227-saludo"></script>
   <script src="/static/js/delivery-distance.js?v=20261224-tabuladores1"></script>
-  <script src="/static/js/insumos.js?v=20261221-dinein"></script>
-  <script src="/static/js/recipe-bulk.js?v=20261216-rb-resale2"></script>
-  <script src="/static/js/sales-products.js?v=20261228-comisiones2"></script>
+  <script src="/static/js/insumos.js?v=20261221-dinein-insumos1"></script>
+  <script src="/static/js/recipe-bulk.js?v=20261216-rb-resale2-insumos1"></script>
+  <script src="/static/js/product-import.js?v=20261229-1"></script>
+  <script src="/static/js/sales-products.js?v=20261228-comisiones2-insumos1"></script>
   <script src="/static/js/commissions.js?v=20261228-comisiones2"></script>
-  <script src="/static/js/category-report.js?v=20261223-categorias1"></script>
-  <script src="/static/js/cost-history.js?v=20261223-categorias1"></script>
+  <script src="/static/js/category-report.js?v=20261223-categorias1-insumos1"></script>
+  <script src="/static/js/cost-history.js?v=20261223-categorias1-insumos1"></script>
   <script src="/static/js/platforms.js?v=20261220-platforms-detail"></script>
   <script src="/static/js/sar.js?v=20260929-tabs-1"></script>
-  <script src="/static/js/checador.js?v=20261226-punchrules"></script>
+  <script src="/static/js/checador.js?v=20261229-movements"></script>
   <script src="/static/js/hourly-sales.js?v=20261218-ventas-hora1"></script>
-  <script src="/static/js/channel-mix.js?v=20261218-canales1"></script>
+  <script src="/static/js/channel-mix.js?v=20261218-canales1-insumos1"></script>
   <script src="/static/js/customers.js?v=20261226-clientes1"></script>
   <script src="/static/js/benefit-card.js?v=20261227-1"></script>
   <script src="/static/js/benefits.js?v=20261227-1"></script>
-  <script src="/static/js/field-sales.js?v=20261226-2"></script>
+  <script src="/static/js/field-sales.js?v=20261229-2"></script>
   <script src="/static/js/cash-semaphore.js?v=20261217-semaforo1"></script>
   <script src="/static/js/cashier-nudges.js?v=20261223-turno1"></script>
 </body>

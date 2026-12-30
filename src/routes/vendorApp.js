@@ -10,8 +10,9 @@ const { q, tdb, getSetting } = require('../db');
 const { createRateLimiter } = require('../middleware/security');
 const { normalizeTimeZone } = require('../utils/regional');
 const { notifyPosActivity } = require('../utils/posActivity');
-const { emitFieldSales } = require('../notifications');
+const { emitFieldSales, sendTenantPush } = require('../notifications');
 const fieldSales = require('../utils/fieldSales');
+const fieldOrders = require('../utils/fieldOrders');
 const { saleHelpers } = require('./pos');
 
 const router = express.Router();
@@ -107,21 +108,31 @@ router.use(requireVendor);
 /** Todo lo que la app necesita para vender (también lo guarda el celular para trabajar sin señal). */
 router.get('/bootstrap', handle(async (req, res) => {
   const { seller, tdb: t } = req;
-  const [catalog, clients, branch, currency] = await Promise.all([
+  const day = (ago) => new Date(Date.now() - ago * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const recent = { startDate: day(7), endDate: day(-1) };
+  const [catalog, clients, branch, currency, orders, habits, sales] = await Promise.all([
     fieldSales.loadSellerCatalog(t, seller, { timeZone: req.timezone }),
     fieldSales.listClients(t, seller.id),
     t.get('SELECT name FROM {s}.branches WHERE id=$1', [seller.branch_id]),
     getSetting(t, 'currency', 'MXN'),
+    fieldOrders.listFieldOrders(t, { timeZone: req.timezone, sellerId: Number(seller.id), startDate: recent.startDate, endDate: recent.endDate }),
+    fieldOrders.clientHabits(t, Number(seller.id), { timeZone: req.timezone }),
+    fieldSales.listSales(t, { ...fieldSales.resolvePeriod({ period: 'today' }, req.timezone), timeZone: req.timezone, sellerId: Number(seller.id) }),
   ]);
+  const summary = fieldSales.summarizeSales(sales);
   await t.run(`UPDATE {s}.field_sellers SET last_seen_at=now() WHERE id=$1 AND (last_seen_at IS NULL OR last_seen_at < now() - INTERVAL '5 minutes')`, [seller.id]);
   res.json({
     seller: {
-      id: Number(seller.id), name: seller.name, username: seller.username, stockMode: seller.stock_mode,
+      id: Number(seller.id), name: seller.name, username: seller.username, stockMode: seller.stock_mode, salesMode: seller.sales_mode,
       allowCredit: Boolean(Number(seller.allow_credit)), branchName: branch?.name || '',
     },
     business: { name: req.tenant.business_name, logo: req.tenant.logo || '', primaryColor: req.tenant.primary_color || '', currency },
     ...catalog,
     clients,
+    orders,
+    habits,
+    today: { count: summary.count, total: summary.total },
+    syncedAt: new Date().toISOString(),
   });
 }));
 
@@ -140,10 +151,42 @@ router.post('/quote', handle(async (req, res) => {
   res.json({ total, items: items.map((item) => ({ name: item.name, qty: item.qty, price: item.price })) });
 }));
 
+/** Pedido levantado en un negocio: llega al almacén para que lo surta. */
+router.post('/orders', handle(async (req, res) => {
+  const result = await fieldOrders.createFieldOrder(req.tdb, req.seller.id, req.body || {}, { normalizeItems: saleHelpers.normalizePosItems });
+  if (!result.duplicate) {
+    const { slug } = req.tenant;
+    const alert = { folio: result.folio, clientName: result.clientName, sellerName: result.sellerName, total: result.total };
+    emitFieldSales(slug, { sellerId: Number(req.seller.id), order: alert });
+    sendTenantPush(slug, {
+      title: `Pedido ${result.folio} de ${result.sellerName}`, body: `${result.clientName} · por surtir en almacén`,
+      slug, orderId: result.folio, event: 'field_order', url: '/app#vendedores-externos',
+    }, { ttl: 3600, urgency: 'high', kind: 'new_order' }).catch(() => {});
+  }
+  const [order] = await fieldOrders.listFieldOrders(req.tdb, { timeZone: req.timezone, sellerId: Number(req.seller.id), ids: [result.id] });
+  res.json({ ok: true, duplicate: result.duplicate, order });
+}));
+
+router.post('/orders/:id/cancel', handle(async (req, res) => {
+  const sellerId = Number(req.seller.id);
+  await fieldOrders.cancelFieldOrder(req.tdb, req.params.id, { reason: req.body?.reason, actor: req.seller.username, sellerId });
+  emitFieldSales(req.tenant.slug, { sellerId });
+  res.json({ ok: true });
+}));
+
+router.post('/orders/:id/fail', handle(async (req, res) => {
+  const sellerId = Number(req.seller.id);
+  await fieldOrders.markOrderFailed(req.tdb, req.params.id, { reason: req.body?.reason, sellerId });
+  emitFieldSales(req.tenant.slug, { sellerId });
+  res.json({ ok: true });
+}));
+
+/** Venta directa o, con `orderId`, la entrega y el cobro de un pedido. */
 router.post('/sales', handle(async (req, res) => {
   const result = await fieldSales.createFieldSale(req.tdb, req.seller.id, req.body || {}, {
     normalizeItems: saleHelpers.normalizePosItems,
     normalizePayment: saleHelpers.normalizeTenantPayment,
+    order: req.body?.orderId ? fieldOrders.deliveryHook(req.body.orderId, req.body.lines) : null,
   });
   if (!result.duplicate) {
     // Aviso en vivo al dueño, igual que una venta de caja.

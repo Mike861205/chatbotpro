@@ -165,7 +165,7 @@
       </div>
       <div class="card sbp-stat">
         <div class="sbp-stat-ic ic-amber"><i class="ph-bold ph-coins"></i></div>
-        <div><small>${sbpWithCommissions() ? 'Costo con comisiones' : 'Costo de venta (COGS)'}</small><strong>${fmtMoney(totals.totalCogs + totals.totalCommission)}</strong><span>${sbpWithCommissions() ? `Receta ${fmtMoney(totals.totalCogs)} + comisiones ${fmtMoney(totals.totalCommission)} · ` : ''}Margen bruto: ${totals.marginPercent.toFixed(1)}%</span></div>
+        <div><small>${sbpWithCommissions() ? 'Costo con comisiones' : 'Costo de venta (COGS)'}</small><strong>${fmtMoney(totals.totalCogs + totals.totalCommission)}</strong><span>${sbpWithCommissions() ? `${rw('Receta')} ${fmtMoney(totals.totalCogs)} + comisiones ${fmtMoney(totals.totalCommission)} · ` : ''}Margen bruto: ${totals.marginPercent.toFixed(1)}%</span></div>
       </div>
       <div class="card sbp-stat ${totals.totalProfit < 0 ? 'is-loss' : ''}">
         <div class="sbp-stat-ic ic-emerald"><i class="ph-bold ph-trend-up"></i></div>
@@ -254,13 +254,13 @@
         <td class="num">${fmtMoney(row.avgPrice)}</td>
         <td class="num"><b>${fmtMoney(row.sales)}</b></td>
         <td class="num">
-          <div class="sbp-share-cell" title="Costo actual de la receta × unidades vendidas">
+          <div class="sbp-share-cell" title="${rw('Costo actual de la receta × unidades vendidas')}">
             <span>${fmtMoney(row.cogs)}</span>
             ${Number(row.unitCost || 0) > 0 ? `<small>${sbpFmtQty(row.quantity)} × ${fmtMoney(row.unitCost)}</small>` : ''}
           </div>
         </td>
         ${withCommissions ? `<td class="num">
-          <div class="sbp-share-cell" title="Unidades sin comisión a costo de receta y unidades cobradas por plataforma o terminal a costo de receta más su comisión promedio">
+          <div class="sbp-share-cell" title="${rw('Unidades sin comisión a costo de receta y unidades cobradas por plataforma o terminal a costo de receta más su comisión promedio')}">
             <span class="${Number(row.commission) > 0 ? 'sbp-commission' : ''}">${fmtMoney(row.commission)}</span>
             ${sbpCommissionNotes(row).map((note) => `<small>${note}</small>`).join('')}
           </div>

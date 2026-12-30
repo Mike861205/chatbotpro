@@ -333,7 +333,7 @@
       const style = INSIGHT_STYLE[item.kind] || INSIGHT_STYLE.unsold;
       return `<article class="cr-insight tone-${style.tone}">
         <span class="cr-insight-ic"><i class="ph-duotone ${style.icon}"></i></span>
-        <div><em>${style.tag}</em><b>${esc(item.title)}</b><p>${esc(item.text)}</p></div>
+        <div><em>${style.tag}</em><b>${esc(item.title)}</b><p>${esc(rw(item.text))}</p></div>
       </article>`;
     }).join('');
   }

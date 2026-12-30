@@ -90,6 +90,7 @@ let orderBranchFilter = '';
 let ORDER_BRANCH_OPTIONS = null;
 let orderPaymentMethods = [];
 let orderDeliveryMode = '';
+let orderSourceFilter = '';
 let ORDER_PAYMENT_OPTIONS = null;
 // Pedidos: sólo la última carga pedida puede pintar la tabla (ver loadOrders).
 let ORDERS_LOAD_SEQ = 0;
@@ -499,6 +500,7 @@ async function persistTenantPosSortMode(mode) {
 }
 
 function toast(msg, isErr = false) {
+  if (isErr) msg = rw(msg);
   if (isErr && $('#trialExpiredModal')?.classList.contains('show')) return;
   const t = $('#toast');
   $('#toastMsg').textContent = msg;
@@ -700,7 +702,7 @@ function startOrdersRealtimeMonitor() {
       toast(`Nuevo autoservicio ${order?.folio || ''} · pendiente de cobro`);
       if (CURRENT_VIEW === 'pos') loadPos().catch(() => {});
     });
-    ORDER_ALERT_SOCKET.on('field_sales_update', () => window.onFieldSalesUpdate?.());
+    ORDER_ALERT_SOCKET.on('field_sales_update', (update) => window.onFieldSalesUpdate?.(update));
     ORDER_ALERT_SOCKET.on('self_service_status', () => {
       if (!document.hidden && CURRENT_VIEW === 'pos') loadPos().catch(() => {});
     });
@@ -1362,7 +1364,7 @@ const VIEW_META = {
   'ventas-hora': ['Ventas por hora', 'Qué horas venden más y cuáles necesitan una promoción', 'ph-clock-countdown'],
   'canales-venta': ['Canales de venta', 'Cuánto vendes en local, a domicilio y por plataformas, y dónde se concentra', 'ph-chart-donut'],
   plataformas: ['Plataformas', 'Ventas, comparativa y ranking de Uber Eats, Didi Food y Rappi', 'ph-moped'],
-  'vendedores-externos': ['Vendedor externo', 'Tu equipo que vende en la calle: mercancía, ventas y efectivo', 'ph-van'],
+  'vendedores-externos': ['Vendedor externo', 'Tu equipo que vende en la calle: pedidos, mercancía y efectivo', 'ph-van'],
   sar: ['Facturación Honduras', 'CAI, ventas y compras ante el SAR', 'ph-receipt'],
   facturacion: ['Facturación MX', 'CFDI 4.0, timbrado y portal de autofacturación', 'ph-file-text'],
   cfdi: ['CFDI emitidos', 'Facturas, archivos fiscales y seguimiento de cancelaciones', 'ph-files'],
@@ -3217,7 +3219,7 @@ function renderSbrCommissionSwitch() {
   if (!$('#sbrCommissionHint')) return;
   let hint = on
     ? 'Encendido: en «Ventas por producto», lo vendido por plataforma y terminal carga además su comisión.'
-    : 'Apagado: en «Ventas por producto» el costo es sólo el de la receta.';
+    : rw('Apagado: en «Ventas por producto» el costo es sólo el de la receta.');
   hint += ' Las utilidades de este reporte no cambian: aquí las comisiones ya restan en su columna.';
   // Sin periodo no se sabe a qué ventas tocan: pasa con lo que mandó Bancos antes de actualizarse.
   const loose = (data?.external?.rows || [])
@@ -3232,7 +3234,7 @@ async function saveSbrCommissionSwitch(input) {
   input.disabled = true;
   try {
     await api('/api/sales/branch-report/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ includeCommissions }) });
-    toast(includeCommissions ? 'Las comisiones se suman al costo de los productos' : 'El costo de los productos vuelve a ser sólo el de la receta');
+    toast(includeCommissions ? 'Las comisiones se suman al costo de los productos' : rw('El costo de los productos vuelve a ser sólo el de la receta'));
     await loadSalesBranches();
   } catch (error) {
     input.checked = !includeCommissions;
@@ -4079,10 +4081,10 @@ function renderCostingStats() {
   const scopeHint = $('#costingScopeHint');
   if (scopeHint) {
     scopeHint.textContent = scope === 'supply'
-      ? 'Valuación contable de insumos al Costo Promedio Ponderado (CPP). Los insumos no se marcan como pérdida; su costo se transfiere a tus recetas.'
+      ? rw('Valuación contable de insumos al Costo Promedio Ponderado (CPP). Los insumos no se marcan como pérdida; su costo se transfiere a tus recetas.')
       : scope === 'product'
-        ? 'Rentabilidad de productos terminados (directos y costeados automáticamente por receta).'
-        : 'Vista general sin doble contabilización: el margen se calcula solo sobre productos terminados (cuyas recetas ya absorben sus insumos) y los insumos se valúan por separado al costo.';
+        ? rw('Rentabilidad de productos terminados (directos y costeados automáticamente por receta).')
+        : rw('Vista general sin doble contabilización: el margen se calcula solo sobre productos terminados (cuyas recetas ya absorben sus insumos) y los insumos se valúan por separado al costo.');
   }
 
   const explanation = $('#costingExplanation');
@@ -4090,13 +4092,13 @@ function renderCostingStats() {
     host.innerHTML = `
       <div class="card costing-stat"><i class="ph-bold ph-cube"></i><div><small>Insumos costeados</small><strong>${analysis.supplyConfiguredCount} / ${analysis.supplyActiveCount}</strong></div></div>
       <div class="card costing-stat"><i class="ph-bold ph-warehouse"></i><div><small>Valor en almacén (CPP)</small><strong>${fmtMoney(analysis.supplyStockValue)}</strong></div></div>
-      <div class="card costing-stat"><i class="ph-bold ph-link"></i><div><small>Vinculados a recetas</small><strong>${analysis.supplyLinkedCount} / ${analysis.supplyActiveCount}</strong></div></div>
+      <div class="card costing-stat"><i class="ph-bold ph-link"></i><div><small>${rw('Vinculados a recetas')}</small><strong>${analysis.supplyLinkedCount} / ${analysis.supplyActiveCount}</strong></div></div>
       <div class="card costing-stat ${analysis.supplyMissingCostCount ? 'danger' : ''}"><i class="ph-bold ph-clock"></i><div><small>Insumos sin costo</small><strong>${analysis.supplyMissingCostCount}</strong></div></div>`;
     if (!explanation) return;
     explanation.innerHTML = `
       <div class="costing-explanation-heading"><i class="ph-bold ph-scales"></i><div><span>Valuación contable de insumos (NIF C-4)</span><h3>Existencia en almacén valuada en ${fmtMoney(analysis.supplyStockValue)}</h3></div></div>
-      <p>Los <strong>insumos</strong> (congelados, abarrotes, empaques y materia prima) no tienen precio de venta directo ni generan pérdida contable por sí solos: su <strong>Costo Promedio Ponderado (CPP)</strong> se integra automáticamente al costo de los productos terminados mediante recetas.</p>
-      <div class="costing-explanation-example">Tienes <strong>${analysis.supplyConfiguredCount} de ${analysis.supplyActiveCount} insumos activos</strong> con costo registrado (${analysis.supplyLinkedCount} ya vinculados a recetas). Si modificas el costo de un insumo aquí o al recibir una compra, todos los platillos que lo utilizan actualizan su costo y margen al instante.</div>
+      <p>Los <strong>insumos</strong> (congelados, abarrotes, empaques y materia prima) no tienen precio de venta directo ni generan pérdida contable por sí solos: su <strong>Costo Promedio Ponderado (CPP)</strong> ${rw('se integra automáticamente al costo de los productos terminados mediante recetas.')}</p>
+      <div class="costing-explanation-example">Tienes <strong>${analysis.supplyConfiguredCount} de ${analysis.supplyActiveCount} insumos activos</strong> con costo registrado (${analysis.supplyLinkedCount} ${rw('ya vinculados a recetas')}). Si modificas el costo de un insumo aquí o al recibir una compra, ${rw('todos los platillos')} que lo utilizan actualizan su costo y margen al instante.</div>
       <small>Valuación calculada con existencias físicas positivas × CPP vigente.${analysis.supplyMissingCostCount ? ` Faltan costos en ${analysis.supplyMissingCostCount} insumo${analysis.supplyMissingCostCount === 1 ? '' : 's'}.` : ''}${hasVisibleDrafts ? ' Incluye cambios pendientes de guardar.' : ''}</small>`;
     return;
   }
@@ -4122,7 +4124,7 @@ function renderCostingStats() {
     ? `pérdida bruta de <strong>${fmtMoney(Math.abs(analysis.profitTotal))}</strong>`
     : `utilidad bruta de <strong>${fmtMoney(analysis.profitTotal)}</strong>`;
   const recipeNote = analysis.recipeConfiguredCount
-    ? ` (${analysis.recipeConfiguredCount} costeado${analysis.recipeConfiguredCount === 1 ? '' : 's'} automáticamente por receta de insumos)`
+    ? ` (${analysis.recipeConfiguredCount} costeado${analysis.recipeConfiguredCount === 1 ? '' : 's'} ${rw('automáticamente por receta de insumos')})`
     : '';
   const supplyAuditNote = scope === 'all' && analysis.supplyActiveCount > 0
     ? `<div class="costing-explanation-supplies"><i class="ph-bold ph-cube"></i><span><strong>Separación contable (sin doble conteo):</strong> el margen anterior se calcula solo sobre tus ${analysis.configuredCount} productos terminados${recipeNote}. Tus <strong>${analysis.supplyConfiguredCount}/${analysis.supplyActiveCount} insumos activos</strong> se valúan por separado en almacén por <strong>${fmtMoney(analysis.supplyStockValue)}</strong> al costo promedio (CPP)${analysis.supplyMissingCostCount ? ` · faltan costos en ${analysis.supplyMissingCostCount} insumo${analysis.supplyMissingCostCount === 1 ? '' : 's'}` : ''}.</span></div>`
@@ -4275,15 +4277,15 @@ function costingProductCardHtml(product) {
         <label><span>Precio de venta</span><div class="costing-supply-na">No aplica (insumo)</div></label>
       </div>
       <div class="costing-card-metrics">
-        <div><span>Uso en recetas</span><strong>${product.usedInCount ? `En ${product.usedInCount} receta${product.usedInCount === 1 ? '' : 's'}` : 'Sin vincular'}</strong></div>
+        <div><span>${rw('Uso en recetas')}</span><strong>${product.usedInCount ? rw(`En ${product.usedInCount} receta${product.usedInCount === 1 ? '' : 's'}`) : 'Sin vincular'}</strong></div>
         <div><span>Almacén (${invFmt(product.globalStock)} ${esc(product.unit || 'pcs')})</span><strong class="costing-supply-stock-val">${fmtMoney(stockVal)}</strong></div>
       </div>
     </article>`;
   }
   const tone = costingMarginTone(metrics.margin);
   const recipeBadge = product.hasRecipe
-    ? `<button type="button" class="costing-recipe-pill" data-open-recipe="${product.id}" title="Costo calculado automáticamente por receta (${product.recipeCount} componentes). Haz clic para editar la receta."><i class="ph-bold ph-cube"></i> Receta (${product.recipeCount})</button>`
-    : `<button type="button" class="costing-recipe-pill is-add" data-open-recipe="${product.id}" title="Vincular insumos o receta para costeo y descuento automático"><i class="ph-bold ph-plus"></i> Receta</button>`;
+    ? `<button type="button" class="costing-recipe-pill" data-open-recipe="${product.id}" title="${rw('Costo calculado automáticamente por receta')} (${product.recipeCount} componentes). ${rw('Haz clic para editar la receta.')}"><i class="ph-bold ph-cube"></i> ${rw('Receta')} (${product.recipeCount})</button>`
+    : `<button type="button" class="costing-recipe-pill is-add" data-open-recipe="${product.id}" title="${rw('Vincular insumos o receta para costeo y descuento automático')}"><i class="ph-bold ph-plus"></i> ${rw('Receta')}</button>`;
   const recipePreview = product.hasRecipe && product.recipeItems?.length
     ? `<small class="costing-recipe-sub">${product.recipeItems.slice(0, 3).map((r) => `${r.quantity} ${esc(r.unit)} ${esc(r.componentName)}`).join(' + ')}${product.recipeItems.length > 3 ? ` +${product.recipeItems.length - 3}` : ''}</small>`
     : '';
@@ -4293,7 +4295,7 @@ function costingProductCardHtml(product) {
       ${costingStatusHtml(metrics)}
     </div>
     <div class="costing-card-inputs">
-      <label><span>Costo unitario${product.hasRecipe ? ' (por receta)' : ''}</span><div class="costing-money-input ${product.hasRecipe ? 'is-recipe-locked' : ''}"><span>$</span><input type="number" min="0" step="0.0001" inputmode="decimal" data-cost-field="unitCost" aria-label="Costo unitario de ${esc(product.name)}" value="${metrics.unitCost}" ${product.hasRecipe ? 'readonly title="Calculado automáticamente por receta"' : ''} /></div></label>
+      <label><span>Costo unitario${product.hasRecipe ? rw(' (por receta)') : ''}</span><div class="costing-money-input ${product.hasRecipe ? 'is-recipe-locked' : ''}"><span>$</span><input type="number" min="0" step="0.0001" inputmode="decimal" data-cost-field="unitCost" aria-label="Costo unitario de ${esc(product.name)}" value="${metrics.unitCost}" ${product.hasRecipe ? rw('readonly title="Calculado automáticamente por receta"') : ''} /></div></label>
       <label><span>Precio de venta</span><div class="costing-money-input"><span>$</span><input type="number" min="0" step="0.01" inputmode="decimal" data-cost-field="salePrice" aria-label="Precio de venta de ${esc(product.name)}" value="${metrics.salePrice}" /></div></label>
     </div>
     <div class="costing-card-metrics">
@@ -4380,7 +4382,7 @@ function renderCostingProducts() {
         <td><span class="costing-category-pill">${esc(product.categoryName)}</span></td>
         <td><div class="costing-money-input"><span>$</span><input type="number" min="0" step="0.0001" inputmode="decimal" data-cost-field="unitCost" aria-label="Costo unitario de ${esc(product.name)}" value="${metrics.unitCost}" /></div></td>
         <td><span class="costing-supply-na-pill">No aplica (Insumo)</span></td>
-        <td><span class="costing-supply-use">${product.usedInCount ? `<i class="ph-bold ph-link"></i> En ${product.usedInCount} receta${product.usedInCount === 1 ? '' : 's'}` : 'Sin vincular'}</span><small class="costing-recipe-sub">Stock: ${invFmt(product.globalStock)} ${esc(product.unit || 'pcs')}</small></td>
+        <td><span class="costing-supply-use">${product.usedInCount ? `<i class="ph-bold ph-link"></i> ${rw(`En ${product.usedInCount} receta${product.usedInCount === 1 ? '' : 's'}`)}` : 'Sin vincular'}</span><small class="costing-recipe-sub">Stock: ${invFmt(product.globalStock)} ${esc(product.unit || 'pcs')}</small></td>
         <td><strong class="costing-supply-stock-val">${fmtMoney(stockVal)}</strong><small class="costing-recipe-sub">Valor almacén</small></td>
         <td>${costingStatusHtml(metrics)}</td>
       </tr>`;
@@ -4388,15 +4390,15 @@ function renderCostingProducts() {
     const tone = costingMarginTone(metrics.margin);
     const recipeTip = (product.recipeItems || []).map((r) => `${r.quantity} ${r.unit} ${r.componentName}`).join(' + ');
     const recipeBtn = product.hasRecipe
-      ? `<button type="button" class="costing-recipe-pill" data-open-recipe="${product.id}" title="${esc(recipeTip)}"><i class="ph-bold ph-cube"></i> Receta (${product.recipeCount})</button>`
-      : `<button type="button" class="costing-recipe-pill is-add" data-open-recipe="${product.id}" title="Configurar receta / insumos"><i class="ph-bold ph-plus"></i> Receta</button>`;
+      ? `<button type="button" class="costing-recipe-pill" data-open-recipe="${product.id}" title="${esc(recipeTip)}"><i class="ph-bold ph-cube"></i> ${rw('Receta')} (${product.recipeCount})</button>`
+      : `<button type="button" class="costing-recipe-pill is-add" data-open-recipe="${product.id}" title="${rw('Configurar receta / insumos')}"><i class="ph-bold ph-plus"></i> ${rw('Receta')}</button>`;
     const recipePreview = product.hasRecipe && product.recipeItems?.length
       ? `<small class="costing-recipe-sub">${product.recipeItems.slice(0, 3).map((r) => `${r.quantity} ${esc(r.unit)} ${esc(r.componentName)}`).join(' + ')}${product.recipeItems.length > 3 ? ` +${product.recipeItems.length - 3}` : ''}</small>`
       : '';
     return `<tr data-cost-product="${product.id}" class="${COSTING_DIRTY.has(Number(product.id)) ? 'is-dirty' : ''}">
       <td><div class="costing-name-wrap"><b>${esc(product.name)}</b>${recipeBtn}${kardexBtn}</div>${recipePreview}${product.active ? '' : '<small class="costing-inactive">Inactivo</small>'}</td>
       <td><span class="costing-category-pill">${esc(product.categoryName)}</span></td>
-      <td><div class="costing-money-input ${product.hasRecipe ? 'is-recipe-locked' : ''}"><span>$</span><input type="number" min="0" step="0.0001" inputmode="decimal" data-cost-field="unitCost" aria-label="Costo unitario de ${esc(product.name)}" value="${metrics.unitCost}" ${product.hasRecipe ? 'readonly title="Calculado automáticamente por receta"' : ''} /></div></td>
+      <td><div class="costing-money-input ${product.hasRecipe ? 'is-recipe-locked' : ''}"><span>$</span><input type="number" min="0" step="0.0001" inputmode="decimal" data-cost-field="unitCost" aria-label="Costo unitario de ${esc(product.name)}" value="${metrics.unitCost}" ${product.hasRecipe ? rw('readonly title="Calculado automáticamente por receta"') : ''} /></div></td>
       <td><div class="costing-money-input"><span>$</span><input type="number" min="0" step="0.01" inputmode="decimal" data-cost-field="salePrice" aria-label="Precio de venta de ${esc(product.name)}" value="${metrics.salePrice}" /></div></td>
       <td><strong class="costing-profit-value ${tone}">${fmtMoney(metrics.margin)}</strong></td>
       <td><strong class="costing-margin-value ${tone}">${metrics.marginPercent.toFixed(1)}%</strong></td>
@@ -4430,7 +4432,7 @@ function costingExportRows() {
     return {
       name: product.name,
       isSupply,
-      itemTypeLabel: isSupply ? 'Insumo' : product.hasRecipe ? `Producto (Receta · ${product.recipeCount})` : 'Producto directo',
+      itemTypeLabel: isSupply ? 'Insumo' : product.hasRecipe ? rw(`Producto (Receta · ${product.recipeCount})`) : 'Producto directo',
       categoryName: product.categoryName,
       unit: product.unit || 'pcs',
       unitCost: metrics.unitCost,
@@ -4606,7 +4608,7 @@ async function persistCostingProducts(options = {}) {
     }
     persistCostingLocalDraft();
     updateCostingPendingLabel();
-    const recNote = affectedRecipes.length ? ` · ${affectedRecipes.length} receta${affectedRecipes.length === 1 ? '' : 's'} recalculada${affectedRecipes.length === 1 ? '' : 's'}` : '';
+    const recNote = affectedRecipes.length ? rw(` · ${affectedRecipes.length} receta${affectedRecipes.length === 1 ? '' : 's'} recalculada${affectedRecipes.length === 1 ? '' : 's'}`) : '';
     if (!silent) toast(`${items.length} artículo${items.length === 1 ? '' : 's'} guardado${items.length === 1 ? '' : 's'}${recNote}`);
     else if (!COSTING_DIRTY.size) $('#costingPendingLabel').textContent = `Todos los cambios están guardados${recNote}`;
     return true;
@@ -5778,13 +5780,13 @@ function renderBranchStock() {
         <span>${row.productsWithStock} productos con existencia</span>
         <div class="branch-stock-card-metrics">
           <div><span>Venta potencial</span><b>${fmtMoney(row.salesValue ?? row.stockValue)}</b></div>
-          <div title="Existencia × costo de receta (el mismo costo del módulo Costo de ventas)"><span>Costo del stock</span><b>${fmtMoney(row.costValue)}</b></div>
+          <div title="${rw('Existencia × costo de receta (el mismo costo del módulo Costo de ventas)')}"><span>Costo del stock</span><b>${fmtMoney(row.costValue)}</b></div>
           <div class="branch-stock-card-profit ${profitTone}"><span>Utilidad estimada</span><b>${fmtMoney(profit)}</b><em>${Number(row.profitPercent || 0).toFixed(1)}%</em></div>
           ${Number(row.suppliesCostValue || 0) > 0 ? `<div class="branch-stock-card-supplies" title="Insumos en existencia valuados a su costo"><span>Valor insumos</span><b>${fmtMoney(row.suppliesCostValue)}</b></div>
           <div class="branch-stock-card-total" title="Producto terminado + insumos, a costo"><span>Inventario total (costo)</span><b>${fmtMoney(row.inventoryCostValue ?? (Number(row.costValue || 0) + Number(row.suppliesCostValue || 0)))}</b></div>` : ''}
         </div>
-        ${recipes.total > 0 ? `<div class="branch-stock-card-recipes ${recipes.ready > 0 ? 'ok' : 'blocked'}" title="Recetas que se pueden preparar con los insumos que hay en esta sucursal">
-          <span>Recetas con insumos suficientes</span><b>${recipes.ready} de ${recipes.total}</b>
+        ${recipes.total > 0 ? `<div class="branch-stock-card-recipes ${recipes.ready > 0 ? 'ok' : 'blocked'}" title="${rw('Recetas que se pueden preparar con los insumos que hay en esta sucursal')}">
+          <span>${rw('Recetas con insumos suficientes')}</span><b>${recipes.ready} de ${recipes.total}</b>
           ${recipes.blocked > 0 && blockers ? `<small>Faltan insumos: ${blockers}</small>` : ''}
         </div>` : ''}
         ${alerts ? `<div class="branch-stock-card-alerts">${alerts}</div>` : ''}
@@ -5811,16 +5813,16 @@ function renderBranchStock() {
   if (next) next.disabled = BRANCH_STOCK_PAGE >= totalPages;
   const host=$('#branchStockMatrix');
   if(!pageRows.length){host.innerHTML=emptyHTML('ph-package','Sin productos','No hay existencias para los filtros elegidos.');return;}
-  host.innerHTML=`<table class="branch-stock-table"><thead><tr><th>Producto / Insumo</th>${visibleBranches.map((branch)=>`<th>${esc(branch.name)}${branch.active?'':' · Inactiva'}</th>`).join('')}<th>Global</th></tr></thead><tbody>${pageRows.map((row)=>`<tr><td><div class="bs-name-row"><b>${esc(row.productName)}</b>${row.itemType==='supply'?'<span class="item-type-pill supply">Insumo</span>':row.hasRecipe?'<span class="item-type-pill recipe">Receta</span>':''}<span class="inv-unit">${esc(row.stockUnit||'pcs')}</span></div><small>${esc(row.categoryName)} · Costo ${fmtMoney(row.unitCost)}</small></td>${row.locations.filter((location)=>!selectedBranchId||location.branchId===selectedBranchId).map((location)=>`<td><button class="branch-stock-cell ${location.quantity<=0?'empty':''}" data-product="${row.productId}" data-branch="${location.branchId}" ${location.active?'':'disabled'}><b>${invFmt(location.quantity)}</b><span>${location.active?'Ajustar':'Histórico'}</span></button>${row.elaborated?branchStockRecipeCapacity(location):''}</td>`).join('')}<td><b class="branch-stock-global">${invFmt(row.globalQuantity)}</b>${row.elaborated?branchStockRecipeCapacity({recipePortions:row.locations.reduce((sum,location)=>sum+Number(location.recipePortions||0),0)},true):''}</td></tr>`).join('')}</tbody></table>`;
+  host.innerHTML=`<table class="branch-stock-table"><thead><tr><th>Producto / Insumo</th>${visibleBranches.map((branch)=>`<th>${esc(branch.name)}${branch.active?'':' · Inactiva'}</th>`).join('')}<th>Global</th></tr></thead><tbody>${pageRows.map((row)=>`<tr><td><div class="bs-name-row"><b>${esc(row.productName)}</b>${row.itemType==='supply'?'<span class="item-type-pill supply">Insumo</span>':row.hasRecipe?`<span class="item-type-pill recipe">${rw('Receta')}</span>`:''}<span class="inv-unit">${esc(row.stockUnit||'pcs')}</span></div><small>${esc(row.categoryName)} · Costo ${fmtMoney(row.unitCost)}</small></td>${row.locations.filter((location)=>!selectedBranchId||location.branchId===selectedBranchId).map((location)=>`<td><button class="branch-stock-cell ${location.quantity<=0?'empty':''}" data-product="${row.productId}" data-branch="${location.branchId}" ${location.active?'':'disabled'}><b>${invFmt(location.quantity)}</b><span>${location.active?'Ajustar':'Histórico'}</span></button>${row.elaborated?branchStockRecipeCapacity(location):''}</td>`).join('')}<td><b class="branch-stock-global">${invFmt(row.globalQuantity)}</b>${row.elaborated?branchStockRecipeCapacity({recipePortions:row.locations.reduce((sum,location)=>sum+Number(location.recipePortions||0),0)},true):''}</td></tr>`).join('')}</tbody></table>`;
   host.querySelectorAll('.branch-stock-cell').forEach((button)=>button.addEventListener('click',()=>openBranchStockAdjust(Number(button.dataset.product),Number(button.dataset.branch))));
 }
 
 // Porciones que alcanzan con los insumos de la sucursal para una receta elaborada (no descuenta su propia existencia).
 function branchStockRecipeCapacity(location,total=false){
   const portions=Number(location.recipePortions||0);
-  if(portions>0)return `<div class="bs-recipe-cap ok" title="${total?'Porciones que alcanzan entre todas las sucursales':'Porciones que alcanzan con los insumos de esta sucursal'}">≈ ${invFmt(portions)} por receta</div>`;
+  if(portions>0)return `<div class="bs-recipe-cap ok" title="${total?'Porciones que alcanzan entre todas las sucursales':'Porciones que alcanzan con los insumos de esta sucursal'}">≈ ${invFmt(portions)} ${rw('por receta')}</div>`;
   const missing=location.limitedBy?`Falta ${esc(location.limitedBy)}`:'Sin insumos';
-  return `<div class="bs-recipe-cap none" title="${esc(missing)}">${total?'0 por receta':esc(missing)}</div>`;
+  return `<div class="bs-recipe-cap none" title="${esc(missing)}">${total?rw('0 por receta'):esc(missing)}</div>`;
 }
 
 function openBranchStockAdjust(productId,branchId){if(isCashierUser())return;const product=BRANCH_STOCK_DATA.rows.find((row)=>row.productId===productId);const location=product?.locations.find((row)=>row.branchId===branchId);if(!product||!location)return;$('#branchStockAdjustProduct').value=productId;$('#branchStockAdjustBranch').value=branchId;$('#branchStockAdjustQuantity').value=location.quantity;$('#branchStockAdjustReason').value='';$('#branchStockAdjustContext').innerHTML=`<div><small>Producto</small><b>${esc(product.productName)}</b></div><div><small>Sucursal</small><b>${esc(location.branchName)}</b></div><div><small>Stock actual</small><b>${invFmt(location.quantity)}</b></div>`;openModal('branchStockAdjustModal');}
@@ -5989,7 +5991,7 @@ function printPurchaseTransfer(transfer) {
 function renderPurchaseOrders(){const host=$('#purchaseOrdersTable');if(!PURCHASE_ORDERS.length){host.innerHTML=purchaseOrderFiltersActive()?emptyHTML('ph-funnel','Sin órdenes con estos filtros','Prueba con otras fechas, otra sucursal u otro estado, o limpia los filtros.'):emptyHTML('ph-shopping-cart-simple','Sin órdenes de compra','Crea tu primera orden para comenzar.');return;}host.innerHTML=`<table><thead><tr><th>Orden</th><th>Proveedor</th><th>Sucursal</th><th>Productos</th><th>Total</th><th>Fecha</th><th>Estatus</th><th>Acciones</th></tr></thead><tbody>${PURCHASE_ORDERS.map(order=>`<tr><td><b>${esc(order.orderNumber)}</b><small>${esc(order.createdBy)}</small></td><td>${esc(order.supplierName)}</td><td>${esc(order.branchName)}</td><td>${order.items.map(item=>`${item.quantity} ${esc(item.productName)}`).join('<br>')}</td><td><b>${fmtMoney(order.total)}</b></td><td class="purchase-date-cell">${esc(purchaseDateLabel(order.orderDate))}${order.createdAt?`<small>Creada ${esc(order.createdAt)}</small>`:''}${order.receivedAt?`<small>Recibida ${esc(order.receivedAt)}</small>`:''}</td><td>${purchaseStatusBadge(order.status)}</td><td><div class="purchase-row-actions"><button class="btn btn-ghost btn-sm purchase-print-order" data-id="${order.id}"><i class="ph-bold ph-printer"></i> Imprimir</button>${isCashierUser()?(order.status==='ordered'&&cashierCanReceivePurchases()?`<button class="btn btn-primary btn-sm purchase-receive" data-id="${order.id}"><i class="ph-bold ph-package"></i> Recibir</button>`:''):order.status==='ordered'?`<button class="btn btn-ghost btn-sm purchase-edit-order" data-id="${order.id}"><i class="ph-bold ph-pencil-simple"></i> Editar</button><button class="btn btn-primary btn-sm purchase-receive" data-id="${order.id}"><i class="ph-bold ph-package"></i> Recibir</button><button class="btn btn-ghost btn-sm purchase-cancel" data-id="${order.id}"><i class="ph-bold ph-x-circle"></i> Cancelar</button>`:''}${!isCashierUser()&&order.status!=='received'?`<button class="btn btn-danger btn-sm purchase-delete-order" data-id="${order.id}"><i class="ph-bold ph-trash"></i> Borrar</button>`:''}</div></td></tr>`).join('')}</tbody></table>`;
   host.querySelectorAll('.purchase-print-order').forEach(button=>button.addEventListener('click',()=>printPurchaseOrder(PURCHASE_ORDERS.find(row=>row.id===Number(button.dataset.id)))));
   host.querySelectorAll('.purchase-edit-order').forEach(button=>button.addEventListener('click',()=>openPurchaseOrder(Number(button.dataset.id))));
-  host.querySelectorAll('.purchase-receive').forEach(button=>button.addEventListener('click',async()=>{const order=PURCHASE_ORDERS.find(row=>row.id===Number(button.dataset.id));if(!await askConfirm('Recibir orden',`Se agregarán ${order.items.length} artículos al inventario de ${order.branchName} y se actualizarán sus costos promedio y recetas vinculadas.`,{yesLabel:'<i class="ph-bold ph-package"></i> Sí, recibir',tone:'primary',icon:'ph-package'}))return;try{const res=await api(`/api/purchases/orders/${order.id}/receive`,{method:'POST'});const recCount=Array.isArray(res?.recipeCostUpdates)?res.recipeCostUpdates.length:0;toast(`Orden recibida e inventario actualizado${recCount?` · ${recCount} receta${recCount===1?'':'s'} recalculada${recCount===1?'':'s'}`:''}`);PURCHASE_DATA=await api('/api/purchases/bootstrap');await loadPurchaseOrders();if(!isCashierUser())await loadPurchaseReport();}catch(error){toast(error.message||'No se pudo recibir',true);}}));
+  host.querySelectorAll('.purchase-receive').forEach(button=>button.addEventListener('click',async()=>{const order=PURCHASE_ORDERS.find(row=>row.id===Number(button.dataset.id));if(!await askConfirm('Recibir orden',`Se agregarán ${order.items.length} artículos al inventario de ${order.branchName} y se actualizarán sus costos promedio y ${rw('recetas vinculadas')}.`,{yesLabel:'<i class="ph-bold ph-package"></i> Sí, recibir',tone:'primary',icon:'ph-package'}))return;try{const res=await api(`/api/purchases/orders/${order.id}/receive`,{method:'POST'});const recCount=Array.isArray(res?.recipeCostUpdates)?res.recipeCostUpdates.length:0;toast(`Orden recibida e inventario actualizado${recCount?rw(` · ${recCount} receta${recCount===1?'':'s'} recalculada${recCount===1?'':'s'}`):''}`);PURCHASE_DATA=await api('/api/purchases/bootstrap');await loadPurchaseOrders();if(!isCashierUser())await loadPurchaseReport();}catch(error){toast(error.message||'No se pudo recibir',true);}}));
   host.querySelectorAll('.purchase-cancel').forEach(button=>button.addEventListener('click',async()=>{if(!await askConfirm('Cancelar orden','La orden quedará en la auditoría y no afectará inventario.',{yesLabel:'<i class="ph-bold ph-x-circle"></i> Sí, cancelar orden',noLabel:'Volver'}))return;try{await api(`/api/purchases/orders/${button.dataset.id}/cancel`,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});await loadPurchaseOrders();toast('Orden cancelada');}catch(error){toast(error.message,true);}}));
   host.querySelectorAll('.purchase-delete-order').forEach(button=>button.addEventListener('click',async()=>{const order=PURCHASE_ORDERS.find(row=>row.id===Number(button.dataset.id));if(!order||!await askConfirm('Borrar orden',`Se eliminará definitivamente ${order.orderNumber}. Esta acción sólo está permitida porque la orden no ha afectado inventario.`))return;try{await api(`/api/purchases/orders/${order.id}`,{method:'DELETE'});await loadPurchaseOrders();toast('Orden eliminada');}catch(error){toast(error.message,true);}}));
 }
@@ -7190,6 +7192,39 @@ function renderOrdersDeliveryChips() {
   }).join('');
 }
 
+const ORDER_SOURCES = [
+  { id: '', label: 'Todos', icon: 'ph-circles-four' },
+  { id: 'web', label: 'Tienda web', icon: 'ph-globe' },
+];
+
+function orderSourceLabel(source = orderSourceFilter) {
+  return (ORDER_SOURCES.find((item) => item.id === source) || ORDER_SOURCES[0]).label;
+}
+
+function renderOrdersSourceChips() {
+  const container = $('#ordersSourceChips');
+  if (!container) return;
+  container.innerHTML = ORDER_SOURCES.map((source) => {
+    const isOn = orderSourceFilter === source.id;
+    return `<button type="button" class="orders-pay-chip${source.id === '' ? ' is-all' : ''}${isOn ? ' on' : ''}" data-order-source="${source.id}" aria-pressed="${isOn ? 'true' : 'false'}">
+      <i class="ph-bold ${source.icon}"></i>
+      <span>${esc(source.label)}</span>
+    </button>`;
+  }).join('');
+}
+
+function updateOrdersSourceSummary(orders = LAST_ORDERS) {
+  const holder = $('#ordersSourceSummary');
+  if (!holder) return;
+  const list = Array.isArray(orders) ? orders : [];
+  const countable = orderStatusFilter === 'cancelado' ? list : list.filter((o) => o.status !== 'cancelado');
+  const web = countable.filter((o) => o.source_channel === 'web');
+  const sales = web.reduce((acc, o) => acc + Number(o.total || 0), 0);
+  const tone = orderSourceFilter ? ' is-active' : '';
+  const pill = (icon, text) => `<span class="orders-payment-summary${tone}"><i class="ph-bold ${icon}"></i> ${text}</span>`;
+  holder.innerHTML = pill('ph-globe', `${web.length} de tienda web`) + (web.length ? pill('ph-coins', `Ventas tienda web ${fmtMoney(sales)}`) : '');
+}
+
 // Totales de la lista cargada (ya filtrada por el servidor). Los cancelados no suman, salvo que se esté viendo la pestaña Cancelados.
 function ordersDeliveryStats(orders = LAST_ORDERS) {
   const list = Array.isArray(orders) ? orders : [];
@@ -7248,6 +7283,7 @@ function fallbackOrderPaymentOptions() {
     { id: 'cash', label: 'Efectivo', icon: 'ph-money', type: 'core', active: true },
     { id: 'card', label: 'Tarjeta', icon: 'ph-credit-card', type: 'core', active: true },
     { id: 'transfer', label: 'Transferencia', icon: 'ph-bank', type: 'core', active: true },
+    { id: 'online_pay', label: 'Mercado Pago / Stripe / PayPal', icon: 'ph-globe', type: 'core', active: true },
     { id: 'platform', label: 'Plataforma', icon: 'ph-device-mobile', type: 'core', active: true },
     { id: 'mixed', label: 'Pago mixto', icon: 'ph-arrows-split', type: 'core', active: true },
   ];
@@ -7342,6 +7378,7 @@ async function loadOrders() {
   ORDERS_LOAD_CONTROLLER = controller;
   syncOrdersFiltersUI();
   renderOrdersDeliveryChips();
+  renderOrdersSourceChips();
   await Promise.all([syncOrdersBranchFilter(), syncOrdersPaymentFilter()]);
   if (seq !== ORDERS_LOAD_SEQ) return;
   const params = new URLSearchParams();
@@ -7349,6 +7386,7 @@ async function loadOrders() {
   if (orderBranchFilter) params.set('branchId', orderBranchFilter);
   if (orderPaymentMethods.length) params.set('paymentMethods', orderPaymentMethods.join(','));
   if (orderDeliveryMode) params.set('deliveryMode', orderDeliveryMode);
+  if (orderSourceFilter) params.set('source', orderSourceFilter);
   if (orderScheduledOnly) params.set('scheduled', 'upcoming');
   if (!orderScheduledOnly && orderTodayOnly) params.set('todayOnly', '1');
   if (!orderScheduledOnly && !orderTodayOnly && orderDateStart) params.set('startDate', orderDateStart);
@@ -7367,6 +7405,7 @@ async function loadOrders() {
   LAST_ORDERS = orders;
   updateOrdersPaymentSummary(orders);
   updateOrdersDeliverySummary(orders);
+  updateOrdersSourceSummary(orders);
 
   const totalPages = Math.max(1, Math.ceil(orders.length / ORDER_PAGE_SIZE));
   if (orderPage > totalPages) orderPage = totalPages;
@@ -7496,6 +7535,7 @@ function exportOrdersPdf() {
     `Generado: ${fmtBusinessDateTime()}`,
     `Medios de pago: ${activePayLabels.length ? activePayLabels.join(', ') : 'Todos'}`,
     `Entrega: ${orderDeliveryModeLabel()}`,
+    `Origen: ${orderSourceLabel()}`,
     `Pedidos: ${LAST_ORDERS.length}`,
     `Total: ${fmtMoney(totalSum)}`,
   ];
@@ -7627,6 +7667,17 @@ $('#ordersDeliveryChips')?.addEventListener('click', (event) => {
   loadOrders();
 });
 
+$('#ordersSourceChips')?.addEventListener('click', (event) => {
+  const btn = event.target.closest('button[data-order-source]');
+  if (!btn) return;
+  const source = String(btn.dataset.orderSource || '');
+  if (source === orderSourceFilter) return;
+  orderSourceFilter = source;
+  orderPage = 1;
+  renderOrdersSourceChips();
+  loadOrders();
+});
+
 $('#ordersPaymentClear')?.addEventListener('click', () => {
   if (!orderPaymentMethods.length) return;
   orderPaymentMethods = [];
@@ -7639,6 +7690,7 @@ $('#ordersClearDate')?.addEventListener('click', () => {
   orderBranchFilter = '';
   orderPaymentMethods = [];
   orderDeliveryMode = '';
+  orderSourceFilter = '';
   orderTodayOnly = false;
   orderDateStart = '';
   orderDateEnd = '';
@@ -13611,7 +13663,7 @@ function renderProductsGrid() {
     if (!product?.isResale) return '';
     const withExtras = Boolean(product.resaleWithRecipe);
     const tip = withExtras
-      ? `Reventa con insumos extra. Costo de compra del artículo: ${fmtMoney(product.resaleBaseCost)}; el costo total incluye los extras de la receta.`
+      ? rw(`Reventa con insumos extra. Costo de compra del artículo: ${fmtMoney(product.resaleBaseCost)}; el costo total incluye los extras de la receta.`)
       : `Artículo de reventa: se compra y se vende tal cual. Su costo es el de compra (${fmtMoney(product.unit_cost)}).`;
     if (compact) return `<span class="prod-badge prod-badge-resale" title="${esc(tip)}"><i class="ph-bold ph-storefront"></i></span>`;
     const label = withExtras ? `Reventa · compra ${fmtMoney(product.resaleBaseCost)}` : `Reventa · ${fmtMoney(product.unit_cost)}`;
@@ -13718,7 +13770,7 @@ function renderProductsGrid() {
         (p, idx) => {
           const varBadge = (p.variants?.length > 1) ? `<span class="prod-badge prod-badge-variant"><i class="ph-bold ph-stack"></i> ${p.variants.length} var.</span>` : '';
           const modBadge = (p.modifierGroups?.length > 0) ? `<span class="prod-badge prod-badge-mod"><i class="ph-bold ph-sliders"></i> ${p.modifierGroups.length} opc.</span>` : '';
-          const recipeBadge = p.hasRecipe ? `<span class="prod-badge prod-badge-recipe"><i class="ph-bold ph-cube"></i> Receta (${p.recipeCount}) · ${fmtMoney(p.recipeCost)}</span>` : '';
+          const recipeBadge = p.hasRecipe ? `<span class="prod-badge prod-badge-recipe"><i class="ph-bold ph-cube"></i> ${rw('Receta')} (${p.recipeCount}) · ${fmtMoney(p.recipeCost)}</span>` : '';
           const resaleBadge = resaleBadgeHTML(p);
           const topBadge = topBadgeHTML(p, idx);
           const scheduleBadge = productSaleScheduleBadge(p);
@@ -14211,6 +14263,7 @@ function renderAiDraftRows() {
         <td class="ai-price-cell">
           <label class="ai-price-label" for="ai-draft-price-${idx}">${item.variants.length ? 'Precio de referencia' : 'Precio único'}</label>
           <input id="ai-draft-price-${idx}" type="number" class="ai-price" value="${Number(item.price || 0)}" min="0" step="0.01" />
+          <label class="ai-cost-label">Precio de costo<input type="number" class="ai-cost" value="${Number(item.costPrice || 0)}" min="0" step="0.01" /></label>
           ${item.variants.length ? `<div class="ai-variant-price-list" aria-label="Precios por variante">${variantPrices}</div><small class="ai-price-explanation">Al vender se cobra la variante elegida.</small>` : ''}
         </td>
         <td><input type="text" class="ai-barcode" maxlength="64" value="${esc(item.barcode || '')}" placeholder="Escribir o escanear" aria-label="Código de barras de ${esc(item.name)}" inputmode="text" autocomplete="off" spellcheck="false" /></td>
@@ -14249,6 +14302,12 @@ function renderAiDraftRows() {
     input.addEventListener('input', (e) => {
       const i = Number(e.target.closest('[data-ai-row]').dataset.aiRow);
       AI_PRODUCTS_DRAFT[i].price = Number(e.target.value) || 0;
+    });
+  });
+  rows.querySelectorAll('.ai-cost').forEach((input) => {
+    input.addEventListener('input', (e) => {
+      const i = Number(e.target.closest('[data-ai-row]').dataset.aiRow);
+      AI_PRODUCTS_DRAFT[i].costPrice = Number(e.target.value) || 0;
     });
   });
   rows.querySelectorAll('.ai-barcode').forEach((input) => {
@@ -14659,7 +14718,7 @@ function renderProdExtrasPreview(p) {
     ? `<div class="extras-preview-item" data-goto="recipe">
         <div class="extras-preview-ic recipe-ic"><i class="ph-bold ph-cube"></i></div>
         <div>
-          <b>Receta con ${rCount} insumo${rCount > 1 ? 's' : ''} / componente${rCount > 1 ? 's' : ''} · Costo ${fmtMoney(recipeCost)}</b>
+          <b>${rw('Receta con ')}${rCount} insumo${rCount > 1 ? 's' : ''} / componente${rCount > 1 ? 's' : ''} · Costo ${fmtMoney(recipeCost)}</b>
           <span>${currentRecipe.map((r) => `${Number(r.quantity)} ${esc(r.unit || 'pcs')} ${esc(r.componentName)}`).join(' · ')}</span>
         </div>
         <i class="ph-bold ph-caret-right"></i>
@@ -15113,6 +15172,7 @@ $('#aiProductImport')?.addEventListener('click', async () => {
       name: String(p.name || '').trim(),
       description: String(p.description || '').trim(),
       price: Number(p.price) || 0,
+      costPrice: Number(p.costPrice) || 0,
       categoryName: String(p.categoryName || '').trim(),
       barcode: String(p.barcode || '').trim().toUpperCase().replace(/\s+/g, ''),
       ...(currentBusinessType() === 'grocery' ? {
@@ -15238,7 +15298,7 @@ $('#prodForm').addEventListener('submit', async (e) => {
       }
     }
     $('#prodModal').classList.remove('show');
-    toast(id ? 'Producto y receta actualizados' : '¡Producto creado!');
+    toast(id ? rw('Producto y receta actualizados') : '¡Producto creado!');
     loadProducts();
     if (CURRENT_VIEW === 'costos') loadCosting();
     if (CURRENT_VIEW === 'insumos') window.loadInsumos?.();
@@ -19257,6 +19317,8 @@ function applyBusinessModelUI() {
 
   VIEW_META.pedidos = [ui.orders, `Administra y actualiza tus ${ui.orders.toLowerCase()}`, 'ph-receipt'];
   VIEW_META.productos = [ui.items, ui.catalogSub, ui.itemIcon];
+  VIEW_META.insumos = ['Insumos', rw('Congelados, abarrotes, empaques y materia prima para recetas'), 'ph-cube'];
+  applyRecipeWording();
   setBusinessText('.sidebar a[data-view="pedidos"] > span:nth-of-type(2)', ui.orders);
   setBusinessText('.sidebar a[data-view="productos"] > span:nth-of-type(2)', ui.items);
   setBusinessText('#recentOrdersTitle', `${ui.orders} recientes`);
@@ -19913,7 +19975,7 @@ function renderInvTable() {
     const typeBadge = r.item_type === 'supply'
       ? '<span class="item-type-pill supply">Insumo</span>'
       : r.has_recipe
-        ? `<span class="item-type-pill recipe" title="Descuenta ${r.recipe_count} insumo(s) por receta al vender">Receta</span>`
+        ? `<span class="item-type-pill recipe" title="Descuenta ${r.recipe_count} ${rw('insumo(s) por receta al vender')}">${rw('Receta')}</span>`
         : '';
     return `<tr data-pid="${r.product_id}">
       <td class="inv-prod-name">
@@ -22012,7 +22074,7 @@ $('#invMovForm')?.addEventListener('submit', async (e) => {
     await loadInventarios();
     if (CURRENT_VIEW === 'insumos') await window.loadInsumos?.();
     const recCount = Array.isArray(res?.affected_recipe_products) ? res.affected_recipe_products.length : 0;
-    toast(`Movimiento registrado${recCount ? ` · ${recCount} receta${recCount === 1 ? '' : 's'} recalculada${recCount === 1 ? '' : 's'}` : ''}`);
+    toast(`Movimiento registrado${recCount ? rw(` · ${recCount} receta${recCount === 1 ? '' : 's'} recalculada${recCount === 1 ? '' : 's'}`) : ''}`);
   } catch (err) {
     toast(err.message || 'Error al guardar', true);
   }
@@ -22160,7 +22222,7 @@ function renderInvCountPage() {
     const typeBadge = r.item_type === 'supply'
       ? '<span class="item-type-pill supply">Insumo</span>'
       : r.has_recipe
-        ? '<span class="item-type-pill recipe">Receta</span>'
+        ? `<span class="item-type-pill recipe">${rw('Receta')}</span>`
         : '';
     return `<tr data-pid="${r.product_id}">
       <td class="inv-prod-name"><b>${esc(r.product_name)}</b> ${typeBadge}<span class="inv-unit">${esc(r.unit || 'pcs')}</span></td>

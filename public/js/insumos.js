@@ -73,7 +73,7 @@
       </div>
       <div class="card insumos-stat">
         <div class="insumos-stat-ic ic-violet"><i class="ph-bold ph-fork-knife"></i></div>
-        <div><small>Productos con receta</small><strong>${Number(s.productsWithRecipe || 0)}</strong><span>Descuento automático activo</span></div>
+        <div><small>${rw('Productos con receta')}</small><strong>${Number(s.productsWithRecipe || 0)}</strong><span>Descuento automático activo</span></div>
       </div>
     `;
   }
@@ -86,7 +86,7 @@
     if (countLabel) countLabel.textContent = `${rows.length} insumo${rows.length === 1 ? '' : 's'}`;
 
     if (!rows.length) {
-      tbody.innerHTML = `<tr><td colspan="8"><div class="empty-cell">No hay insumos que coincidan con el filtro. Crea tu primer insumo (ej. Pollo, Papas, Platos chicos) para armar recetas y descontar inventario.</div></td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="8"><div class="empty-cell">${rw('No hay insumos que coincidan con el filtro. Crea tu primer insumo (ej. Pollo, Papas, Platos chicos) para armar recetas y descontar inventario.')}</div></td></tr>`;
       return;
     }
 
@@ -388,7 +388,7 @@
       const branchesAssigned = Number(res?.branchesAssigned || 0);
       toast(
         id
-          ? `Insumo actualizado${affected ? ` · se recalculó el costo de ${affected} producto${affected === 1 ? '' : 's'} con receta` : ''}`
+          ? `Insumo actualizado${affected ? rw(` · se recalculó el costo de ${affected} producto${affected === 1 ? '' : 's'} con receta`) : ''}`
           : `Insumo creado correctamente${branchesAssigned ? ` · stock inicial en ${branchesAssigned} sucursal${branchesAssigned === 1 ? '' : 'es'}` : ''}`
       );
 
@@ -444,7 +444,7 @@
     const tone = !CURRENT_PROD_RECIPE.length ? 'neutral' : profit < 0 ? 'loss' : margin >= 35 ? 'good' : 'warn';
 
     host.innerHTML = `
-      <div class="recipe-kpi"><span>Costo receta</span><strong>${fmtCost(totalCost)}</strong></div>
+      <div class="recipe-kpi"><span>${rw('Costo receta')}</span><strong>${fmtCost(totalCost)}</strong></div>
       <div class="recipe-kpi"><span>Precio venta</span><strong>${fmtMoney(salePrice)}</strong></div>
       <div class="recipe-kpi ${tone}"><span>Utilidad</span><strong>${fmtMoney(profit)}</strong></div>
       <div class="recipe-kpi ${tone}"><span>Margen</span><strong>${margin.toFixed(1)}%</strong></div>
@@ -453,7 +453,7 @@
     if (alertBox) {
       const warnings = [];
       if (CURRENT_PROD_RECIPE.length && salePrice > 0.05 && totalCost > salePrice) {
-        warnings.push(`⚠ El costo de receta (${fmtCost(totalCost)}) supera el precio de venta (${fmtMoney(salePrice)}). Revisa las cantidades o unidades (kg vs g).`);
+        warnings.push(rw(`⚠ El costo de receta (${fmtCost(totalCost)}) supera el precio de venta (${fmtMoney(salePrice)}). Revisa las cantidades o unidades (kg vs g).`));
       }
       for (const item of CURRENT_PROD_RECIPE) {
         if ((item.unit === 'kg' || item.unit === 'L') && Number(item.quantity || 0) > 5) {
@@ -478,7 +478,7 @@
         <i class="ph-bold ph-cube"></i>
         <div>
           <b>Sin insumos ni componentes vinculados</b>
-          <span>Al vender este producto se descontará directamente de su propio inventario. Agrega insumos o productos arriba si es un platillo armado o combo (ej. 2 platos chicos + pollo + papas + 1 Coca 1L).</span>
+          <span>${rw('Al vender este producto se descontará directamente de su propio inventario. Agrega insumos o productos arriba si es un platillo armado o combo (ej. 2 platos chicos + pollo + papas + 1 Coca 1L).')}</span>
         </div>
       </div>`;
       return;
@@ -502,7 +502,7 @@
           </div>
           <div class="recipe-line-cost" data-ri-cost="${idx}">${fmtCost(subtotal)}</div>
           <button type="button" class="btn-icon btn-ghost recipe-kardex-btn" data-comp-id="${item.componentId}" title="Ver origen y Kardex del costo de este componente"><i class="ph-bold ph-chart-line-up"></i></button>
-          <button type="button" class="btn-icon btn-ghost recipe-del-btn" data-ri="${idx}" title="Quitar de la receta"><i class="ph-bold ph-trash"></i></button>
+          <button type="button" class="btn-icon btn-ghost recipe-del-btn" data-ri="${idx}" title="${rw('Quitar de la receta')}"><i class="ph-bold ph-trash"></i></button>
         </div>
       </div>`;
     }).join('');
@@ -553,7 +553,7 @@
         }
       }
     } catch (error) {
-      toast(error.message || 'No se pudo cargar la receta del producto', true);
+      toast(error.message || rw('No se pudo cargar la receta del producto'), true);
     }
   }
 
@@ -609,7 +609,7 @@
     }
     const product = PRODUCTS_CACHE.find((p) => Number(p.id) === pid);
     if (!product) {
-      toast('No se encontró el producto para editar su receta', true);
+      toast(rw('No se encontró el producto para editar su receta'), true);
       return;
     }
     if (typeof window.openProdModal === 'function') {
@@ -695,7 +695,7 @@
       initial: { label: 'Costo inicial', cls: 'src-initial', icon: 'ph-flag' },
     };
     const meta = map[sourceType] || { label: sourceType || 'Movimiento', cls: 'src-manual', icon: 'ph-info' };
-    return `<span class="cost-src-pill ${meta.cls}"><i class="ph-bold ${meta.icon}"></i> ${esc(meta.label)}</span>`;
+    return `<span class="cost-src-pill ${meta.cls}"><i class="ph-bold ${meta.icon}"></i> ${esc(rw(meta.label))}</span>`;
   }
 
   function renderCostBreakdownContent(data) {
@@ -705,7 +705,7 @@
     const ledger = Array.isArray(data.ledger) ? data.ledger : [];
     const isSupply = p.itemType === 'supply';
 
-    $('#costBreakdownTitle').innerHTML = `${esc(p.name)} <span class="item-type-pill ${isSupply ? 'supply' : p.hasRecipe ? 'recipe' : 'product'}">${isSupply ? 'Insumo' : p.hasRecipe ? 'Producto con receta' : 'Producto directo'}</span>`;
+    $('#costBreakdownTitle').innerHTML = `${esc(p.name)} <span class="item-type-pill ${isSupply ? 'supply' : p.hasRecipe ? 'recipe' : 'product'}">${isSupply ? 'Insumo' : p.hasRecipe ? rw('Producto con receta') : 'Producto directo'}</span>`;
     const backBtn = $('#costBreakdownBackBtn');
     if (backBtn) {
       if (COST_BREAKDOWN_HISTORY.length > 1) {
@@ -725,10 +725,10 @@
         <div class="cb-kpi"><span>Última compra / entrada</span><strong>${summary.lastPurchase ? fmtCost(summary.lastPurchase.cost) : '—'}</strong><small>${summary.lastPurchase ? esc(summary.lastPurchase.date) : 'Sin entradas registradas'}</small></div>
       `
       : `
-        <div class="cb-kpi highlight"><span>${p.hasRecipe ? 'Costo total de receta' : 'Costo promedio (CPP)'}</span><strong>${fmtCost(p.unitCost)}</strong><small>${p.hasRecipe ? `${recipe.length} componente${recipe.length === 1 ? '' : 's'}` : `por ${esc(unitLabel(p.unit))}`}</small></div>
+        <div class="cb-kpi highlight"><span>${p.hasRecipe ? rw('Costo total de receta') : 'Costo promedio (CPP)'}</span><strong>${fmtCost(p.unitCost)}</strong><small>${p.hasRecipe ? `${recipe.length} componente${recipe.length === 1 ? '' : 's'}` : `por ${esc(unitLabel(p.unit))}`}</small></div>
         <div class="cb-kpi"><span>Precio de venta</span><strong>${fmtMoney(p.salePrice)}</strong><small>${esc(p.categoryName)}</small></div>
         <div class="cb-kpi ${p.margin < 0 ? 'loss' : p.marginPercent >= 35 ? 'good' : 'warn'}"><span>Utilidad y margen</span><strong>${fmtMoney(p.margin)}</strong><small>${Number(p.marginPercent || 0).toFixed(1)}% de margen</small></div>
-        <div class="cb-kpi"><span>${p.hasRecipe ? 'Descuento al vender' : 'Existencia actual'}</span><strong>${p.hasRecipe ? 'Automático' : `${fmtQty(p.globalStock)} ${esc(unitLabel(p.unit))}`}</strong><small>${p.hasRecipe ? 'Descuenta insumos de receta' : `Valor: ${fmtMoney(p.inventoryCostValue)}`}</small></div>
+        <div class="cb-kpi"><span>${p.hasRecipe ? 'Descuento al vender' : 'Existencia actual'}</span><strong>${p.hasRecipe ? 'Automático' : `${fmtQty(p.globalStock)} ${esc(unitLabel(p.unit))}`}</strong><small>${p.hasRecipe ? rw('Descuenta insumos de receta') : `Valor: ${fmtMoney(p.inventoryCostValue)}`}</small></div>
       `;
 
     const rangeHtml = !p.hasRecipe && summary.totalEntriesCount > 0
@@ -743,7 +743,7 @@
     const recipeHtml = p.hasRecipe
       ? `<div class="cb-section">
           <div class="cb-section-head">
-            <h4><i class="ph-bold ph-cube"></i> Desglose contable de receta (Escandallo)</h4>
+            <h4><i class="ph-bold ph-cube"></i> ${rw('Desglose contable de receta (Escandallo)')}</h4>
             <span>Haz clic en <b>Kardex</b> en cualquier insumo para ver sus compras y promedio</span>
           </div>
           <div class="table-wrap">
@@ -822,13 +822,13 @@
                     <td><b>${esc(row.createdAt)}</b><small class="cb-sub">${esc(row.actor || 'sistema')}</small></td>
                     <td>
                       ${costSourceBadge(row.sourceType)}
-                      <div class="cb-ref">${esc(row.referenceLabel || '')}</div>
+                      <div class="cb-ref">${esc(rw(row.referenceLabel || ''))}</div>
                       ${row.branchName ? `<small class="cb-sub">${esc(row.branchName)}</small>` : ''}
                     </td>
                     <td class="num">${row.previousStock !== null ? `${fmtQty(row.previousStock)} × ${fmtCost(row.previousCost)}` : '—'}</td>
                     <td class="num">${row.entryQuantity > 0 ? `<b>+${fmtQty(row.entryQuantity)}</b> × ${fmtCost(row.entryCost)}` : '—'}</td>
                     <td class="num"><b>${fmtCost(row.newCost)}</b>${deltaBadge}</td>
-                    <td><code class="cb-formula">${esc(row.formula)}</code>${row.notes ? `<small class="cb-sub">${esc(row.notes)}</small>` : ''}</td>
+                    <td><code class="cb-formula">${esc(rw(row.formula))}</code>${row.notes ? `<small class="cb-sub">${esc(rw(row.notes))}</small>` : ''}</td>
                   </tr>`;
                 }).join('')}
               </tbody>
@@ -843,7 +843,7 @@
         <i class="ph-fill ph-scales"></i>
         <div>
           <b>${esc(data.accountingMethod?.name || 'Costo Promedio Ponderado Móvil')}</b>
-          <p>${esc(data.accountingMethod?.explanation || '')}</p>
+          <p>${esc(rw(data.accountingMethod?.explanation || ''))}</p>
           <div class="cb-last-formula"><span>Cálculo vigente:</span> <code>${esc(summary.lastFormula || '')}</code></div>
         </div>
       </div>

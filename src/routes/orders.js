@@ -29,6 +29,8 @@ const CORE_ORDER_PAYMENT_METHODS = [
   { id: 'cash', label: 'Efectivo', icon: 'ph-money' },
   { id: 'card', label: 'Tarjeta', icon: 'ph-credit-card' },
   { id: 'transfer', label: 'Transferencia', icon: 'ph-bank' },
+  // Referencia, no es otro medio: estos pedidos se cobran como transferencia y siguen contando ahí.
+  { id: 'online_pay', label: 'Mercado Pago / Stripe / PayPal', icon: 'ph-globe' },
   { id: 'platform', label: 'Plataforma', icon: 'ph-device-mobile' },
   { id: 'mixed', label: 'Pago mixto', icon: 'ph-arrows-split' },
 ];
@@ -53,6 +55,15 @@ function parsePaymentMethodsFilter(rawQuery = {}) {
 // Un pedido es "a domicilio" si el modo de recepción configurado es de reparto o si el pedido
 // se capturó con delivery = 'domicilio' (pedidos viejos y de caja). Misma regla que usa la tabla.
 const DELIVERY_ORDER_SQL = "(COALESCE(receiving_mode_behavior, '') = 'delivery' OR COALESCE(delivery, '') = 'domicilio')";
+
+// Pagado en la tienda web con un proveedor en línea (el desglose lleva online: true).
+const ONLINE_PAY_SQL = `(LOWER(TRIM(COALESCE(payment_method, ''))) = 'transfer'
+  AND CASE WHEN payment_breakdown ~ '^\\s*\\{.*\\}\\s*$' THEN payment_breakdown::jsonb ->> 'online' = 'true' ELSE false END)`;
+
+// '' = todos · 'web' = sólo los que entraron por la tienda web (aunque después se cobraran en caja).
+function parseSourceFilter(rawQuery = {}) {
+  return String(rawQuery.source ?? '').trim().toLowerCase() === 'web' ? 'web' : '';
+}
 
 // '' = todos · 'delivery' = sólo domicilio · 'pickup' = todo lo que NO es domicilio (recoger / comer en sucursal).
 function parseDeliveryModeFilter(rawQuery = {}) {
@@ -240,8 +251,9 @@ router.get('/', async (req, res, next) => {
       const platformSubProviders = paymentMethods
         .filter((m) => /^platform_(uber|didi|rappi)$/.test(m))
         .map((m) => m.replace(/^platform_/, ''));
-      const regularMethods = paymentMethods.filter((m) => !/^platform_(uber|didi|rappi)$/.test(m));
+      const regularMethods = paymentMethods.filter((m) => m !== 'online_pay' && !/^platform_(uber|didi|rappi)$/.test(m));
       const payClauses = [];
+      if (paymentMethods.includes('online_pay')) payClauses.push(ONLINE_PAY_SQL);
       if (regularMethods.length) {
         params.push(expandPaymentMethodsForSql(regularMethods));
         payClauses.push(`LOWER(TRIM(COALESCE(payment_method, ''))) = ANY($${params.length}::text[])`);
@@ -261,6 +273,8 @@ router.get('/', async (req, res, next) => {
         where.push(`(${payClauses.join(' OR ')})`);
       }
     }
+
+    if (parseSourceFilter(req.query) === 'web') where.push("source_channel = 'web'");
 
     const deliveryMode = parseDeliveryModeFilter(req.query);
     if (deliveryMode === 'delivery') where.push(DELIVERY_ORDER_SQL);

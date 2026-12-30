@@ -114,11 +114,12 @@ async function resetSerialSequences(tx) {
   }
 }
 
-/** Vendedor externo: se borran ventas, mercancía y liquidaciones; quedan vendedores y clientes. */
+/** Vendedor externo: se borran pedidos, ventas, mercancía y liquidaciones; quedan vendedores y clientes. */
 async function clearFieldSales(tx) {
   // Las tablas se crean al primer uso del módulo: puede que no existan.
-  const found = await tx.get("SELECT to_regclass('{s}.field_sales') IS NOT NULL AS ready");
+  const found = await tx.get("SELECT to_regclass('{s}.field_sales') IS NOT NULL AS ready, to_regclass('{s}.field_orders') IS NOT NULL AS orders");
   if (!found?.ready) return;
+  if (found.orders) await tx.run('DELETE FROM {s}.field_orders');
   for (const table of ['field_cash', 'field_settlements', 'field_sales', 'field_stock_moves', 'field_stock']) {
     await tx.run(`DELETE FROM {s}.${table}`);
   }

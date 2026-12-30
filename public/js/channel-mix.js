@@ -532,7 +532,7 @@
       ['Diferencia', d.reconciliation.diff],
       ['Estado', d.reconciliation.ok ? 'Conciliado' : 'No cuadra'],
       [],
-      ['Nota', 'Margen = ventas menos costo de ventas con receta vigente. No incluye comisiones de plataforma ni gastos de reparto.'],
+      ['Nota', rw('Margen = ventas menos costo de ventas con receta vigente. No incluye comisiones de plataforma ni gastos de reparto.')],
     ];
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(summary), 'Resumen');
 
@@ -635,7 +635,7 @@
         <thead><tr><th>Sucursal</th><th class="num">Ventas</th><th class="num">Local</th><th class="num">Domicilio</th><th class="num">Plataformas</th><th>Canal fuerte</th><th class="num">Ticket prom.</th><th class="num">Margen</th></tr></thead>
         <tbody>${d.branches.map((row) => `<tr><td><b>${esc(row.name)}</b></td><td class="num">${money(row.sales)}</td>${KEYS.map((key) => `<td class="num">${money(row.mix[key].sales)} (${fmtPct(row.mix[key].share)})</td>`).join('')}<td>${row.balanced ? 'Equilibrada' : esc(d_label(row.dominant))}</td><td class="num">${money(row.avgTicket)}</td><td class="num">${fmtPct(row.margin)}</td></tr>`).join('')}</tbody>
       </table>` : ''}
-      <div class="note">Cada ticket cuenta en un solo canal: Plataformas (pago por plataforma), Domicilio (pedido con entrega) o Local (el resto). Ventas cobradas y sin cancelar, por fecha de cobro. El margen es ventas menos costo de ventas con receta vigente; no descuenta comisiones de plataforma ni gastos de reparto.</div>
+      <div class="note">Cada ticket cuenta en un solo canal: Plataformas (pago por plataforma), Domicilio (pedido con entrega) o Local (el resto). Ventas cobradas y sin cancelar, por fecha de cobro. ${rw('El margen es ventas menos costo de ventas con receta vigente; no descuenta comisiones de plataforma ni gastos de reparto.')}</div>
       <script>window.onload=()=>setTimeout(()=>window.print(),250)<\/script>
       </body></html>`);
     w.document.close();

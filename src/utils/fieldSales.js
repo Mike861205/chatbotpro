@@ -7,6 +7,9 @@
  * poder, clientes de su ruta, efectivo por entregar) vive en las tablas `field_*`, que se crean al
  * primer uso.
  *
+ * Pedidos (preventa): el vendedor levanta el pedido, el almacén lo surte y se lo entrega, y al dejarlo
+ * con el cliente se vuelve una de estas ventas. Ver `fieldOrders.js`.
+ *
  * Inventario:
  *  - `assigned`: lo cargado sale de la sucursal al vendedor; la venta descuenta al vendedor
  *    (la sucursal ya lo había entregado). El inventario global baja con el pedido, como siempre.
@@ -27,6 +30,8 @@ const FIELD_SALES_MODELS = Object.freeze(['grocery', 'furniture', 'health']);
 const FIELD_SALE_SOURCE = 'vendedor';
 const FIELD_PAYMENT_METHODS = Object.freeze(['cash', 'transfer', 'card', 'credit']);
 const STOCK_MODES = Object.freeze(['assigned', 'general']);
+// `orders`: sólo levanta pedidos; `both`: además vende y cobra en el momento lo que trae.
+const SALES_MODES = Object.freeze(['orders', 'both']);
 // Una venta guardada sin señal se acepta con su hora original hasta 3 días después.
 const OFFLINE_MAX_AGE_MS = 72 * 60 * 60 * 1000;
 
@@ -111,6 +116,20 @@ async function ensureFieldSalesSchema(t) {
       received_cash NUMERIC(12,2) NOT NULL, difference NUMERIC(12,2) NOT NULL, other_total NUMERIC(12,2) NOT NULL DEFAULT 0,
       notes TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
+    ALTER TABLE {s}.field_sellers ADD COLUMN IF NOT EXISTS sales_mode TEXT NOT NULL DEFAULT 'both';
+    ALTER TABLE {s}.field_clients ADD COLUMN IF NOT EXISTS client_key TEXT;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_field_clients_key ON {s}.field_clients(seller_id, client_key);
+    CREATE TABLE IF NOT EXISTS {s}.field_orders (
+      id SERIAL PRIMARY KEY, seller_id INTEGER NOT NULL, order_key TEXT NOT NULL, client_id INTEGER NOT NULL,
+      client_name TEXT NOT NULL, branch_id INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+      items TEXT NOT NULL, total NUMERIC(12,2) NOT NULL, quoted_total NUMERIC(12,2), notes TEXT NOT NULL DEFAULT '',
+      delivery_date DATE, offline INTEGER NOT NULL DEFAULT 0, sale_order_id INTEGER,
+      fail_note TEXT NOT NULL DEFAULT '', cancel_note TEXT NOT NULL DEFAULT '',
+      taken_at TIMESTAMPTZ NOT NULL DEFAULT now(), created_at TIMESTAMPTZ NOT NULL DEFAULT now(), printed_at TIMESTAMPTZ,
+      ready_at TIMESTAMPTZ, loaded_at TIMESTAMPTZ, closed_at TIMESTAMPTZ
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_field_orders_key ON {s}.field_orders(seller_id, order_key);
+    CREATE INDEX IF NOT EXISTS idx_field_orders_open ON {s}.field_orders(seller_id, status) WHERE status IN ('pending','ready','loaded');
   `);
   ensuredSchemas.add(t.schema);
 }
@@ -131,19 +150,20 @@ function normalizeSellerInput(body = {}, { isNew = false } = {}) {
   const password = String(body.password || '');
   const branchId = positiveId(body.branchId);
   const stockMode = STOCK_MODES.includes(body.stockMode) ? body.stockMode : null;
+  const salesMode = SALES_MODES.includes(body.salesMode) ? body.salesMode : 'both';
   if (name.length < 2) throw fail(400, 'Escribe el nombre del vendedor');
   if (!USERNAME_RE.test(username)) throw fail(400, 'El usuario debe tener de 3 a 40 letras, números, puntos o guiones (sin espacios)');
   if ((isNew || password) && (password.length < 6 || password.length > 128)) throw fail(400, 'La contraseña debe tener al menos 6 caracteres');
   if (!branchId) throw fail(400, 'Selecciona la sucursal del vendedor');
   if (!stockMode) throw fail(400, 'Elige de qué inventario vende');
   return {
-    name, phone, username, password, branchId, stockMode,
+    name, phone, username, password, branchId, stockMode, salesMode,
     allowCredit: body.allowCredit ? 1 : 0,
     active: body.active === false || body.active === 0 ? 0 : 1,
   };
 }
 
-const SELLER_COLUMNS = `id, name, phone, username, branch_id, stock_mode, allow_credit, active, token_version,
+const SELLER_COLUMNS = `id, name, phone, username, branch_id, stock_mode, sales_mode, allow_credit, active, token_version,
   last_seen_at, created_at`;
 
 async function getSeller(t, id, { lock = false } = {}) {
@@ -157,29 +177,53 @@ async function heldUnits(t, sellerId) {
   return qtyRound(row?.units);
 }
 
+/** Mercancía que el vendedor trae apartada para entregar pedidos: no la puede vender ni devolver suelta. */
+async function reservedUnits(t, sellerId) {
+  const rows = await t.all("SELECT items FROM {s}.field_orders WHERE seller_id=$1 AND status='loaded'", [sellerId]);
+  const reserved = new Map();
+  for (const item of rows.flatMap((row) => parseArray(row.items))) {
+    reserved.set(Number(item.id), qtyRound((reserved.get(Number(item.id)) || 0) + Number(item.picked || 0)));
+  }
+  return reserved;
+}
+
+/** Lo que ya está pedido y sigue en el almacén, por producto. */
+async function committedUnits(t, branchId) {
+  const rows = await t.all("SELECT items FROM {s}.field_orders WHERE branch_id=$1 AND status IN ('pending','ready')", [branchId]);
+  const committed = new Map();
+  for (const item of rows.flatMap((row) => parseArray(row.items))) {
+    committed.set(Number(item.id), qtyRound((committed.get(Number(item.id)) || 0) + Number(item.picked ?? item.qty ?? 0)));
+  }
+  return committed;
+}
+
 // ───────────────────────── Catálogo del vendedor ─────────────────────────
 
-/** Productos que el vendedor puede vender, con sus existencias según su forma de trabajar. */
+/**
+ * Todo lo que el vendedor puede ofrecer. `stock` es lo que puede vender en el momento (lo que trae o,
+ * con inventario general, lo de la sucursal) y `warehouse` lo que el almacén tiene libre para un pedido.
+ */
 async function loadSellerCatalog(t, seller, { timeZone = 'America/Mexico_City' } = {}) {
-  const [products, variants, categories, stockRows, taxConfig, recipeGraph] = await Promise.all([
+  const assigned = seller.stock_mode === 'assigned';
+  const [products, variants, categories, branchRows, carriedRows, reserved, committed, taxConfig, recipeGraph] = await Promise.all([
     t.all(`SELECT id, category_id, name, price::float AS price, image, sale_days, barcode, grocery_brand, grocery_presentation, grocery_unit
            FROM {s}.products WHERE pos_active=1 AND COALESCE(item_type,'product')='product' ORDER BY name`),
     t.all('SELECT id, product_id, name, price::float AS price FROM {s}.product_variants WHERE active=1 ORDER BY sort, id'),
     t.all('SELECT id, name FROM {s}.categories ORDER BY sort, name'),
-    seller.stock_mode === 'assigned'
-      ? t.all('SELECT product_id, quantity::float AS quantity FROM {s}.field_stock WHERE seller_id=$1', [seller.id])
-      : t.all('SELECT product_id, quantity::float AS quantity FROM {s}.branch_inventory WHERE branch_id=$1', [seller.branch_id]),
+    t.all('SELECT product_id, quantity::float AS quantity FROM {s}.branch_inventory WHERE branch_id=$1', [seller.branch_id]),
+    t.all('SELECT product_id, quantity::float AS quantity FROM {s}.field_stock WHERE seller_id=$1', [seller.id]),
+    reservedUnits(t, seller.id),
+    committedUnits(t, seller.branch_id),
     loadProductTaxConfig(t),
     loadRecipeGraph(t),
   ]);
-  const stock = new Map(stockRows.map((row) => [Number(row.product_id), qtyRound(row.quantity)]));
+  const branchStock = new Map(branchRows.map((row) => [Number(row.product_id), qtyRound(row.quantity)]));
+  const carried = new Map(carriedRows.map((row) => [Number(row.product_id), qtyRound(row.quantity - (reserved.get(Number(row.product_id)) || 0))]));
   const list = [];
   for (const product of products) {
     if (!isProductAvailableToday(product, new Date(), timeZone)) continue;
     const id = Number(product.id);
     const hasRecipe = recipeGraph.has(id);
-    // Con carga asignada sólo aparece lo que trae encima.
-    if (seller.stock_mode === 'assigned' && !(stock.get(id) > 0)) continue;
     list.push({
       id,
       categoryId: Number(product.category_id || 0),
@@ -191,7 +235,10 @@ async function loadSellerCatalog(t, seller, { timeZone = 'America/Mexico_City' }
       image: product.image || '',
       price: effectiveProductPrice(product.price, taxConfig),
       // Un producto con receta no tiene existencia propia.
-      stock: hasRecipe ? null : (stock.get(id) || 0),
+      stock: hasRecipe ? null : ((assigned ? carried : branchStock).get(id) || 0),
+      warehouse: hasRecipe ? null : qtyRound((branchStock.get(id) || 0) - (committed.get(id) || 0)),
+      // Lo que se prepara al momento no se puede surtir desde el almacén.
+      orderable: !hasRecipe,
       variants: variants.filter((variant) => Number(variant.product_id) === id)
         .map((variant) => ({ id: Number(variant.id), name: variant.name, price: effectiveProductPrice(variant.price, taxConfig) })),
     });
@@ -313,9 +360,22 @@ function soldAtFrom(value, offline, now = Date.now()) {
   return new Date(stamp);
 }
 
+/** Negocio de la ruta por su número o, si se dio de alta sin señal, por la clave que le puso el celular. */
+async function findClient(t, sellerId, body = {}) {
+  const id = positiveId(body?.clientId);
+  const key = clientKey(body?.clientKey);
+  if (!id && !key) return null;
+  const client = id
+    ? await t.get('SELECT id, name, phone_enc FROM {s}.field_clients WHERE id=$1 AND seller_id=$2', [id, sellerId])
+    : await t.get('SELECT id, name, phone_enc FROM {s}.field_clients WHERE client_key=$1 AND seller_id=$2', [key, sellerId]);
+  if (!client) throw fail(400, 'Ese cliente ya no está en tu ruta');
+  return client;
+}
+
 /**
  * Registra una venta del vendedor. `deps` trae las reglas de la caja (precios, impuestos,
- * promociones y medios de pago) para que ambos cobren igual.
+ * promociones y medios de pago) para que ambos cobren igual. Con `deps.order` la venta es la entrega
+ * de un pedido ya surtido: productos, precios y cliente salen del pedido.
  */
 async function createFieldSale(t, sellerId, body, deps) {
   const key = saleKey(sellerId, body?.idempotencyKey);
@@ -338,13 +398,13 @@ async function createFieldSale(t, sellerId, body, deps) {
       const branch = await tx.get('SELECT id, name FROM {s}.branches WHERE id=$1', [seller.branch_id]);
       if (!branch) throw fail(409, 'Tu sucursal ya no existe. Avisa al administrador.');
 
-      let client = null;
-      if (positiveId(body?.clientId)) {
-        client = await tx.get('SELECT id, name, phone_enc FROM {s}.field_clients WHERE id=$1 AND seller_id=$2', [positiveId(body.clientId), seller.id]);
-        if (!client) throw fail(400, 'Ese cliente ya no está en tu ruta');
-      }
+      const order = deps.order ? await deps.order.open(tx, seller) : null;
+      // Lo surtido en un pedido siempre va en manos del vendedor, trabaje como trabaje.
+      const fromSeller = Boolean(order) || seller.stock_mode === 'assigned';
+      if (!order && !offline && seller.sales_mode === 'orders') throw fail(403, 'Tu usuario sólo levanta pedidos. Pide al administrador activar la venta directa.');
+      const client = await findClient(tx, seller.id, order ? { clientId: order.clientId } : body);
 
-      const items = await deps.normalizeItems(tx, await buildSaleInput(tx, body?.items));
+      const items = order ? order.items : await deps.normalizeItems(tx, await buildSaleInput(tx, body?.items));
       const subtotal = money(items.reduce((sum, item) => sum + Number(item.price) * Number(item.qty), 0));
       const total = subtotal;
 
@@ -360,19 +420,20 @@ async function createFieldSale(t, sellerId, body, deps) {
       const paymentStatus = method === 'credit' ? 'pending' : 'paid';
 
       const quantities = quantitiesByProduct(items);
-      if (seller.stock_mode === 'assigned') {
+      if (!order && fromSeller) {
+        const reserved = await reservedUnits(tx, seller.id);
         for (const [productId, quantity] of quantities) {
           const row = await tx.get('SELECT quantity::float AS quantity FROM {s}.field_stock WHERE seller_id=$1 AND product_id=$2 FOR UPDATE', [seller.id, productId]);
-          const available = qtyRound(row?.quantity);
+          const available = qtyRound((row?.quantity || 0) - (reserved.get(productId) || 0));
           if (!offline && available < quantity) {
             const name = items.find((item) => Number(item.id) === productId)?.name || 'Producto';
-            throw fail(409, `Sólo te quedan ${available} de ${name}`);
+            throw fail(409, `Sólo te quedan ${Math.max(0, available)} de ${name}`);
           }
         }
       }
 
-      const orderNote = [`Vendedor: ${seller.name}`, client ? `Cliente: ${client.name}` : '', notes].filter(Boolean).join(' · ').slice(0, 240);
-      const order = await tx.get(
+      const orderNote = [`Vendedor: ${seller.name}`, client ? `Cliente: ${client.name}` : '', order ? `Pedido ${order.folio}` : '', notes].filter(Boolean).join(' · ').slice(0, 240);
+      const saved = await tx.get(
         `INSERT INTO {s}.orders
           (customer_id, items, subtotal, total, status, channel, source_channel, delivery, notes, order_notes,
            payment_method, payment_breakdown, cash_received, cash_change, service_branch_id, service_branch_name,
@@ -383,28 +444,29 @@ async function createFieldSale(t, sellerId, body, deps) {
           payment.cashReceived || null, payment.cashChange || null, branch.id, branch.name, itemsCost(items), key, paymentStatus, soldAt]
       );
 
-      if (seller.stock_mode === 'assigned') {
+      if (fromSeller) {
         for (const [productId, quantity] of quantities) {
           await addSellerStock(tx, seller.id, productId, -quantity);
           await recordMove(tx, {
-            sellerId: seller.id, productId, kind: 'sale', quantity: -quantity, orderId: order.id, branchId: branch.id,
+            sellerId: seller.id, productId, kind: 'sale', quantity: -quantity, orderId: saved.id, branchId: branch.id,
             productName: items.find((item) => Number(item.id) === productId)?.name, actor: seller.username,
           });
         }
       } else if (await applyBranchSaleStock(tx, branch.id, items)) {
-        await tx.run('UPDATE {s}.orders SET branch_stock_applied=1 WHERE id=$1', [order.id]);
+        await tx.run('UPDATE {s}.orders SET branch_stock_applied=1 WHERE id=$1', [saved.id]);
       }
 
       const chargedTotal = Number.isFinite(Number(body?.chargedTotal)) && body?.chargedTotal !== null ? money(body.chargedTotal) : null;
       await tx.run(`INSERT INTO {s}.field_sales(order_id, seller_id, client_id, client_name, stock_mode, offline, charged_total)
         VALUES($1,$2,$3,$4,$5,$6,$7)`,
-      [order.id, seller.id, client?.id || null, client?.name || '', seller.stock_mode, offline ? 1 : 0, chargedTotal]);
+      [saved.id, seller.id, client?.id || null, client?.name || '', fromSeller ? 'assigned' : 'general', offline ? 1 : 0, chargedTotal]);
       if (payment.method !== 'credit') {
         await tx.run(`INSERT INTO {s}.field_cash(seller_id, order_id, kind, method, amount) VALUES($1,$2,'sale',$3,$4)`,
-          [seller.id, order.id, payment.method, total]);
+          [seller.id, saved.id, payment.method, total]);
       }
+      if (order) await deps.order.close(tx, { order, saleId: Number(saved.id), total });
       return {
-        duplicate: false, orderId: Number(order.id), total, items, branchId: Number(branch.id), branchName: branch.name,
+        duplicate: false, orderId: Number(saved.id), total, items, branchId: Number(branch.id), branchName: branch.name,
         paymentMethod: payment.method, paymentBreakdown: payment.breakdown, sellerName: seller.name, clientName: client?.name || '',
       };
     });
@@ -460,6 +522,7 @@ async function cancelFieldSale(t, orderId, { reason, actor, actorRole = 'owner' 
       }
     }
     await tx.run("UPDATE {s}.orders SET status='cancelado', cancel_note=$1, branch_stock_applied=0 WHERE id=$2", [note, id]);
+    await tx.run("UPDATE {s}.field_orders SET status='cancelled', cancel_note=$1, closed_at=now() WHERE sale_order_id=$2", [note, id]);
     // El dinero ya contado se compensa con un renglón en contra.
     await tx.run(`INSERT INTO {s}.field_cash(seller_id, order_id, kind, method, amount)
       SELECT seller_id, order_id, 'cancel', method, -SUM(amount) FROM {s}.field_cash
@@ -528,6 +591,7 @@ async function moveSellerStock(t, sellerId, direction, rawLines, actor) {
     if (loading && !Number(seller.active)) throw fail(409, 'El vendedor está desactivado');
     if (loading && seller.stock_mode !== 'assigned') throw fail(409, 'Este vendedor vende del inventario de la sucursal; no necesita carga');
     const graph = await loadRecipeGraph(tx);
+    const reserved = loading ? new Map() : await reservedUnits(tx, seller.id);
     const products = await tx.all(`SELECT id, name FROM {s}.products WHERE id = ANY($1::int[]) AND COALESCE(item_type,'product')='product'`, [[...lines.keys()]]);
     const names = new Map(products.map((row) => [Number(row.id), row.name]));
     for (const [productId, quantity] of lines) {
@@ -540,8 +604,8 @@ async function moveSellerStock(t, sellerId, direction, rawLines, actor) {
         if (available < quantity) throw fail(409, `La sucursal sólo tiene ${available} de ${name}`);
       } else {
         const row = await tx.get('SELECT quantity::float AS quantity FROM {s}.field_stock WHERE seller_id=$1 AND product_id=$2 FOR UPDATE', [seller.id, productId]);
-        const held = qtyRound(row?.quantity);
-        if (held < quantity) throw fail(409, `El vendedor sólo tiene ${held} de ${name}`);
+        const held = qtyRound((row?.quantity || 0) - (reserved.get(productId) || 0));
+        if (held < quantity) throw fail(409, `El vendedor sólo tiene ${Math.max(0, held)} de ${name}${reserved.has(productId) ? ' fuera de sus pedidos por entregar' : ''}`);
       }
       const delta = loading ? quantity : -quantity;
       await tx.run(`INSERT INTO {s}.branch_inventory(branch_id, product_id, quantity, initial_quantity, baseline_started_at, updated_at)
@@ -660,16 +724,26 @@ async function listHeldStock(t, { sellerId = null } = {}) {
   const params = [];
   let where = 'fs.quantity <> 0';
   if (sellerId) { params.push(sellerId); where += ` AND fs.seller_id=$${params.length}`; }
-  const [rows, taxConfig] = await Promise.all([
+  const [rows, loaded, taxConfig] = await Promise.all([
     t.all(`SELECT fs.seller_id, fs.product_id, fs.quantity::float AS quantity, p.name, p.price::float AS price,
         p.grocery_presentation, p.grocery_unit
       FROM {s}.field_stock fs LEFT JOIN {s}.products p ON p.id=fs.product_id WHERE ${where} ORDER BY p.name`, params),
+    t.all("SELECT seller_id, items FROM {s}.field_orders WHERE status='loaded'"),
     loadProductTaxConfig(t),
   ]);
+  const reserved = new Map();
+  for (const order of loaded) {
+    for (const item of parseArray(order.items)) {
+      const key = `${order.seller_id}:${item.id}`;
+      reserved.set(key, qtyRound((reserved.get(key) || 0) + Number(item.picked || 0)));
+    }
+  }
   return rows.map((row) => {
     const price = effectiveProductPrice(row.price || 0, taxConfig);
     return {
       sellerId: Number(row.seller_id), productId: Number(row.product_id), quantity: qtyRound(row.quantity),
+      // Lo que no está apartado para un pedido: es lo que puede vender suelto o devolver.
+      free: qtyRound(Math.max(0, row.quantity - (reserved.get(`${row.seller_id}:${row.product_id}`) || 0))),
       name: row.name || 'Producto eliminado', presentation: row.grocery_presentation || '', unit: row.grocery_unit || 'pcs',
       price, value: money(price * Math.max(0, row.quantity)),
     };
@@ -694,6 +768,7 @@ async function pendingCashBySeller(t) {
 function mapClient(row) {
   return {
     id: Number(row.id),
+    key: row.client_key || '',
     name: row.name,
     contact: decrypt(row.contact_enc) || '',
     phone: decrypt(row.phone_enc) || '',
@@ -708,6 +783,12 @@ async function listClients(t, sellerId) {
   return rows.map(mapClient);
 }
 
+/** Clave que pone el celular a un negocio dado de alta sin señal, para reconocerlo al sincronizar. */
+function clientKey(value) {
+  const key = String(value || '').trim();
+  return /^[a-zA-Z0-9_-]{12,60}$/.test(key) ? key : null;
+}
+
 async function saveClient(t, sellerId, body = {}, clientId = null) {
   const name = clean(body.name, 120);
   if (name.length < 2) throw fail(400, 'Escribe el nombre del negocio o cliente');
@@ -719,8 +800,9 @@ async function saveClient(t, sellerId, body = {}, clientId = null) {
   const row = clientId
     ? await t.get(`UPDATE {s}.field_clients SET name=$1, contact_enc=$2, phone_enc=$3, address_enc=$4,
         lat=COALESCE($5,lat), lng=COALESCE($6,lng) WHERE id=$7 AND seller_id=$8 RETURNING *`, [...values, positiveId(clientId), sellerId])
-    : await t.get(`INSERT INTO {s}.field_clients(name, contact_enc, phone_enc, address_enc, lat, lng, seller_id)
-        VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *`, [...values, sellerId]);
+    : await t.get(`INSERT INTO {s}.field_clients(name, contact_enc, phone_enc, address_enc, lat, lng, seller_id, client_key)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(seller_id, client_key) DO UPDATE SET name=EXCLUDED.name RETURNING *`,
+    [...values, sellerId, clientKey(body.key)]);
   if (!row) throw fail(404, 'Cliente no encontrado');
   return mapClient(row);
 }
@@ -745,12 +827,17 @@ module.exports = {
   FIELD_SALE_SOURCE,
   FIELD_PAYMENT_METHODS,
   STOCK_MODES,
+  SALES_MODES,
   isFieldSalesModel,
   ensureFieldSalesSchema,
   prepareFieldSales,
   normalizeSellerInput,
   getSeller,
   heldUnits,
+  reservedUnits,
+  addSellerStock,
+  recordMove,
+  findClient,
   loadSellerCatalog,
   buildSaleInput,
   saleKey,

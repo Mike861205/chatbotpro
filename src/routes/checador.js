@@ -1722,6 +1722,52 @@ router.delete('/employees/:id', requireNumericId, async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
+/**
+ * Borrado definitivo. Se va la ficha con su asistencia y productividad; las nóminas
+ * aprobadas o pagadas se quedan (guardan el nombre) para que sus totales no cambien.
+ * Los gastos de caja tampoco se tocan: sólo se suelta el adelanto pendiente.
+ */
+router.delete('/employees/:id/permanent', requireNumericId, async (req, res, next) => {
+  try {
+    await ensureAdvanceAuthSchema(req.tdb);
+    const photos = await req.tdb.tx(async (tx) => {
+      const id = req.params.id;
+      const employee = await tx.get('SELECT id, photo_url FROM {s}.employees WHERE id=$1 FOR UPDATE', [id]);
+      if (!employee) return null;
+      const punchPhotos = await tx.all(
+        "SELECT photo_url FROM {s}.time_clock_punches WHERE employee_id=$1 AND photo_url <> ''", [id]
+      );
+
+      const drafts = await tx.all(
+        `SELECT p.id FROM {s}.payroll_periods p
+           JOIN {s}.payroll_items i ON i.period_id = p.id AND i.employee_id = $1
+          WHERE p.status = 'draft' FOR UPDATE OF p`,
+        [id]
+      );
+      for (const { id: periodId } of drafts) {
+        await tx.run('UPDATE {s}.payroll_advances SET period_id=NULL, adjustment_id=NULL WHERE period_id=$1 AND employee_id=$2', [periodId, id]);
+        await tx.run('DELETE FROM {s}.payroll_adjustments WHERE period_id=$1 AND employee_id=$2', [periodId, id]);
+        await tx.run('DELETE FROM {s}.payroll_items WHERE period_id=$1 AND employee_id=$2', [periodId, id]);
+        await recalcPayroll(tx, periodId, id);
+      }
+
+      await tx.run('DELETE FROM {s}.payroll_advances WHERE employee_id=$1 AND period_id IS NULL', [id]);
+      await tx.run("DELETE FROM {s}.payroll_advance_authorizations WHERE employee_id=$1 AND status IN ('pending','approved')", [id]);
+      for (const table of [
+        'time_clock_punches', 'time_clock_credentials', 'attendance_incidences', 'employee_branches',
+        'emp_productivity_records', 'emp_productivity_history', 'emp_commission_assignments', 'emp_commission_records',
+      ]) {
+        await tx.run(`DELETE FROM {s}.${table} WHERE employee_id=$1`, [id]);
+      }
+      await tx.run('DELETE FROM {s}.employees WHERE id=$1', [id]);
+      return [employee.photo_url, ...punchPhotos.map((punch) => punch.photo_url)].filter(Boolean);
+    });
+    if (!photos) return res.status(404).json({ error: 'Empleado no encontrado' });
+    for (const url of photos) await deleteManagedUpload(url).catch(() => {});
+    res.json({ ok: true });
+  } catch (error) { next(error); }
+});
+
 router.post('/employees/:id/pin', requireNumericId, async (req, res, next) => {
   try {
     const pin = validatePin(req.body?.pin);

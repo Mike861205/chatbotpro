@@ -153,9 +153,9 @@ app.get('/caja/:slug', validSlug, page('cashier-login.html'));
 app.get('/vendedor/:slug', validSlug, page('vendedor.html'));
 app.get('/vendedor/:slug/app.webmanifest', validSlug, (req, res) => {
   res.type('application/manifest+json').json({
-    name: 'Vendedor externo', short_name: 'Vender', lang: 'es',
+    name: 'Vendedor externo', short_name: 'Pedidos', lang: 'es',
     start_url: `/vendedor/${req.params.slug}`, scope: `/vendedor/${req.params.slug}`,
-    display: 'standalone', orientation: 'portrait', background_color: '#f4f5f9', theme_color: '#111827',
+    display: 'standalone', orientation: 'portrait', background_color: '#f2f4f8', theme_color: '#16203a',
     icons: [
       { src: '/static/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any maskable' },
       { src: '/static/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },

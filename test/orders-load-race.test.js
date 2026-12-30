@@ -27,10 +27,12 @@ function setup({ honorAbort = true } = {}) {
     $: (selector) => (selector === '#ordersTable' ? table : null),
     syncOrdersFiltersUI: () => {},
     renderOrdersDeliveryChips: () => {},
+    renderOrdersSourceChips: () => {},
     syncOrdersBranchFilter: async () => {},
     syncOrdersPaymentFilter: async () => {},
     updateOrdersPaymentSummary: () => {},
     updateOrdersDeliverySummary: () => {},
+    updateOrdersSourceSummary: () => {},
     renderOrdersPagination: () => {},
     ordersTableHTML: (orders) => orders.map((o) => `#${o.id}`).join(','),
     emptyHTML: () => 'vacío',
@@ -50,7 +52,7 @@ function setup({ honorAbort = true } = {}) {
   vm.createContext(context);
   vm.runInContext(
     `let orderStatusFilter = '';\nlet orderScheduledOnly = false;\nlet orderPage = 1;\nlet orderBranchFilter = '3';\n`
-    + `let orderPaymentMethods = [];\nlet orderDeliveryMode = '';\nlet orderTodayOnly = true;\nlet orderDateStart = '';\nlet orderDateEnd = '';\n`
+    + `let orderPaymentMethods = [];\nlet orderDeliveryMode = '';\nlet orderSourceFilter = '';\nlet orderTodayOnly = true;\nlet orderDateStart = '';\nlet orderDateEnd = '';\n`
     + `let LAST_ORDERS = [];\nconst ORDER_PAGE_SIZE = 10;\nlet ORDERS_LOAD_SEQ = 0;\nlet ORDERS_LOAD_CONTROLLER = null;\n`
     + loadOrdersSource(),
     context

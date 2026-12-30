@@ -67,3 +67,10 @@ test('Pedidos view includes multi-select payment method chips, summary, API quer
   assert.match(appJs, /params\.set\('paymentMethods',\s*orderPaymentMethods\.join\(','\)\)/);
   assert.match(appJs, /Medios de pago: \$\{activePayLabels\.length \? activePayLabels\.join\(', '\) : 'Todos'\}/);
 });
+
+test('Pedidos filtra por tienda web y por pago en línea sin sacarlo de Transferencia', () => {
+  assert.equal(ordersRouter.buildOrderPaymentMethodOptions().find((o) => o.id === 'online_pay')?.label, 'Mercado Pago / Stripe / PayPal');
+  assert.match(appHtml, /id="ordersSourceChips"/);
+  assert.match(appJs, /params\.set\('source', orderSourceFilter\)/);
+  assert.match(ordersRouteJs, /source_channel = 'web'/);
+});

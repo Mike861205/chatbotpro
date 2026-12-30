@@ -1,0 +1,36 @@
+/* Alta masiva de productos desde Excel / CSV / PDF */
+.pimp-modal { max-width: 1180px; width: 100%; max-height: 92vh; overflow: auto; }
+.pimp-drop {
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 18px; margin: 12px 0;
+  border: 2px dashed var(--line); border-radius: 16px; background: #fbfcff;
+}
+.pimp-drop > i { font-size: 34px; color: var(--primary); }
+.pimp-drop > div { flex: 1; min-width: 220px; }
+.pimp-drop b { display: block; font-size: 14.5px; }
+.pimp-drop span { display: block; font-size: 12.5px; color: var(--ink-3); font-weight: 600; margin-top: 3px; }
+.pimp-options { display: flex; flex-wrap: wrap; gap: 8px 22px; margin: 10px 0; font-size: 13px; font-weight: 700; color: var(--ink-2); }
+.pimp-options label { display: flex; align-items: center; gap: 8px; margin: 0; cursor: pointer; }
+.pimp-options input { width: 16px; height: 16px; flex: 0 0 auto; }
+.pimp-mapping { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; margin: 10px 0 14px; }
+.pimp-map { display: grid; gap: 5px; margin: 0; padding: 9px 11px; border: 1px solid var(--line); border-radius: 12px; }
+.pimp-map.on { border-color: color-mix(in srgb, var(--green) 45%, transparent); background: color-mix(in srgb, var(--green) 5%, #fff); }
+.pimp-map span { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.4px; color: var(--ink-3); }
+.pimp-map select { width: 100%; padding: 7px 9px; font-size: 13px; }
+.pimp-totals { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 10px; }
+.pimp-pill {
+  display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px;
+  background: #eef1f7; color: var(--ink-2); font-size: 11.5px; font-weight: 800; white-space: nowrap;
+}
+.pimp-pill.ok { background: var(--green-soft); color: var(--green); }
+.pimp-pill.info { background: var(--blue-soft); color: var(--blue); }
+.pimp-pill.warn { background: var(--amber-soft); color: var(--amber); }
+.pimp-table-wrap { max-height: 40vh; overflow: auto; border: 1px solid var(--line); border-radius: 12px; }
+.pimp-table { width: 100%; min-width: 900px; border-collapse: collapse; font-size: 12.5px; }
+.pimp-table th, .pimp-table td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
+.pimp-table th { position: sticky; top: 0; background: #f6f8fc; font-size: 10.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.4px; color: var(--ink-3); }
+.pimp-table td small { display: block; color: var(--ink-3); font-weight: 600; max-width: 320px; }
+.pimp-table td small.pimp-note { color: var(--amber); }
+.pimp-table .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pimp-table tr.is-skip td { opacity: 0.55; }
+.pimp-empty { text-align: center !important; padding: 22px !important; }
+.ai-cost-label { display: block; margin-top: 7px; font-size: 11px; font-weight: 800; color: var(--ink-3); }

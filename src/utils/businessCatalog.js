@@ -332,6 +332,7 @@ function normalizeAiCatalogProducts(inputProducts = [], options = {}) {
       groceryPresentation: cleanText(raw?.groceryPresentation ?? raw?.grocery_presentation ?? raw?.presentation, 100),
       groceryUnit: groceryUnitFromCatalog(raw),
       price: moneyValue(raw?.price),
+      costPrice: moneyValue(raw?.costPrice ?? raw?.cost_price ?? raw?.cost),
       categoryName,
       barcode: validBarcode ? barcode || '' : '',
       variants: [],
@@ -367,6 +368,7 @@ function normalizeAiCatalogProducts(inputProducts = [], options = {}) {
       if (existing.groceryUnit === 'piece') existing.groceryUnit = product.groceryUnit;
       if (!existing.barcode && product.barcode) existing.barcode = product.barcode;
       if (!existing.price || (product.price && product.price < existing.price)) existing.price = product.price;
+      if (!existing.costPrice) existing.costPrice = product.costPrice;
       mergeUniqueByName(existing.variants, product.variants);
       mergeUniqueByName(existing.modifierGroups, product.modifierGroups, (group, addition) => {
         mergeUniqueByName(group.options, addition.options);
@@ -394,7 +396,7 @@ function buildAiCatalogPrompt(businessType, categoryNames = []) {
     'Formato JSON requerido:',
     ...(businessType === 'grocery' ? ['Para cada artículo agrega groceryBrand, groceryPresentation y groceryUnit (piece, kg o liter). kg y liter sólo para venta a granel por peso o volumen; una bolsa de 1 kg o una botella de 1 L se vende por pieza.'] : []),
     'Cada producto debe incluir barcode como CADENA con el código de barras visible o la columna Código de barras/Barcode/EAN/UPC/GTIN asociada a ese producto. Conserva todos los dígitos y ceros iniciales, nunca uses notación científica. No confundas SKU, precio o teléfono con barcode. No inventes códigos: usa una cadena vacía y warnings si no es legible. Si cada presentación tiene su propio código, crea productos separados con su presentación en el nombre; no los consolides en variantes.',
-    '{"products":[{"name":"string","description":"string","price":123.45,"categoryName":"string","barcode":"string","sourceSection":"encabezado visible del bloque","imageIndex":0,"imageRegion":{"imageIndex":0,"x":10,"y":20,"width":30,"height":25,"confidence":0.9},"variants":[{"name":"string","price":123.45}],"modifierGroups":[{"name":"string","minSelections":0,"maxSelections":1,"options":[{"name":"string","extraPrice":0}]}],"confidence":0.95,"warnings":["string"]}],"notes":["string"]}',
+    '{"products":[{"name":"string","description":"string","price":123.45,"costPrice":80,"categoryName":"string","barcode":"string","sourceSection":"encabezado visible del bloque","imageIndex":0,"imageRegion":{"imageIndex":0,"x":10,"y":20,"width":30,"height":25,"confidence":0.9},"variants":[{"name":"string","price":123.45}],"modifierGroups":[{"name":"string","minSelections":0,"maxSelections":1,"options":[{"name":"string","extraPrice":0}]}],"confidence":0.95,"warnings":["string"]}],"notes":["string"]}',
     'Reglas de lectura:',
     '- En Excel/CSV respeta la relación de cada fila con sus columnas: nombre, descripción, precio, categoría y código. No conviertas encabezados en productos. Usa imageIndex:null e imageRegion:null para productos sin imagen de origen.',
     '- Antes de generar el JSON, haz una auditoría visual silenciosa de cada columna y bloque: título, renglones pequeños debajo o al costado, precios, separadores y siguiente encabezado. No omitas texto pequeño legible.',
@@ -407,6 +409,7 @@ function buildAiCatalogPrompt(businessType, categoryNames = []) {
     ...(businessType === 'grocery' ? ['- Usa secciones de tienda como Abarrotes, Bebidas, Licores, Frutas y verduras, Limpieza y Hogar según lo que aparezca en el catálogo.'] : ['- En un menú como este, clasifica Alitas/Boneless en “Alitas”; Hamburguesa y papas en “Hamburguesas”; Papas y pollo, Orden de pollo, Pollo jumbo o Chicken Bake en “Pollo y papas”; Combo/Mix en “Combos”; Extras en “Extras”; y conserva secciones claras como Ensaladas o Costillas.']),
     `- ${profile.descriptionRule}`,
     '- No inventes ingredientes, tamaños, precios, opciones ni descripciones que no sean visibles.',
+    '- price es el precio de venta. costPrice es el precio de costo, compra o proveedor SÓLO si el documento lo indica; si no aparece usa 0. Nunca copies uno en el otro.',
     ...(businessType === 'grocery' ? ['- Cada tamaño, envase, marca, contenido neto o presentación con precio propio es un artículo separado, aunque no tenga código de barras. Deja variants y modifierGroups vacíos para artículos de tienda.'] : ['- Crea UN solo producto base y coloca dentro de variants sus tamaños, cantidades, presentaciones o planes con precio diferente, excepto cuando tengan distintos códigos de barras: en ese caso son productos separados.']),
     ...(businessType !== 'grocery' ? [
       '- Usa modifierGroups para elecciones que el cliente puede personalizar: ingredientes, sabores, salsas, términos o guarniciones. Una lista de alternativas sin precio colocada inmediatamente debajo o junto al producto también es un grupo seleccionable aunque no diga “elige”.',

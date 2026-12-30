@@ -21,6 +21,7 @@ const {
   saveProductRecipe,
 } = require('../utils/recipes');
 const { loadResaleMarks } = require('../utils/recipeResale');
+const { ensureCostingSchema, recordCostLedgerEntry } = require('../utils/costing');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -743,6 +744,8 @@ router.post('/ai/images/catalog', async (req, res, next) => {
   }
 });
 
+router.use('/import', require('./productImport'));
+
 router.post('/ai/suggest', uploadAiMenu.array('menuImages', 8), async (req, res, next) => {
   try {
     const menuFiles = Array.isArray(req.files) ? req.files : [];
@@ -878,6 +881,8 @@ router.post('/ai/import', uploadAiProductImages.array('productImages', 60), asyn
     if (!products.length) return res.status(400).json({ error: 'No hay productos válidos para importar.' });
     const isGrocery = businessType === 'grocery';
 
+    await ensureCostingSchema(req.tdb);
+
     const createMissingCategories = body.createMissingCategories !== false && body.createMissingCategories !== 'false';
     const defaultActive = body.defaultActive === false || body.defaultActive === 'false' ? 0 : 1;
     const skipExisting = body.skipExisting !== false && body.skipExisting !== 'false';
@@ -948,10 +953,17 @@ router.post('/ai/import', uploadAiProductImages.array('productImages', 60), asyn
 
         const grocery = isGrocery ? groceryProductFields(product) : { brand: '', presentation: '', unit: 'piece' };
         const inserted = await tx.get(
-          'INSERT INTO {s}.products (name, description, price, category_id, image, active, pos_active, barcode, grocery_brand, grocery_presentation, grocery_unit) VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10) RETURNING id',
+          'INSERT INTO {s}.products (name, description, price, category_id, image, active, pos_active, barcode, grocery_brand, grocery_presentation, grocery_unit, unit_cost) VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11) RETURNING id',
           [product.name, product.description, basePrice, categoryId, image, defaultActive, product.barcode || null,
-            grocery.brand, grocery.presentation, grocery.unit]
+            grocery.brand, grocery.presentation, grocery.unit, product.costPrice]
         );
+        if (product.costPrice > 0) {
+          await recordCostLedgerEntry(tx, {
+            productId: inserted.id, sourceType: 'manual_edit', referenceLabel: 'Importación con IA',
+            entryCost: product.costPrice, newCost: product.costPrice, method: 'manual',
+            notes: 'Costo leído del catálogo importado', actor: req.user?.username || '',
+          });
+        }
 
         for (let index = 0; index < product.variants.length; index += 1) {
           const variant = product.variants[index];

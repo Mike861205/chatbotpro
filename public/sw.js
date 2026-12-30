@@ -26,17 +26,25 @@ self.addEventListener('fetch', (e) => {
   // La app del vendedor también abre sin señal (su página; los datos los guarda el celular).
   const vendorPage = url.pathname.startsWith('/vendedor/');
   if (!OFFLINE_PAGES.includes(url.pathname) && !vendorPage && url.pathname !== '/sw.js' && !url.pathname.startsWith('/static/')) return;
-  e.respondWith(
-    fetch(e.request)
-      .then((res) => {
-        if (res && res.status === 200 && res.type === 'basic') {
-          const clone = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(e.request, clone)).catch(() => {});
-        }
-        return res;
-      })
-      .catch(() => caches.match(e.request, { ignoreSearch: true }))
-  );
+  const cached = async () => await caches.match(e.request) || caches.match(e.request, { ignoreSearch: true });
+  const network = fetch(e.request).then((res) => {
+    if (res && res.status === 200 && res.type === 'basic') {
+      const clone = res.clone();
+      caches.open(CACHE_NAME).then(async (cache) => {
+        // Sólo se guarda la última versión de cada archivo (cambian de ?v= al publicar).
+        await cache.delete(e.request, { ignoreSearch: true });
+        await cache.put(e.request, clone);
+      }).catch(() => {});
+    }
+    return res;
+  });
+  if (vendorPage || url.pathname.includes('/vendor-app.')) {
+    // En la calle la señal suele estar pero no responder: a los 4 segundos abre lo guardado.
+    const slow = new Promise((resolve) => { setTimeout(resolve, 4000); }).then(cached).then((hit) => hit || network);
+    e.respondWith(Promise.race([network, slow]).catch(cached));
+    return;
+  }
+  e.respondWith(network.catch(cached));
 });
 
 self.addEventListener('push', (e) => {
