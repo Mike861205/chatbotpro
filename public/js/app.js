@@ -8365,6 +8365,40 @@ function updatePosChangeHint() {
   window.CbpNudges?.syncDisplay?.();
 }
 
+// Abre el cobro en efectivo y deja lo recibido en el campo del ticket, que es de donde se cobra.
+// Mientras se captura, la pantalla del cliente ve el cambio; si se regresa, queda como estaba.
+async function confirmPosCash() {
+  const previous = $('#posCashReceived')?.value || '';
+  const apply = (value) => {
+    POS_PAYMENT_FORM.cashReceived = String(value);
+    const input = $('#posCashReceived');
+    if (input) input.value = String(value);
+    updatePosChangeHint();
+  };
+  const units = POS_CART.reduce((sum, item) => sum + Number(item.qty || 1), 0);
+  const fee = POS_IS_DELIVERY ? moneyNum(Number(POS_DELIVERY_FEE) || 0) : 0;
+  const table = POS_TABLE_ACCOUNT ? `Mesa ${POS_TABLE_ACCOUNT.table_number || POS_TABLE_ACCOUNT.tableNumber || ''}` : '';
+  const detail = [
+    table,
+    units ? (currentBusinessType() === 'grocery' ? `${POS_CART.length} renglón${POS_CART.length === 1 ? '' : 'es'}` : `${units} artículo${units === 1 ? '' : 's'}`) : '',
+    fee > 0 ? `incluye envío ${fmtMoney(fee)}` : '',
+  ].filter(Boolean).join(' · ');
+  const received = await window.CbpCashModal.open({
+    total: posGrandTotal(),
+    received: moneyNum(previous),
+    money: fmtMoney,
+    detail,
+    convertedHtml: convertedMoneyHtml(posGrandTotal(), 'pos'),
+    onInput: apply,
+  });
+  if (received === null || POS_PAYMENT_METHOD !== 'cash') {
+    apply(previous);
+    return false;
+  }
+  apply(received);
+  return true;
+}
+
 function updatePosMixedHint() {
   const hint = $('#posMixedHint');
   if (!hint) return;
@@ -9905,24 +9939,14 @@ function renderPosDeliveryStrip() {
     ${branchHtml}
     <div class="pos-delivery-wrap">
       <div class="pos-delivery-header">
-        <i class="ph-bold ph-moped"></i>
+        <span class="pos-delivery-ic">${window.CbpPosIcons?.svg('scooter') || '<i class="ph-bold ph-moped"></i>'}</span>
         <span>Servicios a domicilio del turno</span>
-        <span class="pos-delivery-count">${delivery.tickets} pedido${delivery.tickets !== 1 ? 's' : ''}</span>
       </div>
-      <div class="pos-delivery-stats">
-        <div class="pos-delivery-stat">
-          <div class="pos-delivery-stat-ic"><i class="ph-bold ph-package"></i></div>
-          <div><span>Pedidos domicilio</span><b>${delivery.tickets}</b></div>
-        </div>
-        <div class="pos-delivery-stat">
-          <div class="pos-delivery-stat-ic"><i class="ph-bold ph-currency-circle-dollar"></i></div>
-          <div><span>Total domicilio</span><b>${fmtMoney(delivery.total)}</b></div>
-        </div>
-        <div class="pos-delivery-stat">
-          <div class="pos-delivery-stat-ic"><i class="ph-bold ph-truck"></i></div>
-          <div><span>Costo envíos cobrados</span><b>${fmtMoney(delivery.fees)}</b></div>
-        </div>
-      </div>
+      <dl class="pos-delivery-stats">
+        <div class="pos-delivery-stat"><dt>Pedidos</dt><dd>${delivery.tickets}</dd></div>
+        <div class="pos-delivery-stat"><dt>Total a domicilio</dt><dd>${fmtMoney(delivery.total)}</dd></div>
+        <div class="pos-delivery-stat"><dt>Envíos cobrados</dt><dd>${fmtMoney(delivery.fees)}</dd></div>
+      </dl>
     </div>`;
 }
 
@@ -9936,27 +9960,28 @@ function renderPosActions() {
   // El botón de Mesas sólo existe si el negocio es de restaurante Y tiene al menos una mesa habilitada
   // para esta sucursal; si no, la caja no debe verlo (el servidor ya manda sólo las mesas habilitadas).
   const showTables = businessUi().supportsRestaurantOperations && tables.length > 0;
+  const art = (name, fallback) => `<span class="pos-action-ic">${window.CbpPosIcons?.svg(name) || `<i class="ph-bold ${fallback}"></i>`}</span>`;
   el.innerHTML = `
     ${showTables ? `<button type="button" class="pos-action-btn" id="posOpenTables" ${hasSession ? '' : 'disabled'}>
-      <i class="ph-bold ph-fork-knife"></i> Mesas${openTables ? ` (${openTables})` : ''}
+      ${art('tables', 'ph-fork-knife')} Mesas${openTables ? ` (${openTables})` : ''}
     </button>` : ''}
-    ${chatbotEnabled ? `<button type="button" class="pos-action-btn" id="posOpenChatbotQueue" ${hasSession ? '' : 'disabled'}>
-      <i class="ph-bold ph-chat-circle-dots"></i> Pedidos chatbot
+    ${chatbotEnabled ? `<button type="button" class="pos-action-btn tone-teal" id="posOpenChatbotQueue" ${hasSession ? '' : 'disabled'}>
+      ${art('chat', 'ph-chat-circle-dots')} Pedidos chatbot
     </button>` : ''}
-    <button type="button" class="pos-action-btn" id="posOpenSalesHistory">
-      <i class="ph-bold ph-receipt"></i> Historial de ventas
+    <button type="button" class="pos-action-btn tone-blue" id="posOpenSalesHistory">
+      ${art('history', 'ph-receipt')} Historial de ventas
     </button>
-    <button type="button" class="pos-action-btn" id="posOpenMovement" ${hasSession ? '' : 'disabled'}>
-      <i class="ph-bold ph-arrows-left-right"></i> Operaciones de caja
+    <button type="button" class="pos-action-btn tone-violet" id="posOpenMovement" ${hasSession ? '' : 'disabled'}>
+      ${art('transfer', 'ph-arrows-left-right')} Operaciones de caja
     </button>
-    <button type="button" class="pos-action-btn" id="posOpenExpense" ${hasSession ? '' : 'disabled'}>
-      <i class="ph-bold ph-receipt"></i> Gasto
+    <button type="button" class="pos-action-btn tone-amber" id="posOpenExpense" ${hasSession ? '' : 'disabled'}>
+      ${art('expense', 'ph-receipt')} Gasto
     </button>
-    <button type="button" class="pos-action-btn" id="posOpenClose" ${hasSession ? '' : 'disabled'}>
-      <i class="ph-bold ph-lock"></i> Cierre de caja
+    <button type="button" class="pos-action-btn tone-red" id="posOpenClose" ${hasSession ? '' : 'disabled'}>
+      ${art('lock', 'ph-lock')} Cierre de caja
     </button>
     ${canQuickPurchaseFromPos() ? `<button type="button" class="pos-action-btn" id="posOpenQuickPurchase">
-      <i class="ph-bold ph-truck"></i> Compra a proveedor
+      ${art('truck', 'ph-truck')} Compra a proveedor
     </button>` : ''}
   `;
   $('#posOpenQuickPurchase')?.addEventListener('click', openPosQuickPurchase);
@@ -9994,6 +10019,10 @@ async function openPosQuickPurchase() {
   } catch (error) { toast(error.message || 'No se pudo abrir la compra', true); }
 }
 
+let POS_FIN_LAST = { sessionId: null, values: {} };
+const posCountLabel = (count, one, many = `${one}s`) => `${Number(count) || 0} ${Number(count) === 1 ? one : many}`;
+const posArt = (card) => window.CbpPosIcons?.svg(card.art, card.icon) || `<i class="ph-fill ${card.icon}"></i>`;
+
 function renderPosFinanceStrip() {
   const el = $('#posFinanceStrip');
   if (!el) return;
@@ -10008,11 +10037,11 @@ function renderPosFinanceStrip() {
   const expectedCash = session?.expectedCash || 0;
   const movementNet = moneyNum(totals.movements.income - totals.movements.withdrawal - totals.movements.expense);
   const cards = [
-    { key: 'opening', icon: 'ph-wallet', title: 'Fondo inicial', value: session?.opening_amount || 0, tone: 'primary', detail: session ? 'Aperturas: 1' : 'Aperturas: 0' },
-    { key: 'sales', icon: 'ph-chart-line-up', title: 'Ventas del turno', value: totals.totalSales, tone: 'blue', detail: `Tickets: ${totals.tickets}` },
-    { key: 'cash', icon: 'ph-money', title: 'Efectivo en ventas', value: totals.collected.cash, tone: 'green', detail: `Cobros: ${totals.paymentCounts?.cash || 0}` },
-    { key: 'card', icon: 'ph-credit-card', title: 'Tarjeta', value: totals.collected.card, tone: 'violet', detail: `Cobros: ${totals.paymentCounts?.card || 0}`, reportMethod: 'card' },
-    { key: 'transfer', icon: 'ph-bank', title: 'Transferencia', value: totals.collected.transfer, tone: 'cyan', detail: `Cobros: ${totals.paymentCounts?.transfer || 0}`, reportMethod: 'transfer' },
+    { key: 'opening', icon: 'ph-wallet', art: 'coins', title: 'Fondo inicial', value: session?.opening_amount || 0, tone: 'primary', detail: 'al abrir la caja' },
+    { key: 'sales', icon: 'ph-chart-line-up', art: 'sales', title: 'Ventas del turno', value: totals.totalSales, tone: 'blue', detail: posCountLabel(totals.tickets, 'ticket') },
+    { key: 'cash', icon: 'ph-money', art: 'cash', title: 'Efectivo en ventas', value: totals.collected.cash, tone: 'green', detail: posCountLabel(totals.paymentCounts?.cash, 'cobro') },
+    { key: 'card', icon: 'ph-credit-card', art: 'card', title: 'Tarjeta', value: totals.collected.card, tone: 'violet', detail: posCountLabel(totals.paymentCounts?.card, 'cobro'), reportMethod: 'card' },
+    { key: 'transfer', icon: 'ph-bank', art: 'bank', title: 'Transferencia', value: totals.collected.transfer, tone: 'cyan', detail: posCountLabel(totals.paymentCounts?.transfer, 'cobro'), reportMethod: 'transfer' },
     ...((SETTINGS?.chatbot_payment_pickup_platform === '1' || Number(totals.collected.platform || 0) > 0)
       ? (() => {
           const pb = totals.platformBreakdown || {};
@@ -10021,43 +10050,92 @@ function renderPosFinanceStrip() {
             { id: 'didi', short: 'Didi', val: Number(pb.didi?.total || 0), tickets: Number(pb.didi?.tickets || 0) },
             { id: 'rappi', short: 'Rappi', val: Number(pb.rappi?.total || 0), tickets: Number(pb.rappi?.tickets || 0) },
           ];
-          const breakdownLine = subParts.map((p) => `${p.short}: ${fmtMoney(p.val)}`).join(' · ');
+          const breakdown = subParts.filter((p) => p.val > 0 || p.tickets > 0);
           return [
             {
               key: 'platform',
               icon: 'ph-moped',
-              title: 'Plataformas (Global)',
+              art: 'bag',
+              title: 'Plataformas',
               value: totals.collected.platform || 0,
-              tone: 'cyan',
-              detail: `Cobros: ${totals.paymentCounts?.platform || 0} · ${breakdownLine}`,
+              tone: 'amber',
+              detail: posCountLabel(totals.paymentCounts?.platform, 'cobro'),
+              breakdown,
               reportMethod: 'platform',
             },
           ];
         })()
       : []),
-    ...(totals.customPayments || []).map((method) => ({
-      key: 'custom', icon: 'ph-device-mobile', title: method.label, value: method.total, tone: 'cyan', detail: `Cobros: ${method.tickets}`, reportMethod: method.id,
+    ...(totals.customPayments || []).map((method, index) => ({
+      key: 'custom', icon: 'ph-device-mobile', art: 'phone', title: esc(method.label), value: method.total, tone: index % 2 ? 'ink' : 'teal', detail: posCountLabel(method.tickets, 'cobro'), reportMethod: method.id,
     })),
-    { key: 'movements', icon: 'ph-arrows-down-up', title: 'Movimientos netos', value: movementNet, tone: movementNet < 0 ? 'red' : 'amber', detail: `Operaciones: ${totals.movements.count || 0}` },
-    { key: 'cancellations', icon: 'ph-x-circle', title: 'Cancelaciones', value: totals.cancellations.total, tone: 'red', detail: `Cancelaciones: ${totals.cancellations.tickets || 0}` },
-    { key: 'expected', icon: 'ph-calculator', title: 'Efectivo esperado', value: expectedCash, tone: 'ink', detail: session ? 'Cajas abiertas: 1' : 'Cajas abiertas: 0' },
+    { key: 'movements', icon: 'ph-arrows-down-up', art: 'moves', title: 'Movimientos netos', value: movementNet, tone: 'amber', detail: posCountLabel(totals.movements.count, 'operación', 'operaciones') },
+    { key: 'cancellations', icon: 'ph-x-circle', art: 'cancel', title: 'Cancelaciones', value: totals.cancellations.total, tone: 'red', detail: posCountLabel(totals.cancellations.tickets, 'ticket') },
+    { key: 'expected', icon: 'ph-calculator', art: 'drawer', title: 'Efectivo esperado', value: expectedCash, tone: 'ink', detail: 'lo que debe haber en la caja' },
   ];
   const visible = ME?.role === 'cashier' && Array.isArray(POS_OVERVIEW?.policy?.cashierCards)
     ? new Set(POS_OVERVIEW.policy.cashierCards) : null;
-  el.innerHTML = cards
-    .filter((card) => !visible || visible.has(card.key))
+  const shown = cards.filter((card) => !visible || visible.has(card.key));
+  // Qué importes cambiaron desde la última vez en este mismo turno, para señalarlos un momento.
+  const before = POS_FIN_LAST.sessionId === session?.id ? POS_FIN_LAST.values : null;
+  const cardId = (card) => `${card.key}:${card.reportMethod || ''}`;
+  const changed = (card) => (before && before[cardId(card)] !== undefined && before[cardId(card)] !== card.value ? ' is-updated' : '');
+  POS_FIN_LAST = { sessionId: session?.id, values: Object.fromEntries(shown.map((card) => [cardId(card), card.value])) };
+
+  // La caja junta fondo + efectivo ± movimientos = esperado. Sólo si quien mira tiene permitidas las cuatro.
+  const byKey = Object.fromEntries(shown.map((card) => [card.key, card]));
+  const drawer = ['opening', 'cash', 'movements', 'expected'].every((key) => byKey[key]) ? byKey : null;
+  const loose = drawer ? shown.filter((card) => !['opening', 'cash', 'movements', 'expected'].includes(card.key)) : shown;
+  const oneRow = drawer ? 2 : 5;
+  const columns = loose.length <= oneRow ? Math.max(1, loose.length) : Math.min(5, Math.ceil(loose.length / 2));
+  const lead = 1 + ((columns - (loose.length % columns)) % columns);
+
+  // Cómo se repartió la venta por forma de pago (sólo si se ven todas las partes).
+  const methods = shown.filter((card) => ['cash', 'card', 'transfer', 'platform', 'custom'].includes(card.key) && card.value > 0);
+  const mixVisible = !visible || ['cash', 'card', 'transfer', 'platform', 'custom'].every((key) => visible.has(key));
+  const mixTotal = methods.reduce((sum, card) => sum + card.value, 0);
+  const share = (card) => `${card.value / mixTotal < 0.005 ? '&lt;1' : Math.round((card.value / mixTotal) * 100)} %`;
+  const mixHtml = mixVisible && mixTotal > 0
+    ? `<div class="pos-fin-mix">
+        <div class="pos-fin-mix-bar" aria-hidden="true">${methods.map((card) => `<i class="tone-${card.tone}" style="flex-grow:${card.value}" title="${card.title}: ${share(card)}"></i>`).join('')}</div>
+        <div class="pos-fin-mix-key">${methods.map((card) => `<span class="tone-${card.tone}">${card.key === 'cash' ? 'Efectivo' : card.title} <b>${share(card)}</b></span>`).join('')}</div>
+      </div>`
+    : '';
+
+  const drawerPart = (card, sign = '') => `
+    <div class="pos-drawer-part${changed(card)}">
+      <span>${sign ? `<em aria-hidden="true">${sign}</em>` : ''}${card.title}</span>
+      <b>${fmtMoney(sign === '−' ? Math.abs(card.value) : card.value)}</b>
+      <small>${card.detail}</small>
+    </div>`;
+  const drawerHtml = drawer ? `
+    <div class="pos-drawer">
+      <div class="pos-drawer-total${changed(drawer.expected)}">
+        <div class="pos-drawer-ic">${posArt(drawer.expected)}</div>
+        <div><span>Efectivo esperado</span><b>${fmtMoney(drawer.expected.value)}</b><small>${session ? drawer.expected.detail : 'abre la caja para empezar'}</small></div>
+      </div>
+      <div class="pos-drawer-parts">
+        ${drawerPart(drawer.opening)}${drawerPart(drawer.cash, '+')}${drawerPart(drawer.movements, movementNet < 0 ? '−' : '+')}
+      </div>
+    </div>` : '';
+
+  el.classList.toggle('has-drawer', Boolean(drawer));
+  el.innerHTML = `${drawerHtml}${loose.length ? `<div class="pos-fin-grid" style="--cols:${columns};--lead:${lead}">${loose
     .map((card) => {
       const tag = card.reportMethod ? 'button' : 'div';
-      return `<${tag} ${card.reportMethod ? `type="button" data-pos-payment-report="${esc(card.reportMethod)}" aria-label="Ver transacciones de ${esc(card.title)}"` : ''} class="pos-fin-card tone-${card.tone}">
-        <div class="pos-fin-ic"><i class="ph-fill ${card.icon}"></i></div>
+      return `<${tag} ${card.reportMethod ? `type="button" data-pos-payment-report="${esc(card.reportMethod)}" title="Ver transacciones" aria-label="Ver transacciones de ${esc(card.title)}"` : ''} class="pos-fin-card tone-${card.tone}${changed(card)}">
+        <div class="pos-fin-ic">${posArt(card)}</div>
         <div class="pos-fin-copy">
           <span>${card.title}</span>
           <b>${fmtMoney(card.value)}</b>
           <small>${card.detail}</small>
         </div>
+        ${card.reportMethod ? '<i class="ph-bold ph-caret-right pos-fin-go" aria-hidden="true"></i>' : ''}
+        ${card.breakdown?.length ? `<div class="pos-fin-split">${card.breakdown.map((p) => `<span>${p.short} <b>${fmtMoney(p.val)}</b></span>`).join('')}</div>` : ''}
+        ${card.key === 'sales' ? mixHtml : ''}
       </${tag}>`;
     })
-    .join('');
+    .join('')}</div>` : ''}`;
 }
 
 function renderPosPaymentReport(report) {
@@ -10216,16 +10294,21 @@ function renderPosSession() {
   el.style.display = 'block';
   el.innerHTML = `
     <div class="pos-session-active">
-      <h3><i class="ph-bold ph-storefront"></i> Caja activa</h3>
-      <div class="hint">${session.branch_name ? `Sucursal: ${esc(session.branch_name)}` : 'Sucursal general'} · Abierta por ${esc(session.opened_by || '—')}</div>
+      <div class="pos-session-id">
+        <span class="pos-session-ic">${window.CbpPosIcons?.svg('store') || '<i class="ph-bold ph-storefront"></i>'}</span>
+        <div>
+          <h3>Caja activa</h3>
+          <div class="hint">${session.branch_name ? `Sucursal: ${esc(session.branch_name)}` : 'Sucursal general'}, abierta por ${esc(session.opened_by || '—')}</div>
+        </div>
+      </div>
       ${managingOtherSession ? `
         <div class="pos-managed-bar">
           <div><b><i class="ph-bold ph-user-switch"></i> Estás administrando esta caja</b><small>Las ventas y los movimientos se registran en la caja de ${esc(session.branch_name || 'la sucursal')}, abierta por ${esc(session.opened_by || '—')}.</small></div>
           <button type="button" class="btn btn-ghost" id="posExitManagedBtn"><i class="ph-bold ph-sign-out"></i> Salir de la administración</button>
         </div>` : ''}
       ${branchSessionOptions ? `
-        <div class="field" style="max-width:460px;margin-top:12px">
-          <label><i class="ph-bold ph-arrows-left-right"></i> Administrar otra caja abierta</label>
+        <div class="field pos-session-switch">
+          <label for="posManagedBranchSelect">Administrar otra caja abierta</label>
           <select id="posManagedBranchSelect">${branchSessionOptions}</select>
         </div>` : ''}
     </div>`;
@@ -10793,6 +10876,12 @@ function renderPosCart() {
       toast('Selecciona la plataforma (Uber Eats, Didi Food o Rappi) antes de cobrar', true);
       return;
     }
+    // Sólo en efectivo: antes de cobrar se muestra el total, lo recibido y el cambio. Los demás medios
+    // son digitales y cobran directo.
+    if (POS_PAYMENT_METHOD === 'cash' && window.CbpCashModal) {
+      if (!await confirmPosCash()) return;
+      if (POS_CHECKOUT_IN_FLIGHT) return;
+    }
     const cashCheck = posCashCoherence();
     if (!cashCheck.ok) {
       if (cashCheck.block) {
@@ -10876,6 +10965,7 @@ function renderPosCart() {
       POS_CHECKOUT_IDEMPOTENCY_KEY = '';
       POS_CHECKOUT_FINGERPRINT = '';
       setPosSaleProcessing(false);
+      if (payload.paymentMethod === 'cash') window.CbpCashModal?.showChange(LAST_POS_SALE?.cashChange, fmtMoney);
       toast(editingCredit
         ? (result?.sale?.paymentStatus === 'pending' ? 'Venta a crédito actualizada' : 'Venta a crédito actualizada y liquidada')
         : checkoutAccount ? `Cuenta de mesa ${tableNumber} cerrada` : 'Venta registrada en punto de venta');

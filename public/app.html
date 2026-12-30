@@ -11,11 +11,11 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/fill/style.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/duotone/style.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="/static/css/styles.css?v=20261223-webstore1-posalert1-handover1-gastosbusca1-totalenvio1-webpago1-clientes1-programado1-cfdisuc1-sbrcosto1-comisiones2-horas1-corrigecompra1" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261223-webstore1-posalert1-handover1-gastosbusca1-totalenvio1-webpago1-clientes1-programado1-cfdisuc1-sbrcosto1-comisiones2-horas1-corrigecompra1-efectivo1-postarjetas1" />
   <link rel="stylesheet" href="/static/css/sar.css?v=20260929-tabs-1" />
   <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261229-movements" />
   <link rel="stylesheet" href="/static/css/product-import.css?v=20261229-1" />
-  <link rel="stylesheet" href="/static/css/cash-semaphore.css?v=20261223-turno1" />
+  <link rel="stylesheet" href="/static/css/cash-semaphore.css?v=20261223-turno1-postarjetas1" />
   <link rel="stylesheet" href="/static/css/hourly-sales.css?v=20261218-ventas-hora1" />
   <link rel="stylesheet" href="/static/css/channel-mix.css?v=20261218-canales1" />
   <link rel="stylesheet" href="/static/css/cost-history.css?v=20261218-costhist1" />
@@ -5810,6 +5810,27 @@
   </div>
 
   <!-- ════════ Modal confirmación ════════ -->
+  <div class="modal-bg pos-cash-bg" id="posCashModal" role="dialog" aria-modal="true" aria-labelledby="posCashTitle" hidden>
+    <form class="pos-cash-card" id="posCashForm" novalidate>
+      <header class="pos-cash-head">
+        <div class="pos-cash-title"><span id="posCashTitle"><i class="ph-bold ph-money"></i> Cobro en efectivo</span><button type="button" id="posCashClose" aria-label="Regresar al ticket"><i class="ph-bold ph-x"></i></button></div>
+        <small>Total del ticket</small>
+        <strong id="posCashTotal"></strong>
+        <p id="posCashDetail"></p>
+        <div id="posCashConverted"></div>
+      </header>
+      <div class="pos-cash-body">
+        <label for="posCashInput">Recibes del cliente</label>
+        <input id="posCashInput" type="number" inputmode="decimal" step="0.01" min="0" autocomplete="off">
+        <div class="pos-cash-chips" id="posCashChips"></div>
+        <div class="pos-cash-change" id="posCashChangeBox" aria-live="polite"><small id="posCashChangeLabel"></small><strong id="posCashChange"></strong></div>
+        <button type="submit" class="pos-cash-confirm" id="posCashConfirm"><i class="ph-bold ph-printer"></i> Cobrar e imprimir ticket</button>
+        <p class="pos-cash-keys">Enter cobra · Esc regresa al ticket</p>
+      </div>
+    </form>
+  </div>
+  <button type="button" class="pos-change-reminder" id="posChangeReminder" aria-live="assertive" hidden><small>Entrega de cambio</small><strong id="posChangeReminderAmount"></strong><span><i class="ph-bold ph-check"></i> Listo</span></button>
+
   <div class="modal-bg" id="confirmModal">
     <div class="modal" style="max-width:400px;text-align:center">
       <div id="confirmIcon" style="width:64px;height:64px;border-radius:20px;background:var(--red-soft);display:flex;align-items:center;justify-content:center;margin:0 auto 16px">
@@ -6622,7 +6643,8 @@
   <script src="/static/js/recipe-wording.js?v=20261229-1"></script>
   <script src="/static/js/whatsapp.js?v=20261009-whatsapp-inbox-app-cfdisuc1-sbrcosto1-vendedor3"></script>
   <script src="/static/js/whatsapp-bot.js?v=20261101-activity-inbox-1"></script>
-  <script src="/static/js/app.js?v=20261223-webstore1-dist1-posalert1-websrc1-handover1-gastosbusca1-gastosui1-gastoscandado1-ticketpago1-totalenvio1-webpago1-clientes1-vendedor2-programado1-beneficios1-comisiones2-horas1-webfiltro1-importa1-insumos1-corrigecompra1"></script>
+  <script src="/static/js/pos-icons.js?v=20261230-postarjetas1"></script>
+  <script src="/static/js/app.js?v=20261223-webstore1-dist1-posalert1-websrc1-handover1-gastosbusca1-gastosui1-gastoscandado1-ticketpago1-totalenvio1-webpago1-clientes1-vendedor2-programado1-beneficios1-comisiones2-horas1-webfiltro1-importa1-insumos1-corrigecompra1-efectivo1-postarjetas1"></script>
   <script src="/static/js/web-store-orders.js?v=20261223-1"></script>
   <script src="/static/js/web-store-poster.js?v=20261226-1"></script>
   <script src="/static/js/web-store.js?v=20261227-saludo"></script>
@@ -6644,6 +6666,7 @@
   <script src="/static/js/benefits.js?v=20261227-1"></script>
   <script src="/static/js/field-sales.js?v=20261229-2"></script>
   <script src="/static/js/cash-semaphore.js?v=20261217-semaforo1"></script>
-  <script src="/static/js/cashier-nudges.js?v=20261223-turno1"></script>
+  <script src="/static/js/cashier-nudges.js?v=20261223-turno1-postarjetas1"></script>
+  <script src="/static/js/pos-cash-modal.js?v=20261230-efectivo1"></script>
 </body>
 </html>

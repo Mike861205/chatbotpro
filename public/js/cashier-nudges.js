@@ -354,9 +354,9 @@
     if (!bar || !STATE.me?.customerScreen || $id('posOpenCustomerScreen')) return;
     const button = document.createElement('button');
     button.type = 'button';
-    button.className = 'pos-action-btn cn-customer-btn';
+    button.className = 'pos-action-btn cn-customer-btn tone-cyan';
     button.id = 'posOpenCustomerScreen';
-    button.innerHTML = '<i class="ph-bold ph-monitor"></i> Pantalla del cliente';
+    button.innerHTML = `<span class="pos-action-ic">${window.CbpPosIcons?.svg('screen') || '<i class="ph-bold ph-monitor"></i>'}</span> Pantalla del cliente`;
     button.addEventListener('click', openDisplay);
     bar.appendChild(button);
   }

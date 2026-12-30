@@ -407,5 +407,3 @@
 .cn-mirror-item span { display: block; font-size: 11.5px; color: #64748b; margin-top: 1px; }
 .cn-mirror-item.good strong { color: var(--green); }
 
-/* Botón de pantalla del cliente */
-.pos-action-btn.cn-customer-btn i { color: #0891b2; }
