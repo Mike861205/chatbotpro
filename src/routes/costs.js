@@ -341,7 +341,7 @@ router.get('/products/:id/breakdown', requireModules('costos', 'insumos', 'produ
          LEFT JOIN {s}.branches b ON b.id = m.branch_id
          LEFT JOIN {s}.purchase_orders po ON po.id = m.purchase_order_id
          WHERE m.product_id = $1 AND m.type = 'entrada' AND m.unit_cost IS NOT NULL
-         ORDER BY m.id DESC
+         ORDER BY m.created_at DESC, m.id DESC
          LIMIT 50`,
         [id]
       ),
@@ -357,7 +357,7 @@ router.get('/products/:id/breakdown', requireModules('costos', 'insumos', 'produ
          FROM {s}.inventory_movements m
          LEFT JOIN {s}.purchase_orders po ON po.id = m.purchase_order_id
          WHERE m.product_id = ANY($1::int[]) AND m.type = 'entrada' AND m.unit_cost IS NOT NULL
-         ORDER BY m.product_id, m.id DESC`,
+         ORDER BY m.product_id, m.created_at DESC, m.id DESC`,
         [compIds]
       )
       : [];

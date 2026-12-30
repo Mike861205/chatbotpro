@@ -1987,7 +1987,7 @@ router.get('/cost-history', requireModules('ventas-productos'), async (req, res,
                 to_char(l.created_at AT TIME ZONE '${tz}', 'DD/MM/YYYY HH24:MI') AS at_label
          FROM {s}.product_cost_ledger l
          WHERE (l.created_at AT TIME ZONE '${tz}')::date BETWEEN $1::date AND $2::date
-         ORDER BY l.id DESC
+         ORDER BY l.created_at DESC, l.id DESC
          LIMIT ${COST_HISTORY_MAX_EVENTS + 1}`,
         range
       ),
@@ -1997,7 +1997,7 @@ router.get('/cost-history', requireModules('ventas-productos'), async (req, res,
          FROM {s}.product_cost_ledger l
          WHERE l.source_type IN ('purchase', 'inventory_entry') AND l.entry_quantity > 0 AND l.entry_cost > 0
            AND (l.created_at AT TIME ZONE '${tz}')::date < $1::date
-         ORDER BY l.product_id, l.id DESC`,
+         ORDER BY l.product_id, l.created_at DESC, l.id DESC`,
         [startDate]
       ),
       req.tdb.all('SELECT product_id, component_id, quantity::float AS quantity FROM {s}.product_recipe_items'),

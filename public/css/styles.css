@@ -14536,3 +14536,6 @@ body.cashier-mode #view-checador .chk-panel:not(#chkPanelAttendance) { display: 
 .comm-result > div.is-commission b { color:#be185d; }
 .comm-result p { grid-column:1 / -1; margin:0; color:#b45309; font-size:12.5px; }
 @media (max-width:560px) { .comm-result { grid-template-columns:1fr; } .modal.commission-modal { padding:20px 16px 16px; } }
+.purchase-correction-note{display:flex;gap:9px;align-items:flex-start;margin:0 0 14px;padding:10px 13px;border:1px solid #fcd34d;border-radius:12px;background:#fffbeb;color:#92400e;font-size:12px;line-height:1.5}
+.purchase-correction-note[hidden]{display:none}
+#purchaseOrdersTable .purchase-corrected{color:#b45309;font-weight:700}

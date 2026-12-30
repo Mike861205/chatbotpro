@@ -2,6 +2,7 @@ const express = require('express');
 const { requireAuth, requireOwner, requireModules, allowCashierModules } = require('../middleware/auth');
 const { ensureCostingSchema, money, preciseCost, computeWeightedAverageCost, recordCostLedgerEntry } = require('../utils/costing');
 const { ensurePurchasingSchema, writePurchaseAudit } = require('../utils/purchasing');
+const { correctReceivedPurchase } = require('../utils/purchaseCorrection');
 const { getResaleBaseCost, applyResaleBaseCost } = require('../utils/recipeResale');
 const { ensureBranchStockSchema, initializeBranchStock, n } = require('../utils/branchStock');
 const {
@@ -63,7 +64,7 @@ function serializeOrder(row, items = []) {
     supplierName: row.supplier_name, branchId: row.branch_id ? Number(row.branch_id) : null, branchName: row.branch_name,
     status: row.status, orderDate: String(row.order_date || '').slice(0, 10), expectedDate: row.expected_date ? String(row.expected_date).slice(0, 10) : '',
     subtotal: money(row.subtotal), total: money(row.total), notes: row.notes || '', createdBy: row.created_by || '',
-    receivedBy: row.received_by || '', createdAt: row.created_at || '', receivedAt: row.received_at || '', items,
+    receivedBy: row.received_by || '', createdAt: row.created_at || '', receivedAt: row.received_at || '', correctedAt: row.corrected_at || '', correctedBy: row.corrected_by || '', items,
   };
 }
 
@@ -244,7 +245,7 @@ router.get('/orders', async (req, res, next) => {
     }
     // Más recientes primero, por hora de captura (no por la fecha que se le puso a la orden).
     // order_date/expected_date salen como texto AAAA-MM-DD: como Date se mostraban "Fri Dec 18".
-    const rows=await req.tdb.all(`SELECT po.*,to_char(po.order_date,'YYYY-MM-DD') AS order_date,to_char(po.expected_date,'YYYY-MM-DD') AS expected_date,to_char(po.created_at AT TIME ZONE '${TZ}','DD/MM/YYYY HH24:MI') AS created_at,to_char(po.received_at AT TIME ZONE '${TZ}','DD/MM/YYYY HH24:MI') AS received_at FROM {s}.purchase_orders po ${whereSql} ORDER BY po.created_at DESC NULLS LAST,po.id DESC LIMIT ${limit} OFFSET ${(page-1)*limit}`,params);
+    const rows=await req.tdb.all(`SELECT po.*,to_char(po.order_date,'YYYY-MM-DD') AS order_date,to_char(po.expected_date,'YYYY-MM-DD') AS expected_date,to_char(po.created_at AT TIME ZONE '${TZ}','DD/MM/YYYY HH24:MI') AS created_at,to_char(po.received_at AT TIME ZONE '${TZ}','DD/MM/YYYY HH24:MI') AS received_at,to_char(fix.created_at AT TIME ZONE '${TZ}','DD/MM/YYYY HH24:MI') AS corrected_at,fix.actor AS corrected_by FROM {s}.purchase_orders po LEFT JOIN LATERAL (SELECT a.created_at,a.actor FROM {s}.purchase_audit_log a WHERE a.entity_type='purchase_order' AND a.entity_id=po.id AND a.action='corrected' ORDER BY a.id DESC LIMIT 1) fix ON true ${whereSql} ORDER BY po.created_at DESC NULLS LAST,po.id DESC LIMIT ${limit} OFFSET ${(page-1)*limit}`,params);
     const itemMap=await loadOrderItems(req.tdb,rows.map(row=>Number(row.id)));
     const list=rows.map(row=>serializeOrder(row,itemMap.get(Number(row.id))||[]));
     res.json(paged?{rows:list,page,pages,total,limit}:list);
@@ -263,19 +264,28 @@ router.put('/orders/:id', async (req, res, next) => {
     const result = await req.tdb.tx(async (tx) => {
       const existing = await tx.get('SELECT * FROM {s}.purchase_orders WHERE id=$1 FOR UPDATE', [id]);
       if (!existing) throw Object.assign(new Error('Orden no encontrada'), { statusCode: 404 });
-      if (existing.status !== 'ordered') throw conflict('Sólo puedes editar órdenes pendientes que todavía no afectan inventario');
+      // Una orden recibida ya movió inventario y costos: sólo la cuenta principal la corrige.
+      const received = existing.status === 'received';
+      if (received && req.user.role !== 'owner') throw Object.assign(new Error('Sólo el administrador principal puede corregir una orden recibida'), { statusCode: 403 });
+      if (!received && existing.status !== 'ordered') throw conflict('Una orden cancelada no se puede editar');
       const supplier = await tx.get('SELECT id,name FROM {s}.suppliers WHERE id=$1', [supplierId]);
       const branch = await tx.get('SELECT id,name FROM {s}.branches WHERE id=$1', [branchId]);
       if (!supplier || !branch) throw badRequest('Proveedor o sucursal no disponible');
       const ids = [...new Set(inputItems.map((row) => Number(row.productId)).filter(Boolean))];
       const products = await tx.all(`SELECT id,name FROM {s}.products WHERE id=ANY($1::int[]) AND ${activeInventoryProductWhere()}`, [ids]);
       const productMap = new Map(products.map((row) => [Number(row.id), row]));
+      const oldItems = (await loadOrderItems(tx, [id])).get(id) || [];
+      // Lo que ya venía en la orden se puede corregir aunque después se haya dado de baja.
+      for (const row of oldItems) if (!productMap.has(row.productId)) productMap.set(row.productId, { id: row.productId, name: row.productName });
       const items = inputItems.map((row) => {
         const product = productMap.get(Number(row.productId)); const quantity = Number(row.quantity); const unitCost = Number(row.unitCost);
         if (!product || !Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(unitCost) || unitCost < 0) throw badRequest('Revisa productos, cantidades y costos de la orden');
         return { productId: Number(product.id), productName: product.name, quantity: Number(quantity.toFixed(4)), unitCost: preciseCost(unitCost), lineTotal: money(quantity * unitCost) };
       });
       const total = money(items.reduce((sum, row) => sum + row.lineTotal, 0));
+      const correction = received
+        ? await correctReceivedPurchase(tx, { order: existing, oldItems, items, supplier, branch, actor: req.user.username, currentProductStock })
+        : null;
       await tx.run(
         `UPDATE {s}.purchase_orders
          SET supplier_id=$1,supplier_name=$2,branch_id=$3,branch_name=$4,order_date=$5::date,
@@ -289,10 +299,12 @@ router.put('/orders/:id', async (req, res, next) => {
          VALUES ($1,$2,$3,$4,$5,$6)`,
         [id, item.productId, item.productName, item.quantity, item.unitCost, item.lineTotal]
       );
-      await writePurchaseAudit(tx, 'purchase_order', id, 'updated', {
-        orderNumber: existing.order_number, supplier: supplier.name, branch: branch.name, total, items,
-      }, req.user.username);
-      return { orderNumber: existing.order_number };
+      const brief = (rows) => rows.map((row) => [row.productId, row.quantity, row.unitCost]);
+      await writePurchaseAudit(tx, 'purchase_order', id, received ? 'corrected' : 'updated', received
+        ? { orderNumber: existing.order_number, supplier: supplier.name, branch: branch.name, previousTotal: correction.previousTotal, total,
+          before: brief(oldItems), after: brief(items), costs: correction.costUpdates.map((row) => [row.productId, row.previousCost, row.newCost]) }
+        : { orderNumber: existing.order_number, supplier: supplier.name, branch: branch.name, total, items }, req.user.username);
+      return { orderNumber: existing.order_number, ...(correction ? { corrected: true, ...correction } : {}) };
     });
     res.json({ ok: true, ...result });
   } catch (error) {
