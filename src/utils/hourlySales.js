@@ -346,6 +346,89 @@ function buildInsights({ hours, bands, openCount, heatmap, compare, prevAvailabl
   return insights;
 }
 
+// ───────────────────────── Ritmo de tickets ─────────────────────────
+
+const DAY_MIN = 1440;
+// Con la caja recién abierta, un solo ticket daría un ritmo disparatado.
+const PACE_MIN_MINUTES = 30;
+const dayNumber = (iso) => Math.round(Date.parse(`${iso}T00:00:00Z`) / 86400000);
+const dayIso = (number) => new Date(number * 86400000).toISOString().slice(0, 10);
+
+/**
+ * Cuántos tickets salen por hora de operación y por día trabajado.
+ *   days      { day: 'YYYY-MM-DD', tickets, hours: [12, 13] }  tickets del día y en qué horas hubo
+ *   sessions  { start, end }  turnos de caja en minutos locales desde 1970
+ *
+ * Las horas son reloj del negocio: dos cajas (o sucursales) abiertas a la vez cuentan una sola vez.
+ * Un día sin turno de caja usa las horas en que vendió. El promedio diario no incluye el día de hoy
+ * si hay otros días que promediar, porque va a la mitad y lo bajaría.
+ */
+function buildPace({ days = [], sessions = [], range, today = null }) {
+  const first = dayNumber(range.start);
+  const last = dayNumber(range.end);
+  const sales = new Map();
+  for (const row of days) {
+    const number = dayNumber(row.day);
+    const agg = sales.get(number) || { tickets: 0, hours: new Set() };
+    agg.tickets += Number(row.tickets) || 0;
+    for (const hour of row.hours || []) agg.hours.add(hour);
+    sales.set(number, agg);
+  }
+
+  // Minutos abiertos por día, juntando los turnos que se enciman.
+  const openMinutes = new Map();
+  const openedDays = new Set();
+  let until = -Infinity;
+  for (const session of [...sessions].sort((a, b) => a.start - b.start)) {
+    const opened = Math.floor(session.start / DAY_MIN);
+    if (opened >= first && opened <= last) openedDays.add(opened);
+    let from = Math.max(session.start, until, first * DAY_MIN);
+    const to = Math.min(session.end, (last + 1) * DAY_MIN);
+    until = Math.max(until, session.end);
+    while (from < to) {
+      const number = Math.floor(from / DAY_MIN);
+      const stop = Math.min(to, (number + 1) * DAY_MIN);
+      openMinutes.set(number, (openMinutes.get(number) || 0) + stop - from);
+      from = stop;
+    }
+  }
+
+  let tickets = 0;
+  let minutes = 0;
+  for (const value of openMinutes.values()) minutes += value;
+  const worked = new Set(openedDays);
+  for (const [number, row] of sales) {
+    tickets += row.tickets;
+    if (openMinutes.has(number)) continue; // con caja: sus horas ya cuentan (o es la madrugada del turno anterior)
+    minutes += row.hours.size * 60;
+    if (row.tickets > 0) worked.add(number);
+  }
+
+  const todayNumber = today ? dayNumber(today) : null;
+  const excludesToday = worked.has(todayNumber) && worked.size > 1;
+  const counted = [...worked].filter((number) => !(excludesToday && number === todayNumber)).sort((a, b) => a - b);
+  const ticketsOf = (number) => sales.get(number)?.tickets || 0;
+  const countedTickets = tickets - (excludesToday ? ticketsOf(todayNumber) : 0);
+  const best = counted.length > 1 ? counted.reduce((acc, number) => (ticketsOf(number) > ticketsOf(acc) ? number : acc)) : null;
+  const low = counted.length > 1 ? counted.reduce((acc, number) => (ticketsOf(number) < ticketsOf(acc) ? number : acc)) : null;
+  const pack = (number) => (number === null ? null : { date: dayIso(number), tickets: ticketsOf(number) });
+
+  return {
+    tickets,
+    hours: round(minutes / 60, 1),
+    perHour: minutes >= PACE_MIN_MINUTES ? round(tickets / (minutes / 60), 2) : null,
+    days: counted.length,
+    dayTickets: countedTickets,
+    perDay: counted.length ? round(countedTickets / counted.length, 2) : null,
+    excludesToday,
+    onlyToday: worked.size === 1 && worked.has(todayNumber),
+    best: pack(best),
+    low: pack(low),
+  };
+}
+
+const forBranch = (rows, id) => rows.filter((row) => (Number(row.branchId) || 0) === id);
+
 // ───────────────────────── Armado ─────────────────────────
 
 function minutesLabel(minutes) {
@@ -370,7 +453,7 @@ function extremes(rows, classification) {
   return { peak: pack(peak), weak: open.length > 1 ? pack(weak) : null };
 }
 
-function buildBranchRows({ cells, sessionRows, branches, now, liveHour, totalSales }) {
+function buildBranchRows({ cells, sessionRows, branches, now, liveHour, totalSales, operation, range }) {
   const names = new Map(branches.map((branch) => [Number(branch.id), branch.name]));
   const ids = new Set([...cells.map((cell) => Number(cell.branchId) || 0), ...sessionRows.map((row) => Number(row.branchId) || 0)]);
   const sessions = new Map(sessionRows.map((row) => [Number(row.branchId) || 0, row]));
@@ -383,6 +466,9 @@ function buildBranchRows({ cells, sessionRows, branches, now, liveHour, totalSal
     const byTickets = classifyHours(rows, 'tickets', { liveHour });
     const { peak, weak } = extremes(rows, bySales);
     const openHours = session ? round(session.openHours, 1) : 0;
+    const pace = operation
+      ? buildPace({ days: forBranch(operation.days, id), sessions: forBranch(operation.sessions, id), range, today: now.date })
+      : null;
     out.push({
       id,
       name: id ? (names.get(id) || `Sucursal ${id}`) : 'Sin sucursal asignada',
@@ -393,6 +479,8 @@ function buildBranchRows({ cells, sessionRows, branches, now, liveHour, totalSal
       workedDays: session ? session.days : 0,
       openHours,
       salesPerOpenHour: openHours > 0 ? round(totals.sales / openHours) : null,
+      ticketsPerHour: pace ? pace.perHour : null,
+      ticketsPerDay: pace ? pace.perDay : null,
       opensAt: session ? minutesLabel(session.avgOpenMin) : null,
       closesAt: session ? minutesLabel(session.avgCloseMin) : null,
       peak,
@@ -403,7 +491,7 @@ function buildBranchRows({ cells, sessionRows, branches, now, liveHour, totalSal
   return out.sort((a, b) => b.sales - a.sales);
 }
 
-function buildHourly({ cells = [], prevCells = null, sessionRows = [], branches = [], range, compare = null, scope = {}, now = {} }) {
+function buildHourly({ cells = [], prevCells = null, sessionRows = [], branches = [], range, compare = null, scope = {}, now = {}, operation = null, prevOperation = null }) {
   const rows = aggregateHours(cells);
   const prevRows = prevCells ? aggregateHours(prevCells) : null;
   const liveHour = range.start === range.end && range.end === now.date && Number.isInteger(now.hour) ? now.hour : null;
@@ -487,11 +575,19 @@ function buildHourly({ cells = [], prevCells = null, sessionRows = [], branches 
     meanDelta,
   };
 
+  const pace = operation ? buildPace({ ...operation, range, today: now.date }) : null;
+  if (pace) {
+    const prevPace = prevOperation && compare && prevAvailable ? buildPace({ ...prevOperation, range: compare, today: now.date }) : null;
+    pace.perHourDelta = prevPace?.perHour && pace.perHour !== null ? pctChange(pace.perHour, prevPace.perHour) : null;
+    // Hoy a medias contra un día completo no se compara.
+    pace.perDayDelta = prevPace?.perDay && pace.perDay !== null && !pace.onlyToday ? pctChange(pace.perDay, prevPace.perDay) : null;
+  }
+
   const insights = totals.sales > 0 || totals.units > 0
     ? buildInsights({ hours, bands, openCount: cls.sales.openCount, heatmap, compare, prevAvailable, meanDelta })
     : [];
 
-  const branchRows = buildBranchRows({ cells, sessionRows, branches, now, liveHour, totalSales: totals.sales });
+  const branchRows = buildBranchRows({ cells, sessionRows, branches, now, liveHour, totalSales: totals.sales, operation, range });
 
   return {
     scope,
@@ -502,6 +598,7 @@ function buildHourly({ cells = [], prevCells = null, sessionRows = [], branches 
     hasData: totals.units > 0 || totals.sales > 0,
     window,
     kpis,
+    pace,
     hours,
     mean: { sales: round(cls.sales.mean), tickets: round(cls.tickets.mean, 2) },
     bands,
@@ -514,5 +611,5 @@ function buildHourly({ cells = [], prevCells = null, sessionRows = [], branches 
 module.exports = {
   MAX_RANGE_DAYS, PERIOD_KEYS, METRICS, STRONG_RATIO, WEAK_RATIO, MIN_COVERAGE, HEATMAP_MIN_DAYS, DOW_LABELS,
   resolveRange, compareRange, hourLabel, spanLabel, minutesLabel,
-  aggregateHours, classifyHours, buildBands, buildHeatmap, buildInsights, buildHourly,
+  aggregateHours, classifyHours, buildBands, buildHeatmap, buildInsights, buildPace, buildHourly,
 };

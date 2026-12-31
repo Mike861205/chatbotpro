@@ -233,6 +233,90 @@ test('buildHourly arma la productividad por sucursal con su horario de caja', ()
   assert.equal(orphan.branchRows[0].name, 'Sin sucursal asignada');
 });
 
+// Turno en minutos locales: de la hora `from` a la hora `to` de ese día (to puede pasar de 24).
+const shift = (day, from, to, branchId = 1) => {
+  const base = Date.parse(`${day}T00:00:00Z`) / 60000;
+  return { branchId, start: base + from * 60, end: base + to * 60 };
+};
+const dayRow = (day, tickets, hours = [12], branchId = 1) => ({ branchId, day, tickets, hours });
+
+test('ritmo de tickets: por hora real de operación y por día trabajado', () => {
+  const pace = hs.buildPace({
+    days: [dayRow('2026-12-14', 40), dayRow('2026-12-15', 20)],
+    sessions: [shift('2026-12-14', 11.5, 20), shift('2026-12-15', 11.5, 15), shift('2026-12-15', 15, 20)],
+    range: WEEK, today: TODAY,
+  });
+  assert.equal(pace.hours, 17); // media hora es media hora, no una completa
+  assert.equal(pace.perHour, 3.53);
+  assert.equal(pace.perDay, 30);
+  assert.equal(pace.days, 2); // los días cerrados no bajan el promedio
+  assert.deepEqual(pace.best, { date: '2026-12-14', tickets: 40 });
+  assert.deepEqual(pace.low, { date: '2026-12-15', tickets: 20 });
+});
+
+test('ritmo de tickets: cajas encimadas cuentan una vez y la caja abierta sin vender sí es día trabajado', () => {
+  const pace = hs.buildPace({
+    days: [dayRow('2026-12-14', 30, [12], 1), dayRow('2026-12-14', 10, [12], 2)],
+    sessions: [shift('2026-12-14', 10, 20, 1), shift('2026-12-14', 12, 18, 2), shift('2026-12-15', 10, 20, 1)],
+    range: WEEK, today: TODAY,
+  });
+  assert.equal(pace.hours, 20);
+  assert.equal(pace.perHour, 2);
+  assert.equal(pace.perDay, 20);
+});
+
+test('ritmo de tickets: hoy a medias no baja el promedio diario, pero sí se ve si es lo único', () => {
+  const days = [dayRow('2026-12-17', 40), dayRow(TODAY, 4)];
+  const sessions = [shift('2026-12-17', 10, 20), shift(TODAY, 10, 12)];
+  const week = hs.buildPace({ days, sessions, range: WEEK, today: TODAY });
+  assert.equal(week.excludesToday, true);
+  assert.equal(week.perDay, 40);
+  assert.equal(week.dayTickets, 40);
+  assert.equal(week.perHour, 3.67); // 44 tickets en 12 horas
+  const only = hs.buildPace({ days: [days[1]], sessions: [sessions[1]], range: hs.resolveRange({ period: 'today' }, TODAY), today: TODAY });
+  assert.equal(only.onlyToday, true);
+  assert.equal(only.perDay, 4);
+  assert.equal(only.perHour, 2);
+});
+
+test('ritmo de tickets: turno que pasa de medianoche, días sin caja y periodo vacío', () => {
+  // El sábado cierra a las 2 a.m.; el domingo no abrió: su madrugada no es otro día trabajado.
+  const night = hs.buildPace({
+    days: [dayRow('2026-12-12', 30, [20, 21]), dayRow('2026-12-13', 6, [0, 1])],
+    sessions: [shift('2026-12-12', 18, 26)], range: WEEK, today: TODAY,
+  });
+  assert.equal(night.hours, 8);
+  assert.equal(night.days, 1);
+  assert.equal(night.perDay, 36);
+  // Sin turnos de caja se usan las horas en que hubo ventas, sin repetirlas entre sucursales.
+  const noTill = hs.buildPace({ days: [dayRow('2026-12-14', 6, [12, 13], 1), dayRow('2026-12-14', 3, [13, 14], 2)], sessions: [], range: WEEK, today: TODAY });
+  assert.equal(noTill.hours, 3);
+  assert.equal(noTill.perHour, 3);
+  // Un turno que empezó antes del periodo sólo aporta las horas que caen dentro.
+  const clipped = hs.buildPace({ days: [], sessions: [shift('2026-12-11', 20, 26)], range: WEEK, today: TODAY });
+  assert.equal(clipped.hours, 2);
+  assert.equal(clipped.perDay, null);
+  const justOpened = hs.buildPace({ days: [dayRow(TODAY, 1)], sessions: [shift(TODAY, 10, 10.1)], range: WEEK, today: TODAY });
+  assert.equal(justOpened.perHour, null); // un ticket en 6 minutos no son 10 por hora
+  const empty = hs.buildPace({ range: WEEK, today: TODAY });
+  assert.deepEqual([empty.perHour, empty.perDay], [null, null]);
+});
+
+test('buildHourly entrega el ritmo general, por sucursal y contra el periodo anterior', () => {
+  const compare = hs.compareRange(WEEK);
+  const out = hs.buildHourly({
+    cells: LUNCH_WEEK, prevCells: LUNCH_WEEK, range: WEEK, compare, scope: { branch: 'all' }, now: { date: TODAY, hour: 10 },
+    branches: [{ id: 1, name: 'Centro' }],
+    operation: { days: [dayRow('2026-12-14', 40)], sessions: [shift('2026-12-14', 10, 20)] },
+    prevOperation: { days: [dayRow('2026-12-07', 20)], sessions: [shift('2026-12-07', 10, 20)] },
+  });
+  assert.equal(out.pace.perHour, 4);
+  assert.equal(out.pace.perHourDelta, 100);
+  assert.equal(out.pace.perDayDelta, 100);
+  assert.equal(out.branchRows[0].ticketsPerHour, 4);
+  assert.equal(out.branchRows[0].ticketsPerDay, 40);
+});
+
 test('sin datos devuelve un resultado vacío usable', () => {
   const out = hs.buildHourly({ cells: [], range: WEEK, compare: hs.compareRange(WEEK), scope: { branch: 'all' }, now: {} });
   assert.equal(out.hasData, false);

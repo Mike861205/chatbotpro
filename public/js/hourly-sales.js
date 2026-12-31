@@ -165,6 +165,36 @@
     return `<span class="vh-delta ${up ? 'up' : 'down'}"><i class="ph-bold ph-arrow-${up ? 'up' : 'down'}-right"></i> ${Math.abs(pct).toFixed(1)}% ${suffix}</span>`;
   }
 
+  const fmtRate = (value) => Number(value || 0).toLocaleString('es-MX', { maximumFractionDigits: 1 });
+
+  // Ritmo de tickets: por hora de operación y por día trabajado, según el periodo elegido.
+  function paceCards(d) {
+    const p = d.pace;
+    if (!p) return '';
+    const cmp = d.compare?.available;
+    const single = d.range.days === 1;
+    const together = d.scope?.branch === 'all' && (d.branchRows || []).length > 1 ? ', todas las sucursales juntas' : '';
+    const tickets = (n) => `${fmtInt(n)} ${plural(n, 'ticket', 'tickets')}`;
+    const daySub = single
+      ? (p.onlyToday ? 'Lo que va del día' : 'Total del día')
+      : `${tickets(p.dayTickets)} en ${fmtInt(p.days)} ${plural(p.days, 'día trabajado', 'días trabajados')}${p.excludesToday ? ', sin contar hoy' : ''}`;
+    const extremes = !single && p.best && p.low && p.best.tickets !== p.low.tickets
+      ? `<span class="sub">Mejor día: ${esc(shortDate(p.best.date))} con ${fmtInt(p.best.tickets)}. Más bajo: ${esc(shortDate(p.low.date))} con ${fmtInt(p.low.tickets)}</span>`
+      : '';
+    return `<div class="card vh-kpi">
+        <div class="vh-kpi-ic ic-teal"><i class="ph-bold ph-receipt"></i></div>
+        <div><small>Tickets promedio por hora</small><strong>${p.perHour !== null ? fmtRate(p.perHour) : '—'}</strong>
+          <span class="sub">${p.perHour !== null ? `${tickets(p.tickets)} en ${fmtRate(p.hours)} h de operación${together}` : (p.hours > 0 || p.onlyToday ? 'Se calcula tras media hora de operación' : 'Sin horas de operación en el periodo')}</span>
+          ${cmp ? deltaChip(p.perHourDelta, 'vs anterior') : ''}</div>
+      </div>
+      <div class="card vh-kpi">
+        <div class="vh-kpi-ic ic-pink"><i class="ph-bold ph-calendar-check"></i></div>
+        <div><small>${single ? 'Tickets del día' : 'Tickets promedio por día'}</small><strong>${p.perDay !== null ? fmtRate(p.perDay) : '—'}</strong>
+          <span class="sub">${p.perDay !== null ? daySub : 'Sin días trabajados en el periodo'}</span>${extremes}
+          ${cmp ? deltaChip(p.perDayDelta, 'vs anterior') : ''}</div>
+      </div>`;
+  }
+
   function renderKpis(d) {
     const k = d.kpis;
     const { peak, weak } = metricExtremes(d);
@@ -182,6 +212,12 @@
           <span class="sub">${fmtInt(k.totalTickets)} ticket${k.totalTickets === 1 ? '' : 's'} · ticket prom. ${fmtMoney(k.avgTicket)}</span>
           ${cmp ? deltaChip(k.meanDelta, 'por hora abierta vs anterior') : ''}</div>
       </div>
+      ${paceCards(d)}
+      <div class="card vh-kpi">
+        <div class="vh-kpi-ic ic-violet"><i class="ph-bold ph-cash-register"></i></div>
+        <div><small>Venta por hora de caja</small><strong>${k.salesPerOpenHour !== null ? fmtMoney(k.salesPerOpenHour) : '—'}</strong>
+          <span class="sub">${k.salesPerOpenHour !== null ? `${Number(k.cashOpenHours).toLocaleString('es-MX', { maximumFractionDigits: 1 })} h de caja abierta en el periodo` : 'Sin turnos de caja en el periodo'}</span></div>
+      </div>
       <div class="card vh-kpi tone-green">
         <div class="vh-kpi-ic ic-green"><i class="ph-bold ph-fire"></i></div>
         <div><small>Hora más fuerte</small><strong>${peak ? esc(axisHour(peak.hour)) : '—'}</strong>
@@ -191,11 +227,6 @@
         <div class="vh-kpi-ic ic-red"><i class="ph-bold ph-snowflake"></i></div>
         <div><small>Hora más débil</small><strong>${weak ? esc(axisHour(weak.hour)) : '—'}</strong>
           <span class="sub">${weak ? `Solo ${Math.round(weak.ratio[STATE.metric] * 100)}% de tu promedio por hora abierta` : 'Aún sin horas que comparar'}</span></div>
-      </div>
-      <div class="card vh-kpi">
-        <div class="vh-kpi-ic ic-violet"><i class="ph-bold ph-cash-register"></i></div>
-        <div><small>Venta por hora de caja</small><strong>${k.salesPerOpenHour !== null ? fmtMoney(k.salesPerOpenHour) : '—'}</strong>
-          <span class="sub">${k.salesPerOpenHour !== null ? `${Number(k.cashOpenHours).toLocaleString('es-MX', { maximumFractionDigits: 1 })} h de caja abierta en el periodo` : 'Sin turnos de caja en el periodo'}</span></div>
       </div>
       <div class="card vh-kpi">
         <div class="vh-kpi-ic ic-amber"><i class="ph-bold ph-clock"></i></div>
@@ -361,6 +392,7 @@
         <td>${row.opensAt ? `${esc(row.opensAt)}${row.closesAt ? ` – ${esc(row.closesAt)}` : ''}` : '—'}<span class="vh-mini">${row.workedDays} ${plural(row.workedDays, 'día', 'días')} con caja</span></td>
         <td class="num"><b>${fmtMoney(row.sales)}</b><span class="vh-mini">${row.share}% del total</span></td>
         <td class="num">${row.salesPerOpenHour !== null ? `<b>${fmtMoney(row.salesPerOpenHour)}</b><span class="vh-mini">${row.openHours} h de caja</span>` : '—'}</td>
+        <td class="num">${row.ticketsPerHour !== null ? `<b>${fmtRate(row.ticketsPerHour)}</b><span class="vh-mini">${fmtRate(row.ticketsPerDay)} por día</span>` : '—'}</td>
         <td>${row.peak ? `<span class="vh-pill green">${esc(axisHour(row.peak.hour))}</span>` : '—'}</td>
         <td>${row.weak ? `<span class="vh-pill red">${esc(axisHour(row.weak.hour))}</span>` : '—'}</td>
         <td>${strip(row)}</td>

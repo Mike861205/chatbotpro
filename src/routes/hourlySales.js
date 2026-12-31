@@ -24,12 +24,8 @@ const RANGE_SQL = `params AS (
          (($3::date + 1))::timestamp AT TIME ZONE $1::text AS hi
 )`;
 
-// Una "celda" es una sucursal, un día local y una hora en que el negocio operó: hubo ventas o una
-// caja abierta. Cada celda cuenta como una unidad abierta; el promedio por hora se saca de ahí.
-async function fetchCells(tdb, { timeZone, start, end, branchId }) {
-  return tdb.all(
-    `WITH ${RANGE_SQL},
-     sale AS (
+// Ventas cobradas del periodo en hora local: la misma regla para las horas y para el ritmo de tickets.
+const SALE_SQL = `sale AS (
        SELECT x.branch_id,
               (x.ev AT TIME ZONE $1::text)::date AS day,
               EXTRACT(HOUR FROM x.ev AT TIME ZONE $1::text)::int AS hour,
@@ -45,7 +41,14 @@ async function fetchCells(tdb, { timeZone, start, end, branchId }) {
        ) x, params p
        WHERE x.ev >= p.lo AND x.ev < p.hi
          AND ($4::int IS NULL OR x.branch_id = $4::int)
-     ),
+     )`;
+
+// Una "celda" es una sucursal, un día local y una hora en que el negocio operó: hubo ventas o una
+// caja abierta. Cada celda cuenta como una unidad abierta; el promedio por hora se saca de ahí.
+async function fetchCells(tdb, { timeZone, start, end, branchId }) {
+  return tdb.all(
+    `WITH ${RANGE_SQL},
+     ${SALE_SQL},
      sale_cell AS (
        SELECT branch_id, day, hour, SUM(total)::float AS sales, COUNT(*)::int AS tickets
        FROM sale GROUP BY 1, 2, 3
@@ -124,6 +127,40 @@ async function fetchSessionRows(tdb, { timeZone, start, end, branchId }) {
   }));
 }
 
+// Para el ritmo de tickets hacen falta los días y los turnos uno por uno: las celdas vienen sumadas
+// por día de la semana y no dicen cuántos días se trabajó ni cuántas horas reales estuvo abierto.
+async function fetchOperation(tdb, { timeZone, start, end, branchId }) {
+  const params = [timeZone, start, end, branchId];
+  const [days, sessions] = await Promise.all([
+    tdb.all(
+      `WITH ${RANGE_SQL},
+     ${SALE_SQL}
+     SELECT branch_id, to_char(day, 'YYYY-MM-DD') AS day, COUNT(*)::int AS tickets,
+            array_agg(DISTINCT hour) AS hours
+     FROM sale GROUP BY branch_id, day`,
+      params
+    ),
+    tdb.all(
+      `WITH ${RANGE_SQL}
+     SELECT COALESCE(s.branch_id, 0) AS branch_id,
+            (EXTRACT(EPOCH FROM s.opened_at AT TIME ZONE $1::text) / 60.0)::float AS start_min,
+            (EXTRACT(EPOCH FROM LEAST(COALESCE(s.closed_at, now()), s.opened_at + interval '${MAX_SESSION_HOURS} hours')
+              AT TIME ZONE $1::text) / 60.0)::float AS end_min
+     FROM {s}.pos_sessions s
+     CROSS JOIN params p
+     WHERE s.opened_at < p.hi
+       AND s.opened_at >= p.lo - interval '${MAX_SESSION_HOURS} hours'
+       AND COALESCE(s.closed_at, now()) >= p.lo
+       AND ($4::int IS NULL OR COALESCE(s.branch_id, 0) = $4::int)`,
+      params
+    ),
+  ]);
+  return {
+    days: days.map((row) => ({ branchId: Number(row.branch_id) || 0, day: row.day, tickets: Number(row.tickets) || 0, hours: (row.hours || []).map(Number) })),
+    sessions: sessions.map((row) => ({ branchId: Number(row.branch_id) || 0, start: Number(row.start_min), end: Number(row.end_min) })),
+  };
+}
+
 const camelCells = (rows) => rows.map((row) => ({
   branchId: Number(row.branch_id) || 0,
   dow: Number(row.dow),
@@ -146,10 +183,12 @@ router.get('/', async (req, res, next) => {
     const compare = String(req.query.compare || '1') === '0' ? null : hs.compareRange(range);
     const branch = parseBranch(req.query.branch);
 
-    const [cells, prevCells, sessionRows, branches] = await Promise.all([
+    const [cells, prevCells, sessionRows, operation, prevOperation, branches] = await Promise.all([
       fetchCells(req.tdb, { timeZone, start: range.start, end: range.end, branchId: branch.id }),
       compare ? fetchCells(req.tdb, { timeZone, start: compare.start, end: compare.end, branchId: branch.id }) : null,
       fetchSessionRows(req.tdb, { timeZone, start: range.start, end: range.end, branchId: branch.id }),
+      fetchOperation(req.tdb, { timeZone, start: range.start, end: range.end, branchId: branch.id }),
+      compare ? fetchOperation(req.tdb, { timeZone, start: compare.start, end: compare.end, branchId: branch.id }) : null,
       req.tdb.all('SELECT id, name, active FROM {s}.branches ORDER BY active DESC, name ASC'),
     ]);
 
@@ -165,6 +204,8 @@ router.get('/', async (req, res, next) => {
         cells: camelCells(cells),
         prevCells: prevCells ? camelCells(prevCells) : null,
         sessionRows,
+        operation,
+        prevOperation,
         branches: branchList,
         range,
         compare,
@@ -183,6 +224,7 @@ router.get('/', async (req, res, next) => {
 // Expuestas para poder probar las consultas contra una base real.
 router.fetchCells = fetchCells;
 router.fetchSessionRows = fetchSessionRows;
+router.fetchOperation = fetchOperation;
 router.camelCells = camelCells;
 router.parseBranch = parseBranch;
 
