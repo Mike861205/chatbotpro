@@ -306,10 +306,22 @@ function fmtConvertedMoney(amount, scope) {
   return fmtMoney(Number(amount || 0) * conversion.rate, conversion.targetCurrency);
 }
 
+// La tasa guardada es «cuántas unidades de la segunda moneda vale 1 de la principal». Para leerla
+// se expresa al derecho: 1 de la moneda que vale más = tantas de la otra (1 USD = 18 MXN).
+function quoteCurrencies(baseCurrency, targetCurrency) {
+  const approx = (code) => (SETTINGS?.regional?.currencies || []).find((item) => item.code === code)?.perUsd;
+  const inverted = approx(targetCurrency) < approx(baseCurrency);
+  return inverted
+    ? { inverted, unit: targetCurrency, priced: baseCurrency }
+    : { inverted, unit: baseCurrency, priced: targetCurrency };
+}
+
 function currencyConversionRateLabel(scope) {
   const conversion = currencyConversionFor(scope);
   if (!conversion) return '';
-  return `1 ${conversion.baseCurrency} = ${formatCurrencyValue(conversion.rate, conversion.targetCurrency, { minimumFractionDigits: 2, maximumFractionDigits: 6 })}`;
+  const { inverted, unit, priced } = quoteCurrencies(conversion.baseCurrency, conversion.targetCurrency);
+  const value = inverted ? 1 / conversion.rate : conversion.rate;
+  return `1 ${unit} = ${formatCurrencyValue(value, priced, { minimumFractionDigits: 2, maximumFractionDigits: value < 1 ? 6 : 4 })}`;
 }
 
 function convertedMoneyHtml(amount, scope, label = 'Equivalente') {
@@ -17725,6 +17737,29 @@ function fillProductTaxForm() {
   renderProductTaxConfig();
 }
 
+// Tasa que se está editando, siempre como unidades de la segunda moneda por 1 de la principal.
+let CONVERSION_DRAFT = null;
+
+function savedConversionDraft() {
+  const rate = Number(SETTINGS?.currency_conversion_rate || 0);
+  // Los negocios nacen con tasa 1 sin haberla capturado: se pide en vez de ofrecer «1 USD = 1 MXN».
+  const untouched = SETTINGS?.currency_conversion_enabled !== '1' && rate === 1;
+  return {
+    base: SETTINGS?.currency || 'MXN',
+    target: SETTINGS?.currency_conversion_target || '',
+    rate: rate > 0 && !untouched ? rate : 0,
+    updatedAt: SETTINGS?.currency_conversion_updated_at || '',
+    stale: SETTINGS?.currency_conversion_stale === '1',
+    warning: SETTINGS?.currency_conversion_warning || '',
+  };
+}
+
+function writeConversionRateInput() {
+  const { base, target, rate } = CONVERSION_DRAFT;
+  const value = quoteCurrencies(base, target).inverted && rate > 0 ? 1 / rate : rate;
+  $('#cfgCurrencyConversionRate').value = value > 0 ? String(Number(value.toFixed(value < 1 ? 6 : 4))) : '';
+}
+
 function renderCurrencyConversionConfig() {
   const enabled = $('#cfgCurrencyConversionEnabled')?.checked;
   const fields = $('#cfgCurrencyConversionFields');
@@ -17741,19 +17776,32 @@ function renderCurrencyConversionConfig() {
   rateInput.readOnly = automatic;
   $('#refreshCurrencyConversionBtn').hidden = !automatic;
   $('#cfgCurrencyConversionAttribution').hidden = !automatic;
-  $('#cfgCurrencyConversionRateLabel').textContent = `1 ${base} equivale a ${targetSelect.value || '—'}`;
-  const rate = Number(rateInput.value || 0);
+  const target = targetSelect.value;
+  // Una tasa sólo vale para su par de monedas: al cambiarlo vuelve la guardada o queda en blanco.
+  if (CONVERSION_DRAFT?.base !== base || CONVERSION_DRAFT?.target !== target) {
+    const saved = savedConversionDraft();
+    CONVERSION_DRAFT = saved.base === base && saved.target === target ? saved : { base, target, rate: 0 };
+    writeConversionRateInput();
+  }
+  const { inverted, unit, priced } = quoteCurrencies(base, target);
+  const nameOf = (code) => (SETTINGS?.regional?.currencies || []).find((item) => item.code === code)?.name || '';
+  $('#cfgCurrencyConversionRateLabel').textContent = `¿Cuánto vale 1 ${unit} en ${priced}?`;
+  $('#cfgCurrencyConversionUnit').innerHTML = `<b>1 ${esc(unit)}</b><small>${esc(nameOf(unit))}</small>`;
+  $('#cfgCurrencyConversionPriced').innerHTML = `<b>${esc(priced)}</b><small>${esc(nameOf(priced))}</small>`;
+  $('#cfgCurrencyConversionQuote').classList.toggle('is-readonly', automatic);
+  const { rate } = CONVERSION_DRAFT;
+  const exampleTotal = inverted ? 10 / rate : 10;
   $('#cfgCurrencyConversionPreview').innerHTML = rate > 0
-    ? `<b>Ejemplo:</b> ${esc(fmtMoney(10, base))} → ${esc(fmtMoney(10 * rate, targetSelect.value))}`
-    : 'Configura una tasa para ver el ejemplo de conversión.';
+    ? `<b>Ejemplo:</b> una cuenta de <b>${esc(fmtMoney(exampleTotal, base))}</b> se muestra como <b>${esc(fmtMoney(exampleTotal * rate, target))}</b>`
+    : (automatic ? 'El ejemplo aparece en cuanto se consulte la tasa.' : `Escribe cuánto vale 1 ${esc(unit)} para ver un ejemplo.`);
   const status = $('#cfgCurrencyConversionStatus');
   if (automatic) {
-    const updated = SETTINGS?.currency_conversion_updated_at;
+    const updated = CONVERSION_DRAFT.updatedAt;
     status.textContent = updated
-      ? `Tasa automática actualizada: ${fmtBusinessDateTime(updated)}${SETTINGS?.currency_conversion_stale === '1' ? ' · usando la última tasa disponible' : ''}`
-      : (SETTINGS?.currency_conversion_warning || 'La tasa se consultará al guardar o actualizar.');
+      ? `Tasa automática actualizada: ${fmtBusinessDateTime(updated)}${CONVERSION_DRAFT.stale ? ' · usando la última tasa disponible' : ''}`
+      : (CONVERSION_DRAFT.warning || 'La tasa se consultará al guardar o actualizar.');
   } else {
-    status.textContent = 'Escribe cuántas unidades de la segunda moneda equivalen a 1 unidad de la moneda principal.';
+    status.textContent = `Escríbelo como en la casa de cambio: cuántos ${priced} vale 1 ${unit}.`;
   }
 }
 
@@ -18033,7 +18081,7 @@ async function fillConfigForm() {
   $('#cfgCurrencyConversionEnabled').checked = SETTINGS.currency_conversion_enabled === '1';
   $('#cfgCurrencyConversionChatbot').checked = (SETTINGS.currency_conversion_chatbot_enabled || '1') === '1';
   $('#cfgCurrencyConversionPos').checked = (SETTINGS.currency_conversion_pos_enabled || '1') === '1';
-  $('#cfgCurrencyConversionRate').value = SETTINGS.currency_conversion_rate || '';
+  CONVERSION_DRAFT = null;
   const conversionMode = SETTINGS.currency_conversion_mode === 'automatic' ? 'automatic' : 'manual';
   document.querySelectorAll('[data-conversion-mode]').forEach((button) => button.classList.toggle('on', button.dataset.conversionMode === conversionMode));
   renderCurrencyConversionConfig();
@@ -18788,7 +18836,12 @@ function handleCurrencyConversionSelectionChange() {
 $('#cfgCurrencyConversionEnabled')?.addEventListener('change', handleCurrencyConversionSelectionChange);
 $('#cfgCurrency')?.addEventListener('change', handleCurrencyConversionSelectionChange);
 $('#cfgCurrencyConversionTarget')?.addEventListener('change', handleCurrencyConversionSelectionChange);
-$('#cfgCurrencyConversionRate')?.addEventListener('input', renderCurrencyConversionConfig);
+$('#cfgCurrencyConversionRate')?.addEventListener('input', (event) => {
+  const value = Number(event.target.value || 0);
+  const { inverted } = quoteCurrencies(CONVERSION_DRAFT.base, CONVERSION_DRAFT.target);
+  CONVERSION_DRAFT.rate = value > 0 ? (inverted ? 1 / value : value) : 0;
+  renderCurrencyConversionConfig();
+});
 document.querySelectorAll('[data-conversion-mode]').forEach((button) => button.addEventListener('click', () => {
   document.querySelectorAll('[data-conversion-mode]').forEach((item) => item.classList.toggle('on', item === button));
   renderCurrencyConversionConfig();
@@ -18810,14 +18863,16 @@ async function refreshCurrencyConversionRate() {
         targetCurrency: $('#cfgCurrencyConversionTarget').value,
       }),
     });
-    SETTINGS.currency_conversion_rate = String(result.conversion.rate);
-    SETTINGS.currency_conversion_updated_at = result.conversion.updatedAt;
-    SETTINGS.currency_conversion_mode = 'automatic';
-    SETTINGS.currency_conversion_stale = '0';
-    $('#cfgCurrencyConversionRate').value = String(result.conversion.rate);
+    const { baseCurrency: base, targetCurrency: target, rate, updatedAt } = result.conversion;
+    // Si mientras respondía cambiaron las monedas o volvieron a Manual, esa tasa ya no aplica.
+    if (selectedCurrencyConversionMode() !== 'automatic' || CONVERSION_DRAFT.base !== base || CONVERSION_DRAFT.target !== target) return;
+    CONVERSION_DRAFT = { base, target, rate, updatedAt };
+    writeConversionRateInput();
     renderCurrencyConversionConfig();
+    refreshConfigState();
     toast('Tipo de cambio actualizado');
   } catch (error) {
+    renderCurrencyConversionConfig();
     toast(error.message, true);
   } finally {
     $('#refreshCurrencyConversionBtn').disabled = false;
@@ -18903,12 +18958,12 @@ $('#contactForm').addEventListener('submit', async (e) => {
     return configError('pagos', 'Completa el título y la información de cada dato bancario');
   }
   const conversionEnabled = $('#cfgCurrencyConversionEnabled').checked;
-  const conversionRate = Number($('#cfgCurrencyConversionRate').value || 0);
+  const conversionRate = Number(CONVERSION_DRAFT?.rate || 0);
   if (conversionEnabled && !$('#cfgCurrencyConversionChatbot').checked && !$('#cfgCurrencyConversionPos').checked) {
     return configError('pagos', 'Elige dónde mostrar la conversión: asistente en línea, punto de venta o ambos');
   }
   if (conversionEnabled && selectedCurrencyConversionMode() === 'manual' && conversionRate <= 0) {
-    return configError('pagos', 'Escribe un tipo de cambio mayor que cero');
+    return configError('pagos', `Escribe cuánto vale 1 ${quoteCurrencies(CONVERSION_DRAFT.base, CONVERSION_DRAFT.target).unit} en el tipo de cambio`);
   }
   const businessHours = readBusinessHoursConfig();
   if ($('#cfgBusinessHoursEnabled').checked && !businessHours.some((entry) => entry.enabled)) {

@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/fill/style.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/duotone/style.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="/static/css/styles.css?v=20261223-webstore1-posalert1-handover1-gastosbusca1-totalenvio1-webpago1-clientes1-programado1-cfdisuc1-sbrcosto1-comisiones2-horas1-corrigecompra1-efectivo1-postarjetas1-mensajes1" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261223-webstore1-posalert1-handover1-gastosbusca1-totalenvio1-webpago1-clientes1-programado1-cfdisuc1-sbrcosto1-comisiones2-horas1-corrigecompra1-efectivo1-postarjetas1-mensajes1-cambio1" />
   <link rel="stylesheet" href="/static/css/sar.css?v=20260929-tabs-1" />
   <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261229-movements" />
   <link rel="stylesheet" href="/static/css/product-import.css?v=20261229-1" />
@@ -3163,8 +3163,13 @@
                       </div>
                     </div>
                     <div class="field">
-                      <label id="cfgCurrencyConversionRateLabel">1 moneda principal equivale a</label>
-                      <input type="number" id="cfgCurrencyConversionRate" min="0.000001" step="0.000001" inputmode="decimal" placeholder="750" />
+                      <label id="cfgCurrencyConversionRateLabel" for="cfgCurrencyConversionRate">¿Cuánto vale 1 USD en MXN?</label>
+                      <div class="currency-quote" id="cfgCurrencyConversionQuote">
+                        <span class="currency-quote-side" id="cfgCurrencyConversionUnit"></span>
+                        <span class="currency-quote-equals" aria-hidden="true">=</span>
+                        <input type="number" id="cfgCurrencyConversionRate" min="0" step="any" inputmode="decimal" placeholder="0.00" />
+                        <span class="currency-quote-side" id="cfgCurrencyConversionPriced"></span>
+                      </div>
                       <div class="hint" id="cfgCurrencyConversionStatus"></div>
                     </div>
                     <div class="pay-method-group">
@@ -6649,7 +6654,7 @@
   <script src="/static/js/whatsapp.js?v=20261009-whatsapp-inbox-app-cfdisuc1-sbrcosto1-vendedor3"></script>
   <script src="/static/js/whatsapp-bot.js?v=20261101-activity-inbox-1"></script>
   <script src="/static/js/pos-icons.js?v=20261230-postarjetas1"></script>
-  <script src="/static/js/app.js?v=20261223-webstore1-dist1-posalert1-websrc1-handover1-gastosbusca1-gastosui1-gastoscandado1-ticketpago1-totalenvio1-webpago1-clientes1-vendedor2-programado1-beneficios1-comisiones2-horas1-webfiltro1-importa1-insumos1-corrigecompra1-efectivo1-postarjetas1-mensajes1"></script>
+  <script src="/static/js/app.js?v=20261223-webstore1-dist1-posalert1-websrc1-handover1-gastosbusca1-gastosui1-gastoscandado1-ticketpago1-totalenvio1-webpago1-clientes1-vendedor2-programado1-beneficios1-comisiones2-horas1-webfiltro1-importa1-insumos1-corrigecompra1-efectivo1-postarjetas1-mensajes1-cambio1"></script>
   <script src="/static/js/web-store-orders.js?v=20261223-1"></script>
   <script src="/static/js/web-store-poster.js?v=20261226-1"></script>
   <script src="/static/js/web-store.js?v=20261227-saludo"></script>

@@ -12469,6 +12469,13 @@ body.onboarding-open { overflow: hidden; }
 .currency-conversion-panel #cfgCurrencyConversionFields{padding-top:14px;border-top:1px solid var(--line);margin-top:12px}
 .currency-conversion-preview{padding:11px 13px;border-radius:12px;background:var(--bg);border:1px dashed var(--line);font-size:13px;margin:10px 0;color:var(--ink-2)}
 .currency-conversion-preview b{color:var(--ink)}
+.currency-quote{display:flex;align-items:center;flex-wrap:wrap;gap:10px 12px}
+.currency-quote-side{display:flex;flex-direction:column;line-height:1.25}
+.currency-quote-side b{font-size:17px;color:var(--ink)}
+.currency-quote-side small{font-size:12px;color:var(--ink-2)}
+.currency-quote-equals{font-size:20px;font-weight:700;color:var(--ink-2)}
+.field .currency-quote input{width:150px;flex:0 1 150px;font-size:18px;font-weight:700;text-align:right;font-variant-numeric:tabular-nums}
+.field .currency-quote.is-readonly input{background:var(--bg);border-style:dashed;cursor:default}
 .currency-converted-total{display:block;margin-top:3px;color:var(--ink-3);font-weight:600;font-size:11px;line-height:1.25}
 
 /* SuperAdmin · higiene de almacenamiento */

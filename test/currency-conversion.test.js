@@ -9,7 +9,10 @@ const {
   convertedMoney,
   formatCurrencyAmount,
   conversionRateLabel,
+  quoteCurrencies,
 } = require('../src/utils/currencyConversion');
+
+const { CURRENCIES } = require('../src/utils/regional');
 
 const root = path.resolve(__dirname, '..');
 const read = (...parts) => fs.readFileSync(path.join(root, ...parts), 'utf8');
@@ -78,4 +81,32 @@ test('chatbot y POS muestran el equivalente sólo como información', () => {
   assert.match(app, /Equivalente informativo/);
   assert.match(app, /currencyConversionRateLabel\('pos'\)/);
   assert.match(app, /<b>\$\{esc\(fmtConvertedMoney\(total, 'pos'\)\)\}<\/b><br><small>Tasa de cambio:/);
+});
+
+test('el tipo de cambio se lee desde la moneda que vale más: 1 USD = 18 MXN', () => {
+  assert.deepEqual(quoteCurrencies('MXN', 'USD'), { inverted: true, unit: 'USD', priced: 'MXN' });
+  assert.deepEqual(quoteCurrencies('USD', 'MXN'), { inverted: false, unit: 'USD', priced: 'MXN' });
+  // A la par se queda la moneda principal como unidad.
+  assert.equal(quoteCurrencies('PAB', 'USD').unit, 'PAB');
+  const conversion = normalizeConversionSettings({
+    currency: 'MXN', currency_conversion_enabled: '1', currency_conversion_target: 'USD',
+    currency_conversion_mode: 'manual', currency_conversion_rate: String(1 / 18),
+    currency_conversion_pos_enabled: '1',
+  }, 'pos');
+  assert.equal(convertedAmount(180, conversion), 10);
+  assert.equal(conversionRateLabel(conversion), '1 USD = $18.00');
+});
+
+test('todas las monedas tienen valor aproximado para saber cuál va primero', () => {
+  for (const item of CURRENCIES) assert.ok(item.perUsd > 0, `falta perUsd en ${item.code}`);
+});
+
+test('la tasa automática se consulta desde la moneda que vale más para no perder cifras', async () => {
+  let asked = '';
+  const result = await fetchAutomaticRate('COP', 'USD', async (url) => {
+    asked = url;
+    return { ok: true, async json() { return { result: 'success', rates: { COP: 4000 } }; } };
+  });
+  assert.match(asked, /\/latest\/USD$/);
+  assert.equal(result.rate, 1 / 4000);
 });

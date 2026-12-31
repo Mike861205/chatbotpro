@@ -1,15 +1,25 @@
 const { setSetting } = require('../db');
 const { getSettings } = require('./settings');
-const { isSupportedCurrency } = require('./regional');
+const { CURRENCIES, isSupportedCurrency } = require('./regional');
 
 const AUTO_REFRESH_MS = 12 * 60 * 60 * 1000;
 const PROVIDER_NAME = 'ExchangeRate-API';
 const PROVIDER_URL = 'https://www.exchangerate-api.com';
 const rateRequests = new Map();
+const APPROX_PER_USD = new Map(CURRENCIES.map((item) => [item.code, item.perUsd]));
 
 function positiveRate(value) {
   const rate = Number(value);
   return Number.isFinite(rate) && rate > 0 ? rate : 0;
+}
+
+// La tasa guardada siempre es «cuántas unidades de la segunda moneda vale 1 de la principal».
+// Para leerla se expresa al derecho: 1 de la moneda que vale más = tantas de la otra.
+function quoteCurrencies(baseCurrency, targetCurrency) {
+  const inverted = APPROX_PER_USD.get(targetCurrency) < APPROX_PER_USD.get(baseCurrency);
+  return inverted
+    ? { inverted, unit: targetCurrency, priced: baseCurrency }
+    : { inverted, unit: baseCurrency, priced: targetCurrency };
 }
 
 function normalizeConversionSettings(raw = {}, scope = '') {
@@ -39,21 +49,23 @@ function normalizeConversionSettings(raw = {}, scope = '') {
 
 async function fetchAutomaticRate(baseCurrency, targetCurrency, fetchImpl = globalThis.fetch) {
   if (typeof fetchImpl !== 'function') throw new Error('El servidor no puede consultar tasas automáticas');
+  // Se consulta desde la moneda que vale más: 1 COP en USD llega con muy pocas cifras.
+  const { inverted, unit, priced } = quoteCurrencies(baseCurrency, targetCurrency);
   const key = `${baseCurrency}:${targetCurrency}`;
   if (rateRequests.has(key)) return rateRequests.get(key);
   const request = (async () => {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 7000);
     try {
-      const response = await fetchImpl(`https://open.er-api.com/v6/latest/${encodeURIComponent(baseCurrency)}`, {
+      const response = await fetchImpl(`https://open.er-api.com/v6/latest/${encodeURIComponent(unit)}`, {
         headers: { Accept: 'application/json' },
         signal: controller.signal,
       });
       if (!response.ok) throw new Error(`Proveedor respondió HTTP ${response.status}`);
       const data = await response.json();
-      const rate = positiveRate(data?.rates?.[targetCurrency]);
-      if (data?.result !== 'success' || !rate) throw new Error('El proveedor no devolvió una tasa válida');
-      return { rate, updatedAt: new Date().toISOString() };
+      const quoted = positiveRate(data?.rates?.[priced]);
+      if (data?.result !== 'success' || !quoted) throw new Error('El proveedor no devolvió una tasa válida');
+      return { rate: inverted ? 1 / quoted : quoted, updatedAt: new Date().toISOString() };
     } finally {
       clearTimeout(timeout);
     }
@@ -121,8 +133,9 @@ function formatCurrencyAmount(amount, currency, locale = 'es-MX', options = {}) 
 
 function conversionRateLabel(conversion, locale = 'es-MX') {
   if (!conversion?.enabled || !positiveRate(conversion.rate)) return '';
-  const target = formatCurrencyAmount(conversion.rate, conversion.targetCurrency, locale, { minimumFractionDigits: 2, maximumFractionDigits: 6 });
-  return `1 ${conversion.baseCurrency} = ${target}`;
+  const { inverted, unit, priced } = quoteCurrencies(conversion.baseCurrency, conversion.targetCurrency);
+  const value = inverted ? 1 / conversion.rate : Number(conversion.rate);
+  return `1 ${unit} = ${formatCurrencyAmount(value, priced, locale, { minimumFractionDigits: 2, maximumFractionDigits: value < 1 ? 6 : 4 })}`;
 }
 
 function convertedMoney(amount, conversion, locale = 'es-MX') {
@@ -136,6 +149,7 @@ module.exports = {
   PROVIDER_NAME,
   PROVIDER_URL,
   positiveRate,
+  quoteCurrencies,
   normalizeConversionSettings,
   fetchAutomaticRate,
   resolveCurrencyConversion,
