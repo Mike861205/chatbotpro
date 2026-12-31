@@ -703,6 +703,7 @@ function startOrdersRealtimeMonitor() {
       toast(`Nuevo autoservicio ${order?.folio || ''} · pendiente de cobro`);
       if (CURRENT_VIEW === 'pos') loadPos().catch(() => {});
     });
+    ORDER_ALERT_SOCKET.on('pos_messages_update', () => window.CbpPosMessages?.reload());
     ORDER_ALERT_SOCKET.on('field_sales_update', (update) => window.onFieldSalesUpdate?.(update));
     ORDER_ALERT_SOCKET.on('self_service_status', () => {
       if (!document.hidden && CURRENT_VIEW === 'pos') loadPos().catch(() => {});
@@ -710,6 +711,7 @@ function startOrdersRealtimeMonitor() {
     ORDER_ALERT_SOCKET.on('connect', () => {
       if (!document.hidden) refreshPendingOrdersMonitor({ allowSound: false });
       if (CURRENT_VIEW === 'pos') checkPosChatbotAlerts().catch(() => {});
+      window.CbpPosMessages?.reload();
     });
   }
 
@@ -1359,6 +1361,7 @@ const VIEW_META = {
   beneficios: ['Beneficios', 'Tarjeta de fidelidad y cashback para tus clientes en línea', 'ph-gift'],
   pos: ['Punto de venta', 'Caja, cobro y cierre del día', 'ph-cash-register'],
   gastos: ['Gastos', 'Registro y consulta de gastos por sucursal', 'ph-receipt'],
+  'mensajes-caja': ['Mensajes en caja', 'Recordatorios de tareas que aparecen en la pantalla de tus cajeros', 'ph-megaphone'],
   kds: ['Pantallas KDS', 'Comandas automáticas por área de preparación', 'ph-monitor-play'],
   ventas: ['Ventas', 'Reportes diarios y mensuales por sucursal', 'ph-chart-line-up'],
   'ventas-productos': ['Ventas por producto', 'Productos vendidos por día, semana, mes o rango', 'ph-chart-bar'],
@@ -1397,6 +1400,7 @@ const VIEW_LOADERS = {
   beneficios: () => window.loadBenefits?.(),
   pos: loadPos,
   gastos: loadExpensesView,
+  'mensajes-caja': () => window.loadPosMessages?.(),
   kds: loadKds,
   ventas: loadSalesView,
   'ventas-productos': () => window.loadSalesByProduct?.(),
@@ -19897,6 +19901,7 @@ async function boot(navigateToHash = true) {
   loadOrderSoundPreference();
   syncOrdersSoundToggleUI();
   if (ME.role !== 'staff' || ME.permissions?.some((key) => ['pedidos', 'pos', 'cortes', 'cancelaciones', 'vendedores-externos'].includes(key))) startOrdersRealtimeMonitor();
+  if (cashier) window.CbpPosMessages?.start();
 
   if (navigateToHash) {
     const fallbackView = cashier ? 'pos' : 'dashboard';

@@ -4,7 +4,7 @@ const ALL_MODULES = Object.freeze([
   ['dashboard', 'Dashboard'], ['pedidos', 'Pedidos'], ['clientes', 'Clientes'], ['beneficios', 'Beneficios'],
   ['pos', 'Punto de venta'], ['gastos', 'Gastos'], ['ventas', 'Ventas'], ['ventas-productos', 'Ventas por producto'], ['ventas-hora', 'Ventas por hora'], ['canales-venta', 'Canales de venta'], ['plataformas', 'Plataformas'], ['vendedores-externos', 'Vendedor externo'], ['facturacion', 'Facturacion MX'],
   ['cfdi', 'CFDI emitidos'], ['cancelaciones', 'Cancelaciones'], ['cortes', 'Cortes'], ['semaforo', 'Semáforo de cajas'],
-  ['kds', 'Pantallas KDS'], ['productos', 'Productos'], ['insumos', 'Insumos'], ['promociones', 'Promociones'], ['costos', 'Costo de ventas'],
+  ['kds', 'Pantallas KDS'], ['mensajes-caja', 'Mensajes en caja'], ['productos', 'Productos'], ['insumos', 'Insumos'], ['promociones', 'Promociones'], ['costos', 'Costo de ventas'],
   ['inventarios', 'Inventarios'], ['stock-sucursales', 'Stock por sucursal'],
   ['compras', 'Compras'], ['empleados', 'Productividad'], ['checador', 'Reloj checador'],
   ['chatbot', 'Mi chatbot'], ['tienda-web', 'Tienda web'], ['whatsapp', 'WhatsApp'], ['whatsapp-bot', 'WhatsApp Bot'],

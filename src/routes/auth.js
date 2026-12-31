@@ -44,6 +44,7 @@ const TRACKABLE_MODULES = new Set([
   'sar',
   'cfdi',
   'kds',
+  'mensajes-caja',
   'ventas',
   'ventas-hora',
   'canales-venta',

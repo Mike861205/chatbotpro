@@ -224,6 +224,11 @@ function emitFieldSales(slug, update) {
   if (_io) _io.to(`tenant:${slug}`).emit('field_sales_update', update);
 }
 
+/** Cambiaron los mensajes en caja: cada caja abierta vuelve a leer los suyos. No lleva contenido. */
+function emitPosMessages(slug) {
+  if (_io) _io.to(`tenant:${slug}`).emit('pos_messages_update');
+}
+
 function emitKdsUpdate(slug, update) {
   if (_io) _io.to(`tenant:${slug}`).emit('kds_update', update);
 }
@@ -234,5 +239,5 @@ function emitWhatsAppUpdate(slug, update) {
 
 module.exports = {
   emitter, setIo, emitNewOrder, emitOwnerActivity, emitSessionUpdate, emitSelfServiceOrder, emitSelfServiceStatus,
-  emitKdsUpdate, emitWhatsAppUpdate, emitFieldSales, sendTenantPush, ensurePushPreferenceColumns, ownerRoom, PUSH_EVENT_KINDS,
+  emitKdsUpdate, emitWhatsAppUpdate, emitFieldSales, emitPosMessages, sendTenantPush, ensurePushPreferenceColumns, ownerRoom, PUSH_EVENT_KINDS,
 };
