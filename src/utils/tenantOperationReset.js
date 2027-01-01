@@ -1,4 +1,5 @@
 const { salesRankingRead } = require('./salesRanking');
+const { ensureStockCountSchema } = require('./stockCounts');
 
 const RESET_SCOPE = 'sales_purchases_inventory';
 
@@ -171,6 +172,8 @@ async function resetTenantOperations(tenantDb, tenant, actor) {
     await tx.run('DELETE FROM {s}.inventory_transfers');
     await tx.run('DELETE FROM {s}.inventory_movements');
     await tx.run('DELETE FROM {s}.inventory_counts');
+    await ensureStockCountSchema(tx);
+    await tx.run('DELETE FROM {s}.stock_count_reports');
     await tx.run('DELETE FROM {s}.inventory_closure_logs');
     await tx.run('UPDATE {s}.inventory_items SET initial_stock=0,baseline_started_at=now(),updated_at=now()');
     await tx.run('UPDATE {s}.branch_inventory SET quantity=0,initial_quantity=0,baseline_started_at=now(),updated_at=now()');

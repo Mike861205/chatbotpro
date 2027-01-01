@@ -11,7 +11,7 @@ const emitter = new EventEmitter();
 let _io = null;
 
 // Avisos que cada dispositivo puede silenciar desde Pedidos en vivo.
-const PUSH_EVENT_KINDS = Object.freeze(['new_order', 'pos_sale', 'pos_payment_change', 'pos_cancel', 'pos_reprint']);
+const PUSH_EVENT_KINDS = Object.freeze(['new_order', 'pos_sale', 'pos_payment_change', 'pos_cancel', 'pos_reprint', 'stock_count']);
 // Sala de socket sólo para sesiones del dueño: ahí viaja la actividad de caja de todas las sucursales.
 const ownerRoom = (slug) => `owner:${slug}`;
 

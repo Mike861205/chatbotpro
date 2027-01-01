@@ -3,7 +3,7 @@ const bcrypt = require('bcryptjs');
 const { q } = require('../db');
 const { requireAuth, requireOwner } = require('../middleware/auth');
 const {
-  MODULES, CASHIER_BASE_MODULES, CASHIER_GRANTABLE_MODULES, normalizeCashierModuleMap, cashierModulesForBranch,
+  MODULES, CASHIER_BASE_MODULES, CASHIER_GRANTABLE_MODULES, normalizeCashierModuleMap, cashierModulesForBranch, cashierSelectionToStored,
 } = require('../utils/modules');
 
 const router = express.Router();
@@ -114,10 +114,12 @@ router.put('/modules', async (req, res, next) => {
     // Las sucursales que no vienen conservan lo que tenían (o lo predeterminado si nunca se configuraron).
     const modules = {
       ...normalizeCashierModuleMap(req.tenant.cashier_modules_json),
-      ...normalizeCashierModuleMap(incoming),
+      ...Object.fromEntries(Object.entries(incoming)
+        .filter(([, list]) => Array.isArray(list))
+        .map(([id, list]) => [String(Number(id)), cashierSelectionToStored(list)])),
     };
     await q('UPDATE tenants SET cashier_modules_json = $1 WHERE id = $2', [JSON.stringify(modules), req.tenant.id]);
-    res.json({ ok: true, modules });
+    res.json({ ok: true, modules: Object.fromEntries(Object.keys(modules).map((id) => [id, cashierModulesForBranch(modules, id)])) });
   } catch (e) {
     next(e);
   }

@@ -11,7 +11,8 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/fill/style.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/duotone/style.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="/static/css/styles.css?v=20261223-webstore1-posalert1-handover1-gastosbusca1-totalenvio1-webpago1-clientes1-programado1-cfdisuc1-sbrcosto1-comisiones2-horas1-corrigecompra1-efectivo1-postarjetas1-mensajes1-cambio1" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261223-webstore1-posalert1-handover1-gastosbusca1-totalenvio1-webpago1-clientes1-programado1-cfdisuc1-sbrcosto1-comisiones2-horas1-corrigecompra1-efectivo1-postarjetas1-mensajes1-cambio1-conteo1" />
+  <link rel="stylesheet" href="/static/css/stock-count.css?v=20270101-1" />
   <link rel="stylesheet" href="/static/css/sar.css?v=20260929-tabs-1" />
   <link rel="stylesheet" href="/static/css/checador-admin.css?v=20261229-movements" />
   <link rel="stylesheet" href="/static/css/product-import.css?v=20261229-1" />
@@ -67,6 +68,7 @@
         <a href="#pos" data-view="pos" data-color="emerald"><span class="nav-ic"><i class="ph-duotone ph-cash-register"></i></span><span>Punto de venta</span></a>
         <a href="#vendedores-externos" data-view="vendedores-externos" data-business-feature="field-sales" data-color="emerald" hidden><span class="nav-ic"><i class="ph-duotone ph-van"></i></span><span>Vendedor externo</span></a>
         <a href="#gastos" data-view="gastos" data-color="amber"><span class="nav-ic"><i class="ph-duotone ph-receipt"></i></span><span>Gastos</span></a>
+        <a href="#conteo-fisico" data-view="conteo-fisico" data-cashier-only data-color="teal" hidden><span class="nav-ic"><i class="ph-duotone ph-clipboard-text"></i></span><span>Conteo físico</span></a>
         <a href="#ventas" data-view="ventas" data-color="blue"><span class="nav-ic"><i class="ph-duotone ph-chart-line-up"></i></span><span>Ventas</span></a>
         <a href="#ventas-productos" data-view="ventas-productos" data-color="violet"><span class="nav-ic"><i class="ph-duotone ph-chart-bar"></i></span><span>Ventas por producto</span></a>
         <a href="#ventas-hora" data-view="ventas-hora" data-color="amber"><span class="nav-ic"><i class="ph-duotone ph-clock-countdown"></i></span><span>Ventas por hora</span></a>
@@ -87,7 +89,7 @@
         <a href="#insumos" data-view="insumos" data-color="amber"><span class="nav-ic"><i class="ph-duotone ph-cube"></i></span><span>Insumos</span></a>
         <a href="#promociones" data-view="promociones" data-color="emerald"><span class="nav-ic"><i class="ph-duotone ph-tag"></i></span><span>Promociones</span></a>
         <a href="#costos" data-view="costos" data-color="amber"><span class="nav-ic"><i class="ph-duotone ph-chart-pie-slice"></i></span><span>Costo de ventas</span></a>
-        <a href="#inventarios" data-view="inventarios" data-color="teal"><span class="nav-ic"><i class="ph-duotone ph-package"></i></span><span>Inventarios</span></a>
+        <a href="#inventarios" data-view="inventarios" data-color="teal"><span class="nav-ic"><i class="ph-duotone ph-package"></i></span><span>Inventarios</span> <span id="stockCountNavBadge" class="count" style="display:none"></span></a>
         <a href="#stock-sucursales" data-view="stock-sucursales" data-color="cyan"><span class="nav-ic"><i class="ph-duotone ph-warehouse"></i></span><span>Stock por sucursal</span></a>
         <div class="nav-label nav-label-compras"><i class="ph-fill ph-shopping-bag-open"></i> Compras</div>
         <a href="#compras" data-view="compras" data-color="blue"><span class="nav-ic"><i class="ph-duotone ph-shopping-bag-open"></i></span><span>Compras</span></a>
@@ -1692,6 +1694,7 @@
             <button class="btn btn-ghost inv-btn-entrada" id="invEntradaBtn"><i class="ph-bold ph-arrow-fat-line-down"></i> Entrada</button>
             <button class="btn btn-ghost inv-btn-merma" id="invMermaBtn"><i class="ph-bold ph-warning-diamond"></i> Merma</button>
             <button class="btn btn-ghost" id="invCountBtn"><i class="ph-bold ph-clipboard-text"></i> Conteo físico</button>
+            <button class="btn btn-ghost" id="invCashierCountsBtn" type="button"><i class="ph-bold ph-users-three"></i> Conteos de caja <span class="sc-badge" id="stockCountBtnBadge" hidden></span></button>
             <button class="btn btn-ghost" id="invUpdateInitialBtn"><i class="ph-bold ph-arrows-counter-clockwise"></i> Actualizar inventario inicial</button>
             <button class="btn btn-ghost" id="invPdfBtn" type="button" title="Descargar PDF con los filtros seleccionados"><i class="ph-bold ph-file-pdf"></i> PDF</button>
             <button class="btn btn-primary" id="invExportBtn"><i class="ph-bold ph-export"></i> Exportar</button>
@@ -1726,6 +1729,9 @@
           </table>
         </div>
       </section>
+
+      <!-- ──────── Conteo físico en la caja ──────── -->
+      <section class="section" id="view-conteo-fisico"><div id="stockCountRoot"></div></section>
 
       <!-- ──────── Stock por sucursal ──────── -->
       <section class="section" id="view-stock-sucursales">
@@ -4430,6 +4436,17 @@
     </div>
   </div>
 
+  <!-- Modal: conteos que hicieron las cajas -->
+  <div class="modal-bg" id="stockCountReportsModal">
+    <div class="modal sc-reports-modal">
+      <h3><i class="ph-bold ph-users-three"></i> Conteos de caja</h3>
+      <div id="stockCountReportsBody"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="stockCountReportsClose">Cerrar</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal: Historial de movimientos -->
   <div class="modal-bg" id="invMovHistModal">
     <div class="modal" style="max-width:780px">
@@ -6654,7 +6671,8 @@
   <script src="/static/js/whatsapp.js?v=20261009-whatsapp-inbox-app-cfdisuc1-sbrcosto1-vendedor3"></script>
   <script src="/static/js/whatsapp-bot.js?v=20261101-activity-inbox-1"></script>
   <script src="/static/js/pos-icons.js?v=20261230-postarjetas1"></script>
-  <script src="/static/js/app.js?v=20261223-webstore1-dist1-posalert1-websrc1-handover1-gastosbusca1-gastosui1-gastoscandado1-ticketpago1-totalenvio1-webpago1-clientes1-vendedor2-programado1-beneficios1-comisiones2-horas1-webfiltro1-importa1-insumos1-corrigecompra1-efectivo1-postarjetas1-mensajes1-cambio1"></script>
+  <script src="/static/js/stock-count.js?v=20270101-1"></script>
+  <script src="/static/js/app.js?v=20261223-webstore1-dist1-posalert1-websrc1-handover1-gastosbusca1-gastosui1-gastoscandado1-ticketpago1-totalenvio1-webpago1-clientes1-vendedor2-programado1-beneficios1-comisiones2-horas1-webfiltro1-importa1-insumos1-corrigecompra1-efectivo1-postarjetas1-mensajes1-cambio1-conteo1"></script>
   <script src="/static/js/web-store-orders.js?v=20261223-1"></script>
   <script src="/static/js/web-store-poster.js?v=20261226-1"></script>
   <script src="/static/js/web-store.js?v=20261227-saludo"></script>

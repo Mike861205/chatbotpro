@@ -716,6 +716,8 @@ function startOrdersRealtimeMonitor() {
       if (CURRENT_VIEW === 'pos') loadPos().catch(() => {});
     });
     ORDER_ALERT_SOCKET.on('pos_messages_update', () => window.CbpPosMessages?.reload());
+    // Sólo llega al dueño: una caja guardó un conteo de inventario.
+    ORDER_ALERT_SOCKET.on('pos_activity', (activity) => window.onStockCountActivity?.(activity));
     ORDER_ALERT_SOCKET.on('field_sales_update', (update) => window.onFieldSalesUpdate?.(update));
     ORDER_ALERT_SOCKET.on('self_service_status', () => {
       if (!document.hidden && CURRENT_VIEW === 'pos') loadPos().catch(() => {});
@@ -1393,6 +1395,7 @@ const VIEW_META = {
   costos: ['Costo de ventas', 'Costos, precios y márgenes por producto', 'ph-coins'],
   inventarios: ['Inventarios', 'Control de stock, entradas, mermas y conteo físico', 'ph-package'],
   'stock-sucursales': ['Stock por sucursal', 'Existencias reales y consolidadas por ubicación', 'ph-buildings'],
+  'conteo-fisico': ['Conteo físico', 'Cuenta el inventario de tu sucursal', 'ph-clipboard-text'],
   compras: ['Compras', 'Proveedores, órdenes y traslados entre sucursales', 'ph-shopping-cart-simple'],
   empleados: ['Productividad Empleados', 'Métricas, comisiones y desempeño del equipo', 'ph-identification-badge'],
   checador: ['Reloj checador', 'Asistencia, horarios, incidencias y nómina del personal', 'ph-clock-user'],
@@ -1431,6 +1434,7 @@ const VIEW_LOADERS = {
   promociones: loadPromotions,
   costos: loadCosting,
   inventarios: loadInventarios,
+  'conteo-fisico': () => window.loadStockCount?.(),
   'stock-sucursales': loadBranchStock,
   compras: loadPurchases,
   empleados: loadEmpleados,
@@ -1483,6 +1487,8 @@ function normalizeView(view) {
   if (isCashierUser()) {
     return cashierViewAllowed(view) ? view : 'pos';
   }
+  // El conteo de caja es una pantalla de las cajas; el administrador cuenta desde Inventarios.
+  if (view === 'conteo-fisico') return normalizeView('inventarios');
   const permissions = new Set(Array.isArray(ME?.permissions) ? ME.permissions : []);
   if (ME?.role === 'staff' && !permissions.has(view)) {
     return [...permissions].find((key) => VIEW_META[key]) || 'dashboard';
@@ -1503,7 +1509,7 @@ function resetMainScroll() {
 }
 
 function trackModuleUsage(moduleKey) {
-  if (!ME || !VIEW_META[moduleKey]) return;
+  if (!ME || !VIEW_META[moduleKey] || moduleKey === 'conteo-fisico') return;
   const headers = { 'Content-Type': 'application/json' };
   const scope = getAuthScope();
   if (scope) headers['x-cbp-auth-scope'] = scope;
@@ -1516,7 +1522,7 @@ function trackModuleUsage(moduleKey) {
 }
 
 function recordCurrentModuleUsage(eventType, moduleKey = CURRENT_VIEW) {
-  if (!ME || !VIEW_META[moduleKey] || moduleUsageVisitTracked) return;
+  if (!ME || !VIEW_META[moduleKey] || moduleKey === 'conteo-fisico' || moduleUsageVisitTracked) return;
   moduleUsageVisitTracked = true;
   if (moduleUsageDwellTimer) {
     clearInterval(moduleUsageDwellTimer);
@@ -1577,7 +1583,8 @@ function applyUserScopeUI() {
       ? supportsFieldSales()
       : a.dataset.businessFeature !== 'restaurant' || businessUi().supportsRestaurantOperations;
     const hondurasAllowed = a.dataset.hondurasOnly !== 'true' || (isHondurasTenant() && ME?.role === 'owner');
-    const allowed = !PAID_MODULES.has(a.dataset.view) && mexicoAllowed && hondurasAllowed && roleAllowed && ownerVisible && businessAllowed;
+    const cashierOnlyAllowed = !a.hasAttribute('data-cashier-only') || cashierMode;
+    const allowed = cashierOnlyAllowed && !PAID_MODULES.has(a.dataset.view) && mexicoAllowed && hondurasAllowed && roleAllowed && ownerVisible && businessAllowed;
     a.hidden = !allowed;
   });
   document.querySelectorAll('[data-mexico-only="true"]:not(.sidebar nav a)').forEach((element) => {
@@ -1593,7 +1600,7 @@ function applyUserScopeUI() {
     element.toggleAttribute('data-cashier-granted', grantedViews.includes(view));
   });
   // Sin módulos extra (Cancelaciones viene de siempre), el menú de la caja se ve como antes.
-  const cashierExtraViews = grantedViews.filter((view) => view !== 'cancelaciones');
+  const cashierExtraViews = grantedViews.filter((view) => !['cancelaciones', 'conteo-fisico'].includes(view));
   document.querySelectorAll('.sidebar nav .nav-label').forEach((lbl) => {
     if (cashierMode && !cashierExtraViews.length) {
       lbl.hidden = !lbl.classList.contains('nav-label-principal');
@@ -19936,6 +19943,7 @@ async function boot(navigateToHash = true) {
   saveStoredPosSortMode(POS_PRODUCT_SORT);
   applyBusinessModelUI();
   applyUserScopeUI();
+  window.refreshStockCountBadge?.();
 
   document.documentElement.style.setProperty('--primary', ME.tenant.primaryColor || '#ff6b35');
   const cashier = isCashierUser();
@@ -23111,7 +23119,7 @@ function closeModal(id) {
 }
 
 /* cerrar modales de inventario al hacer clic en el fondo */
-['invInitModal','invMovModal','invCountModal','invMovHistModal','invExportModal','invClosureModal'].forEach((id) => {
+['invInitModal','invMovModal','invCountModal','stockCountReportsModal','invMovHistModal','invExportModal','invClosureModal'].forEach((id) => {
   const el = $(`#${id}`);
   if (el) el.addEventListener('click', (e) => { if (e.target === el) closeModal(id); });
 });

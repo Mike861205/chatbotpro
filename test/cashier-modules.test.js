@@ -35,20 +35,20 @@ test('el cajero tiene acceso a pedidos, cancelaciones y cortes con aislamiento d
 // ── Módulos extra que el dueño abre a las cajas de una sucursal ──
 const {
   CASHIER_BASE_MODULES, CASHIER_DEFAULT_MODULES, CASHIER_GRANTABLE_MODULES, CASHIER_ELEVATED_KEYS, CASHIER_SUB_PERMISSIONS, MODULE_KEYS,
-  normalizeCashierModuleList, normalizeCashierModuleMap, cashierModulesForBranch,
+  normalizeCashierModuleList, normalizeCashierModuleMap, cashierModulesForBranch, CASHIER_ONLY_MODULES,
 } = require('../src/utils/modules');
 
 test('los módulos de siempre de la caja no cambian y los extra salen de un catálogo cerrado', () => {
   assert.deepEqual([...CASHIER_BASE_MODULES], ['pos', 'gastos', 'pedidos', 'cortes']);
-  assert.deepEqual([...CASHIER_DEFAULT_MODULES], ['cancelaciones']);
+  assert.deepEqual([...CASHIER_DEFAULT_MODULES], ['cancelaciones', 'conteo-fisico']);
   const grantable = CASHIER_GRANTABLE_MODULES.map(([key]) => key);
   assert.deepEqual(grantable, [
-    'cancelaciones', 'dashboard', 'ventas', 'ventas-productos', 'plataformas', 'stock-sucursales', 'compras', 'compras-recibir', 'checador',
+    'cancelaciones', 'conteo-fisico', 'dashboard', 'ventas', 'ventas-productos', 'plataformas', 'stock-sucursales', 'compras', 'compras-recibir', 'checador',
   ]);
   assert.deepEqual({ ...CASHIER_SUB_PERMISSIONS }, { 'compras-recibir': 'compras' });
-  assert.deepEqual([...CASHIER_ELEVATED_KEYS], grantable.filter((key) => key !== 'cancelaciones' && key !== 'compras-recibir'));
+  assert.deepEqual([...CASHIER_ELEVATED_KEYS], grantable.filter((key) => !['cancelaciones', 'conteo-fisico', 'compras-recibir'].includes(key)));
   for (const key of grantable) {
-    assert.ok(MODULE_KEYS.has(key) || MODULE_KEYS.has(CASHIER_SUB_PERMISSIONS[key]), key + ' debe ser un módulo real o afinar uno');
+    assert.ok(MODULE_KEYS.has(key) || CASHIER_ONLY_MODULES.includes(key) || MODULE_KEYS.has(CASHIER_SUB_PERMISSIONS[key]), key + ' debe ser un módulo real o afinar uno');
     assert.ok(!CASHIER_BASE_MODULES.includes(key), key + ' no repite uno de base');
   }
   // Nada que mezcle datos de todas las sucursales o toque la cuenta del negocio.
@@ -71,11 +71,11 @@ test('normalizeCashierModuleMap sólo conserva sucursales válidas y módulos pe
   for (const bad of ['', 'no es json', '[]', '"x"', null, undefined, 5, ['ventas']]) {
     assert.deepEqual(normalizeCashierModuleMap(bad), {}, 'entrada inválida: ' + JSON.stringify(bad));
   }
-  assert.deepEqual(cashierModulesForBranch('{"2":["ventas"],"3":["dashboard"]}', 2), ['ventas']);
-  // Sucursal nunca configurada: lo predeterminado (Cancelaciones, como antes). Configurada vacía: nada extra.
-  assert.deepEqual(cashierModulesForBranch('{"2":["ventas"]}', 9), ['cancelaciones']);
-  assert.deepEqual(cashierModulesForBranch('{}', 9), ['cancelaciones']);
-  assert.deepEqual(cashierModulesForBranch('{"9":[]}', 9), []);
+  assert.deepEqual(cashierModulesForBranch('{"2":["ventas"],"3":["dashboard"]}', 2), ['ventas', 'conteo-fisico']);
+  // Sucursal nunca configurada: lo predeterminado. Configurada vacía: sólo lo que viene encendido hasta que lo apaguen.
+  assert.deepEqual(cashierModulesForBranch('{"2":["ventas"]}', 9), ['cancelaciones', 'conteo-fisico']);
+  assert.deepEqual(cashierModulesForBranch('{}', 9), ['cancelaciones', 'conteo-fisico']);
+  assert.deepEqual(cashierModulesForBranch('{"9":[]}', 9), ['conteo-fisico']);
   assert.deepEqual(cashierModulesForBranch('{"2":["ventas"]}', null), []);
   assert.deepEqual(cashierModulesForBranch('{"2":["ventas"]}', 'abc'), []);
 });

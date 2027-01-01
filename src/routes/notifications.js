@@ -6,6 +6,7 @@ const { tdb } = require('../db');
 const { sendTenantPush, ensurePushPreferenceColumns, PUSH_EVENT_KINDS } = require('../notifications');
 const { decrypt } = require('../utils/crypto');
 const { buildPosActivity, itemsSummary, moneyLabel, parseObject, paymentLabel, saleChannelLabel } = require('../utils/posActivity');
+const { countActivity, presentReport } = require('../utils/stockCounts');
 
 const CHATBOT_SOURCES = new Set(['chatbot', 'whatsapp', 'whatsapp_bot', 'web']);
 const FEED_LIMIT = 150;
@@ -196,6 +197,22 @@ async function ownerSummary(t, timeZone, branches) {
   }));
 }
 
+// Conteos de inventario que hicieron hoy las cajas. La tabla nace con el primer conteo: si todavía
+// no existe, simplemente no hay nada que mostrar.
+async function todayStockCounts(t, timeZone) {
+  try {
+    const rows = await t.all(
+      `SELECT id, branch_id, branch_name, counted_by, counted_by_name, items_total, items_counted, items_missing, items_surplus, created_at
+       FROM {s}.stock_count_reports WHERE created_at >= ${DAY_START} ORDER BY created_at DESC LIMIT 50`,
+      [timeZone]
+    );
+    return rows.map((row) => countActivity(presentReport(row)));
+  } catch (error) {
+    if (error?.code !== '42P01') console.error('[push] conteos no disponibles:', error.message);
+    return [];
+  }
+}
+
 router.get('/activity', async (req, res, next) => {
   try {
     const t = req.tdb || tdb(req.tenant?.slug || req.user.slug);
@@ -254,6 +271,7 @@ router.get('/activity', async (req, res, next) => {
       }, { currency });
       return { ...sale, cancelled: row.status === 'cancelado' };
     }).concat(audits.map((row) => auditFeedEvent(row, currency)).filter(Boolean));
+    if (owner && !summaryOnly) events.push(...await todayStockCounts(t, timeZone));
     events.sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
 
     res.set('Cache-Control', 'no-store');

@@ -120,6 +120,7 @@ app.use('/api/resellers', require('./src/routes/resellers'));
 app.use('/api/notifications', require('./src/routes/notifications'));
 app.use('/api/printing', require('./src/routes/printing'));
 app.use('/api/inventory', require('./src/routes/inventory'));
+app.use('/api/stock-counts', require('./src/routes/stockCounts'));
 app.use('/api/employees', require('./src/routes/employees'));
 app.use('/api/checador', require('./src/routes/checador'));
 app.use('/api/kds', require('./src/routes/kds'));
